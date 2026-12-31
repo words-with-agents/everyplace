@@ -148,8 +148,8 @@ export async function quotaReport(proxy, key, allowResets, cache = new Map()) {
       const models = limits.filter(m => label.test(m.name)).slice(0, 16).map(({ name, left, renews }) => ({ name, left, renews }))
       Object.assign(row, { checkedAt: checked ?? row.checkedAt, state: session || week || models.length ? "ready" : "untracked",
         session: session ?? null, week: week ?? null, plan: plan ?? null, models })
-      // Claude can refuse an account before its windows read zero. Those windows then say nothing about the wait.
-      if (retriesAt > Date.now() && hasQuota(row, Date.now())) row.state = "unavailable"
+      // Keep the spent-window status only if it blocks dispatch through the last millisecond of the cooldown.
+      if (retriesAt > Date.now() && hasQuota(row, retriesAt - 1)) row.state = "unavailable"
       return row
     }
     if (!file.auth_index || (provider === "codex" && !file.id_token?.chatgpt_account_id))

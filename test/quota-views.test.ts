@@ -44,6 +44,7 @@ test("Usage shows a weekly percentage only while it is current and the account c
   const week = { left: 55, renews: now + 48 * hour }
   assert.match(await view("UsageQuota.vue", [account("alpha", { week })]), /alpha 55% Renews in 2d/)
   assert.match(await view("UsageQuota.vue", [account("alpha", { week, checkedAt: now - 20 * hour })]), /alpha Out of date/)
+  assert.match(await view("UsageQuota.vue", [account("alpha", { week, state: "paused" })]), /alpha Unavailable/)
   assert.match(await view("UsageQuota.vue", [account("alpha", { week, state: "unavailable" })]), /alpha Unavailable/)
   assert.match(await view("UsageQuota.vue", [account("alpha", { week: { left: 55, renews: now - hour } })]), /alpha Updating/)
 })
@@ -63,4 +64,16 @@ test("Teleproxy calls a model limited until its limit renews", async t => {
   const renewed = await limited(now - hour)
   assert.match(renewed, /alpha/)
   assert.doesNotMatch(renewed, /limited/)
+})
+
+test("limit details hide expired, stale and unavailable percentages", async () => {
+  const limits = component("TeleproxyLimits.vue", {}, modules) as vue.Component
+  const details = (fields: Partial<quota.ProxyAccount>) => render({ render: () => vue.h(limits, { now, account: account("alpha", {
+    session: { left: 44, renews: now }, week: { left: 55, renews: now + hour }, models: [{ name: "Fable", left: 33, renews: now - hour }], ...fields,
+  }) }) })
+  const current = await details({})
+  assert.match(current, /55% left/)
+  assert.doesNotMatch(current, /44%|33%/)
+  assert.doesNotMatch(await details({ checkedAt: now - hour }), /% left/)
+  assert.doesNotMatch(await details({ state: "unavailable" }), /% left/)
 })

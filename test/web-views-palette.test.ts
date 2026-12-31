@@ -12,7 +12,7 @@ import { formatPercent } from "../shared/usage-view.ts"
 import { appGroup, groupApps } from "../app/utils/app-groups.ts"
 import { connectionCatalog, searchCatalog, type CatalogApp } from "../app/utils/connection-catalog.ts"
 import { connectionSearchText, indexCatalog, pickerApps, type ConnectionInventoryApp, type ConnectionRow } from "../app/utils/connection-migration.ts"
-import { accountStates } from "../app/utils/quota-window.ts"
+import { accountStates, visibleLimit } from "../app/utils/quota-window.ts"
 import snapshot from "../public/executor-catalog.json" with { type: "json" }
 
 const readApp = (rel: string) => readFileSync(new URL(`../app/${rel}`, import.meta.url), "utf8")
@@ -492,7 +492,7 @@ test("TeleproxyView uses 60s clock bucket and precomputed account Maps with exac
       savedResets,
     },
     "../../../shared/usage-view": { formatPercent },
-    "../../utils/quota-window": { accountStates },
+    "../../utils/quota-window": { accountStates, visibleLimit },
   })
 
   const renderer = makeRenderer()

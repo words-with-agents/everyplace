@@ -5,7 +5,7 @@ import { computersUsingAlias } from "../../../shared/account-selection"
 import { limitingQuota, quotaStale, remainingTime, savedResets, type ProxyAccount } from "../../../shared/teleproxy-quota"
 import { formatPercent } from "../../../shared/usage-view"
 import type { WorkspaceDetail } from "../../../shared/workspace"
-import { accountStates } from "../../utils/quota-window"
+import { accountStates, visibleLimit } from "../../utils/quota-window"
 import QuotaForecast from "./QuotaForecast.vue"
 
 const TeleproxyActivity = defineAsyncComponent(() => import("./TeleproxyActivity.vue"))
@@ -135,10 +135,10 @@ const detailResets = computed(() => detail.value ? resetsById.value.get(detail.v
 const limits = computed(() => accounts.value.find(a => a.id === peek.value))
 const groups = computed(() => Object.entries(providers).map(([id, provider]) => ({
   ...provider,
-  rows: accounts.value.filter(a => a.provider === id).map(a => ({
-    a,
-    quota: limitingById.value.get(a.id) ?? null,
-  })),
+  rows: accounts.value.filter(a => a.provider === id).map(a => {
+    const limit = limitingById.value.get(a.id) ?? null
+    return { a, quota: visibleLimit(a, limit, now.value) ? limit : null }
+  }),
 })).filter(group => group.rows.length))
 const visible = computed(() => accounts.value.filter(a => (!filter.value || a.provider === filter.value)
   && a.name.toLowerCase().includes(search.value.trim().toLowerCase())))
@@ -146,7 +146,6 @@ const visibleRows = computed(() => visible.value.map(a => ({ a, resets: resetsBy
 const confirmation = ref<{ account: ProxyAccount; snapshot: string }>()
 const busy = ref(false)
 const toast = useToast()
-const stale = (a: ProxyAccount) => staleById.value.get(a.id) ?? quotaStale(a, now.value)
 const aliasMatches = (a: ProxyAccount) => aliasMatchesById.value.get(a.id) ?? EMPTY_STRINGS
 const resetWindowOpen = computed(() => Boolean(report.value && now.value - report.value.updatedAt < 240_000 && !reset.value && !error.value))
 const canReset = (a: ProxyAccount) => a.eligible && (resetsById.value.get(a.id)?.count ?? 0) > 0 && resetWindowOpen.value
@@ -207,13 +206,10 @@ async function applyReset() {
                 <span v-if="blockedModelById.get(a.id)" class="block truncate text-xs text-warning">{{ state(a) }}</span>
               </button>
               <button v-if="quota" class="flex min-h-10 items-center gap-1.5 rounded-md px-2 text-right text-xs hover:bg-accented" :class="quota.left === 0 && 'font-medium text-warning'" :aria-label="`${a.name}, ${a.provider === 'antigravity' ? 'model group' : quota === a.week ? 'weekly' : '5-hour'} limit, ${quota.left}% left, view limits`" @click="peek = a.id">
-                <template v-if="!stale(a) && (!quota.renews || quota.renews > now)">
-                  <span class="w-9">{{ formatPercent(quota.left / 100) }}
-                    <span class="mt-0.5 block h-0.5 overflow-hidden rounded-full bg-accented"><span class="block h-full bg-success" :style="{ width: quota.left + '%' }" /></span>
-                  </span>
-                  <span class="w-16">{{ remainingTime(quota.renews, now) }}</span>
-                </template>
-                <span v-else class="text-muted">{{ state(a) }}</span>
+                <span class="w-9">{{ formatPercent(quota.left / 100) }}
+                  <span class="mt-0.5 block h-0.5 overflow-hidden rounded-full bg-accented"><span class="block h-full bg-success" :style="{ width: quota.left + '%' }" /></span>
+                </span>
+                <span class="w-16">{{ remainingTime(quota.renews, now) }}</span>
               </button>
               <span v-else class="pr-2 text-xs text-muted">{{ state(a) }}</span>
             </div>
@@ -307,7 +303,7 @@ async function applyReset() {
                 </button>
                 <div v-for="key in (['session', 'week'] as const)" :key="key" class="text-xs">
                   <span class="mb-1 block text-muted @2xl:hidden">{{ key === 'week' ? 'Weekly' : '5h' }} left</span>
-                  <button v-if="a[key]" class="w-11/12 max-w-28 text-left" @click="peek = a.id">
+                  <button v-if="a[key] && visibleLimit(a, a[key], now)" class="w-11/12 max-w-28 text-left" @click="peek = a.id">
                     {{ formatPercent(a[key].left / 100) }} <span class="text-muted">· {{ remainingTime(a[key].renews, now) }}</span>
                     <span class="mt-1 block h-1 overflow-hidden rounded-full bg-accented"><span class="block h-full bg-success" :style="{ width: a[key].left + '%' }" /></span>
                   </button>

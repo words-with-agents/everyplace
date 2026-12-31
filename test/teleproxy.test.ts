@@ -66,6 +66,8 @@ test("a Claude account waiting out a limit takes no work until it can answer aga
   const states = async (retriesAt?: number) => [await report({ ...windows, retriesAt }), await report({ retriesAt })].map(account => [account.state, hasQuota(account, at)])
   assert.deepEqual(await states(at + 10 * hour), [["unavailable", false], ["unavailable", false]])
   assert.deepEqual(await states(), [["ready", true], ["untracked", true]])
+  const waiting = await report({ ...windows, session: { left: 0, renews: at + hour }, retriesAt: at + 2 * hour })
+  assert.equal(hasQuota(waiting, at + hour), false)
   // A spent window already says which limit it is and when it renews.
   const spent = await report({ ...windows, week: { left: 0, renews: at + 48 * hour }, retriesAt: at + 48 * hour })
   assert.deepEqual([spent.state, hasQuota(spent, at)], ["ready", false])
