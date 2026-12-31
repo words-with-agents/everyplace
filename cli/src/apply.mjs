@@ -438,13 +438,20 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
       previousFiles[rel] = digest
   }
   const pendingInstructions = {}
-  const writeStoreFile = (rel, path, bytes) => {
-    if (isInstruction(rel)) {
-      pendingInstructions[rel] = hash(bytes)
-      savedManifest = JSON.stringify({ ...manifest, files: previousFiles, global: checkpoint, globalPending, pendingInstructions }, null, 2) + "\n"
-      writeFile(manifestPath, savedManifest)
-    }
-    writeFile(path, bytes)
+  const checkpointLinks = { ...manifest.links }
+  const saveInstructions = () => {
+    savedManifest = JSON.stringify({ ...manifest, files: previousFiles, links: checkpointLinks, global: checkpoint, globalPending, pendingInstructions }, null, 2) + "\n"
+    writeFile(manifestPath, savedManifest)
+  }
+  const writeStoreFile = (rel, path, bytes, expected) => {
+    if (!isInstruction(rel)) return writeFile(path, bytes)
+    pendingInstructions[rel] = hash(bytes)
+    saveInstructions()
+    writeFile(path, bytes, undefined, () => {
+      const latest = lstatSync(path, { throwIfNoEntry: false })
+      if (expected ? !latest?.isFile() || hash(readFileSync(path)) !== expected : latest)
+        throw new Error(`Instruction file changed during sync: ${path}`)
+    })
   }
   const targetStats = new Map()
   for (const [rel, text] of files) {
@@ -462,7 +469,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
     const desiredLen = meta?.byteLength ?? (Buffer.isBuffer(text) ? text.length : Buffer.byteLength(text))
     if (!stat) {
       const desiredBytes = Buffer.isBuffer(text) ? text : Buffer.from(text)
-      writeStoreFile(rel, path, desiredBytes)
+      writeStoreFile(rel, path, desiredBytes, undefined)
       nextFiles[rel] = meta?.digest ?? hash(desiredBytes)
       report.written.push(path)
       continue
@@ -487,7 +494,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
         report.kept.push(path)
         if (ours) nextFiles[rel] = ours
       } else {
-        writeStoreFile(rel, path, desiredBytes)
+        writeStoreFile(rel, path, desiredBytes, ours)
         nextFiles[rel] = desiredHash
         report.written.push(path)
       }
@@ -503,7 +510,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
       report.kept.push(path)
       nextFiles[rel] = ours
     } else {
-      writeStoreFile(rel, path, desiredBytes)
+      writeStoreFile(rel, path, desiredBytes, ours)
       nextFiles[rel] = desiredHash
       report.written.push(path)
     }
@@ -652,6 +659,11 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
       if (!linkDirs.has(parent)) {
         mkdirSync(parent, { recursive: true })
         linkDirs.add(parent)
+      }
+      if (projectLink && (target === join(store, "project", "AGENTS.md") || target === join(store, "project", "CLAUDE.md"))) {
+        // removeLinks checks that the actual target matches before unlinking.
+        checkpointLinks[link] = target
+        saveInstructions()
       }
       symlinkSync(target, link, targetStat.isDirectory() ? "dir" : "file")
       nextLinks[link] = target

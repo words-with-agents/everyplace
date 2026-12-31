@@ -520,3 +520,36 @@ test("an edit while saving instruction ownership survives the replacement", (t) 
   assert.equal(report.held.length, 1)
   assert.equal(readFileSync(claude, "utf8"), "# Mine\nAnother note\n")
 })
+
+test("detach removes project instruction links created before a power cut", (t) => {
+  const { home, store } = setup(t)
+  const project = join(home, "project")
+  mkdirSync(project)
+  const restore = powerCut(t, store)
+  assert.throws(() => apply({ home, store, project, items: [instruction("Original")] }), /power cut/)
+  restore()
+  assert.equal(readFileSync(join(project, "AGENTS.md"), "utf8"), "Original")
+  detach(store)
+  assert.deepEqual(fs.readdirSync(project), [])
+})
+
+test("an edit to stored instructions during the checkpoint survives", (t) => {
+  const { store, sync } = setup(t)
+  sync("Original")
+  const file = join(store, "instructions", "AGENTS.md")
+  const rename = fs.renameSync
+  const edit = t.mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+    if (to === join(store, ".everyplace-manifest.json") && readFileSync(from, "utf8").includes("pendingInstructions"))
+      writeFileSync(file, "My changes")
+    rename(from, to)
+  })
+  syncBuiltinESMExports()
+  try {
+    assert.throws(() => sync("Replacement"), /changed during sync/)
+  } finally {
+    edit.mock.restore()
+    syncBuiltinESMExports()
+  }
+  assert.deepEqual(sync("Next").kept, [file])
+  assert.equal(readFileSync(file, "utf8"), "My changes")
+})
