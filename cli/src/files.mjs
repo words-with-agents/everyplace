@@ -277,10 +277,10 @@ function removeUnfinished(journal) {
   rmSync(journal)
 }
 
-export function flushParent(path) {
+export function flushFolder(dir) {
   // Windows does not support opening a directory through Node's fs.open.
   if (process.platform === "win32") return
-  const fd = openSync(dirname(path), "r")
+  const fd = openSync(dir, "r")
   try {
     fsyncSync(fd)
   } finally {
@@ -288,10 +288,14 @@ export function flushParent(path) {
   }
 }
 
+export const flushParent = path => flushFolder(dirname(path))
+
 export function writeDurableFile(path, text, mode, beforeRename) {
   writeFile(path, text, mode, beforeRename, true)
+  flushParent(path)
 }
 
+/** `durable` flushes the file's bytes. The caller flushes the folder, once for all the files it writes there. */
 export function writeFile(path, text, mode = 0o600, beforeRename, durable = false) {
   mkdirSync(dirname(path), { recursive: true })
   const tmp = temporaryPath(dirname(path))
@@ -307,7 +311,6 @@ export function writeFile(path, text, mode = 0o600, beforeRename, durable = fals
     }
     beforeRename?.()
     renameSync(tmp, path)
-    if (durable) flushParent(path)
     verifiedFiles.delete(path)
     manifestCache.delete(path)
   } catch (error) {
