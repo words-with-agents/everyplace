@@ -92,9 +92,9 @@ const NOTES = {
  * the agent's folder is somewhere else this time, keeps its entry: without it the block would later
  * look like the user's edit.
  */
-export function writeGlobalInstructions({ texts, home, env, previous = {}, report }) {
+export function writeGlobalInstructions({ texts, home, env, previous = {}, report, agents = Object.keys(AGENTS), missingAgents }) {
   const next = { ...previous }
-  for (const agent of Object.keys(AGENTS)) {
+  for (const agent of agents) {
     let file = locations(agent, home, env).instructions?.file
     if (!file) continue
     const text = texts[agent]?.trim()
@@ -102,6 +102,7 @@ export function writeGlobalInstructions({ texts, home, env, previous = {}, repor
       const at = instructionsAt(agent, home, env)
       file = at.instructions.file
       const outcome = writeBlock({ file, text, ours: previous[file], home: at.home })
+      if (outcome.missingHome) missingAgents?.push(agent)
       if (outcome.held) report.held.push({ path: file, note: NOTES[outcome.held] })
       if (outcome.wrote) report.written.push(file)
       if (outcome.removed) report.removed.push(file)
@@ -129,7 +130,7 @@ export function removeGlobalInstructions(previous = {}) {
 
 function writeBlock({ file, text, ours, home }) {
   if (!text && !ours) return {}
-  if (ours === undefined && !existsSync(home)) return {}
+  if (ours === undefined && !existsSync(home)) return { missingHome: true }
   const stat = lstatSync(file, { throwIfNoEntry: false })
   // One character per byte, so the user's text goes back as it was in any encoding.
   const current = stat?.isFile() ? readFileSync(file, "latin1") : ""
