@@ -253,6 +253,17 @@ const rows = computed(() => {
     return descending.value ? -comparison : comparison
   })
 })
+const rowLimit = 25
+const showAll = ref(false)
+watch(filter, () => { showAll.value = false })
+const visibleRows = computed(() => showAll.value ? rows.value : rows.value.slice(0, rowLimit))
+const list = useTemplateRef("list")
+async function showMore() {
+  showAll.value = true
+  await nextTick()
+  // The button that had the focus is gone, so continue at the first new row.
+  list.value?.querySelectorAll<HTMLElement>("tbody th button")[rowLimit]?.focus()
+}
 
 function created(item: Item) {
   emit("created", item.id)
@@ -347,7 +358,7 @@ function deleted() {
       </template>
       <ItemEditor v-if="editorMounted" v-show="skillOpen" ref="editor" :item="selected" :update-version="updates.get(selected.id)" :workspace="workspace" :loading="itemPending" :error="loadItemError" @saved="emit('refresh')" @deleted="deleted" @refresh="emit('refresh')" @retry="retryItem()" />
     </div>
-    <section v-else class="explorer-panel">
+    <section v-else ref="list" class="explorer-panel">
       <div class="my-4 flex flex-wrap items-center justify-between gap-2">
         <h2 class="font-semibold">{{ rows.length }} {{ rows.length === 1 ? 'skill' : 'skills' }}</h2>
         <select v-if="!summaryEmpty || hasDesigns" v-model="filter" aria-label="Filter skills" class="min-h-10 rounded-md border border-default bg-default px-2 py-1 text-sm">
@@ -359,7 +370,7 @@ function deleted() {
           </template>
         </select>
       </div>
-      <AgentMatrix v-model:activity-only="activityOnly" :rows="rows" :workspace="workspace" :row-key="rowKey" :row-name="rowName" noun="skill" row-label="Skill" :sort="sort === 'name' ? (descending ? 'descending' : 'ascending') : undefined" @refresh="emit('refresh')">
+      <AgentMatrix v-model:activity-only="activityOnly" :rows="visibleRows" :workspace="workspace" :row-key="rowKey" :row-name="rowName" noun="skill" row-label="Skill" :sort="sort === 'name' ? (descending ? 'descending' : 'ascending') : undefined" @refresh="emit('refresh')">
         <template #corner>
           <button type="button" class="cursor-pointer hover:text-default" @click="sortBy('name')">
             Skill<UiIcon v-if="sort === 'name'" :name="descending ? 'i-lucide-arrow-down' : 'i-lucide-arrow-up'" />
@@ -393,6 +404,7 @@ function deleted() {
           <td class="px-1 text-right tabular-nums">{{ row.tokens }}</td>
         </template>
       </AgentMatrix>
+      <UiButton v-if="visibleRows.length < rows.length" class="mt-2" variant="ghost" icon="i-lucide-chevron-down" :label="`Show ${rows.length - rowLimit} more`" @click="showMore" />
       <p v-if="!rows.length" class="py-4 text-sm text-muted">No matching skills. <button class="underline" @click="filter = 'all'">Show all skills</button></p>
       <LoadError v-if="error" title="Skill usage unavailable" label="Retry usage" :loading="status === 'pending'" @retry="refreshUsage()" />
       <p v-else-if="!data || summaryEmpty" class="mt-4 text-xs text-muted" role="status">

@@ -2,11 +2,13 @@
 // The one search of the signed-in app: pages, computers, library items and catalog apps of the current profile.
 import { Command, CommandGroup, CommandGroupLabel, CommandInput, CommandItem, CommandList, createCommandController } from "@ui-sdk/vue/command"
 import { Dialog, DialogBackdrop, DialogContent, DialogDescription, DialogTitle } from "@ui-sdk/vue/dialog"
+import { refDebounced } from "@vueuse/core"
+import AppLogo from "./AppLogo.vue"
 import LoadError from "./LoadError.vue"
 import type { View } from "../../../shared/workspace-routes"
 import { skillFields } from "../../../shared/skill-fields"
 import { type PaletteEntry, rankByLabel, rankEntries } from "../../../shared/command-palette"
-import { logoStyle, searchCatalog, type CatalogApp } from "../../utils/connection-catalog"
+import { searchCatalog, type CatalogApp } from "../../utils/connection-catalog"
 import { connectionSearchText, type ConnectionRow } from "../../utils/connection-migration"
 import type { Item, WorkspaceDetail } from "../../../shared/workspace"
 
@@ -45,6 +47,8 @@ const query = ref("")
 let pendingTarget: Entry["target"] | undefined
 watch(open, visible => { if (visible) query.value = "" })
 const term = computed(() => query.value.trim())
+const settledTerm = refDebounced(term, 150)
+const typing = computed(() => !!term.value && term.value !== settledTerm.value)
 const allowed = (view: View) => props.pages.some(page => page.view === view)
 const searchingApps = computed(() => open.value && !!term.value && allowed("connections"))
 watch(searchingApps, active => { if (active && props.catalogStatus === "idle") emit("loadCatalog") })
@@ -234,7 +238,7 @@ async function restoreFocusAndSelect() {
               v-for="entry in group.entries" :key="`${group.title}-${entry.id}`" :value="`${group.title}-${entry.id}`"
               class="palette-item" @select="choose(entry)"
             >
-              <span v-if="entry.logo !== undefined" class="app-logo" :style="logoStyle(entry.logo)" aria-hidden="true" />
+              <AppLogo v-if="entry.logo !== undefined" :icon="entry.logo" :wait="typing" />
               <UiIcon v-else :name="entry.icon" class="shrink-0 text-muted" />
               <span class="min-w-0 truncate">{{ entry.label }}</span>
               <span v-if="entry.detail" class="ml-auto min-w-0 shrink truncate text-xs text-dimmed">{{ entry.detail }}</span>
