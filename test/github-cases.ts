@@ -573,6 +573,15 @@ test("a failed PR check carries its summary and annotations", async () => {
     annotations: [{ path: "src/a.ts", line: 3, level: "failure", message: "Unused variable" }],
   }])
   assert.ok(!text.includes(SECRET))
+  const partial = await session([call(1, "github_pull", { number: 42 })], { bodies: {
+    [pullPath]: pull, [checksPath]: { total_count: 2, check_runs: [check, failed] },
+  } })
+  const result = payload(partial.replies[0])
+  assert.equal(result.checks.total, 2)
+  assert.equal(result.failed[0].summary, failed.output.summary)
+  assert.equal(result.failed[0].annotations, null)
+  assert.match(result.failed[0].annotationError, /could not read/)
+  assert.ok(!partial.text.includes(SECRET))
 })
 
 test("partial check pages and missing checks cannot look like complete results", async () => {

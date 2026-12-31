@@ -307,12 +307,19 @@ function githubHandlers(target, repos, run) {
     return { type: pull ? "pull" : "issue", by, at, repo, number, title: text(title), state: pull?.merged_at ? "merged" : state, url }
   }
   async function failedCheck({ id, name, app, conclusion, html_url: url, output }) {
-    const annotations = output?.annotations_count > 0
-      ? await read(api(`repos/${target.repo}/check-runs/${id}/annotations?per_page=20`, "map({path, start_line, annotation_level, message: .message[:500]})"))
-      : []
+    let annotations = []
+    let annotationError
+    if (output?.annotations_count > 0) {
+      try {
+        annotations = await read(api(`repos/${target.repo}/check-runs/${id}/annotations?per_page=20`, "map({path, start_line, annotation_level, message: .message[:500]})"))
+      } catch (error) {
+        if (!(error instanceof Refusal)) throw error
+        annotationError = error.message
+      }
+    }
     return {
       name: text(name), app: text(app?.name), conclusion, url, title: text(output?.title), summary: prose(output?.summary),
-      annotations: annotations.map(item => ({ path: item.path, line: item.start_line, level: item.annotation_level, message: text(item.message) })),
+      annotationError, annotations: annotationError ? null : annotations.map(item => ({ path: item.path, line: item.start_line, level: item.annotation_level, message: text(item.message) })),
     }
   }
   return {
