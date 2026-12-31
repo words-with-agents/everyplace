@@ -1,5 +1,9 @@
+import { MAX_BODY } from "./item-rules.ts"
+
 export const MAX_ITEMS_BATCH = 200
 export const MAX_ITEMS_BATCH_BODY = 4 * 1024 * 1024
+// A read can return a maximum-length body for every requested id.
+export const MAX_ITEM_BODIES = Math.floor(MAX_ITEMS_BATCH_BODY / MAX_BODY)
 export const MAX_ITEMS_BATCH_REQUEST_BYTES = 5 * 1024 * 1024
 
 // Keep the original selections alongside their wire representation for ordered results.
