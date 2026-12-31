@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync } from "node:fs"
 import { dirname, join, posix, relative, sep } from "node:path"
 import { AGENTS, removeGlobalInstructions, writeGlobalInstructions } from "./agent-files.mjs"
-import { adoptableTarget, fileStamp, regularFile, readCachedManifest, rememberVerifiedFile, skillDestinations, hash, inspectPath, manifestFile, lexists, noteWrites, readLink, safeLstat, SKILL_NAME, stampOf, temporaryPath, unfinishedWrites, verifiedFileMatch, writeFile } from "./files.mjs"
+import { adoptableTarget, fileStamp, regularFile, readCachedManifest, rememberVerifiedFile, skillDestinations, hash, inspectPath, manifestFile, lexists, noteWrites, readLink, safeLstat, SKILL_NAME, stampOf, temporaryPath, unfinishedWrites, verifiedFileMatch, flushParent, writeDurableFile, writeFile } from "./files.mjs"
 import { releaseFiles } from "./skill-files.mjs"
 import { attachmentDigest, isDependencyDirectory, isTrackedDependency, SidecarChangedError, sidecarFiles } from "./sidecars.mjs"
 
@@ -391,6 +391,13 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
   const texts = Object.fromEntries(Object.keys(AGENTS).map(agent => [agent, items
     .filter(item => item.kind === "instruction" && files.has(`instructions/${item.name}`) && !item.disabledAgents?.includes(agent))
     .map(item => item.body).join("\n\n")]))
+  // The record of each block is saved at the end. Until then this says which files the sync is changing.
+  // Keep unvisited paths across config changes. A second interruption must also
+  // preserve the recovered hash until its replacement reaches disk.
+  const globalPending = { ...manifest.globalPending }
+  const checkpoint = { ...manifest.global }
+  const remaining = { ...manifest.globalPending }
+  let savedManifest = rawManifest
   if (project) {
     // Only the local watcher chooses a project. No path or command comes from the website.
     const servers = agent => items.filter(item => item.kind === "connection" && !item.disabledAgents?.includes(agent)).map(({ id, body }) => ({
@@ -421,10 +428,33 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
       else add(".codex/config.toml", toml.join("\n"))
     }
   }
+  // The store and project links must recover the same instruction revision.
+  const isInstruction = rel => /^instructions\/[^/\\]+$/.test(rel) || rel === "project/AGENTS.md" || rel === "project/CLAUDE.md"
+  const previousFiles = manifest.pendingInstructions ? { ...manifest.files } : manifest.files
+  for (const [rel, digest] of Object.entries(manifest.pendingInstructions ?? {})) {
+    if (isInstruction(rel) && regularFile(store, rel, storeDirs) && hash(readFileSync(join(store, rel))) === digest)
+      previousFiles[rel] = digest
+  }
+  const pendingInstructions = {}
+  const checkpointLinks = { ...manifest.links }
+  const saveInstructions = () => {
+    savedManifest = JSON.stringify({ ...manifest, files: previousFiles, links: checkpointLinks, global: checkpoint, globalPending, pendingInstructions }, null, 2) + "\n"
+    writeDurableFile(manifestPath, savedManifest)
+  }
+  const writeStoreFile = (rel, path, bytes, expected) => {
+    if (!isInstruction(rel)) return writeFile(path, bytes)
+    pendingInstructions[rel] = hash(bytes)
+    saveInstructions()
+    writeDurableFile(path, bytes, undefined, () => {
+      const latest = lstatSync(path, { throwIfNoEntry: false })
+      if (expected ? !latest?.isFile() || hash(readFileSync(path)) !== expected : latest)
+        throw new Error(`Instruction file changed during sync: ${path}`)
+    })
+  }
   const targetStats = new Map()
   for (const [rel, text] of files) {
     const path = join(store, rel)
-    const ours = manifest.files[rel]
+    const ours = previousFiles[rel]
     const { linked, stat } = inspectPath(store, rel, storeDirs, true)
     if (linked || (stat && !stat.isFile())) {
       // Don't open a pipe or expose a blocked file through a project or skill link.
@@ -437,7 +467,7 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
     const desiredLen = meta?.byteLength ?? (Buffer.isBuffer(text) ? text.length : Buffer.byteLength(text))
     if (!stat) {
       const desiredBytes = Buffer.isBuffer(text) ? text : Buffer.from(text)
-      writeFile(path, desiredBytes)
+      writeStoreFile(rel, path, desiredBytes, undefined)
       nextFiles[rel] = meta?.digest ?? hash(desiredBytes)
       report.written.push(path)
       continue
@@ -462,7 +492,7 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
         report.kept.push(path)
         if (ours) nextFiles[rel] = ours
       } else {
-        writeFile(path, desiredBytes)
+        writeStoreFile(rel, path, desiredBytes, ours)
         nextFiles[rel] = desiredHash
         report.written.push(path)
       }
@@ -478,12 +508,12 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
       report.kept.push(path)
       nextFiles[rel] = ours
     } else {
-      writeFile(path, desiredBytes)
+      writeStoreFile(rel, path, desiredBytes, ours)
       nextFiles[rel] = desiredHash
       report.written.push(path)
     }
   }
-  for (const [rel, ours] of Object.entries(manifest.files)) {
+  for (const [rel, ours] of Object.entries(previousFiles)) {
     if (files.has(rel)) continue
     if (rel.startsWith("skills/") && managedSkills.has(rel.split("/")[1])) continue
     const path = join(store, rel)
@@ -497,6 +527,7 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
       continue
     }
     rmSync(path)
+    if (isInstruction(rel)) flushParent(path)
     report.removed.push(path)
     // Empty folders a skill's files left, up to its own folder.
     if (rel.startsWith("skills/")) pruneSkillDirs(store, path, storeDirs)
@@ -628,7 +659,13 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
         mkdirSync(parent, { recursive: true })
         linkDirs.add(parent)
       }
+      if (projectLink && (target === join(store, "project", "AGENTS.md") || target === join(store, "project", "CLAUDE.md"))) {
+        // removeLinks checks that the actual target matches before unlinking.
+        checkpointLinks[link] = target
+        saveInstructions()
+      }
       symlinkSync(target, link, targetStat.isDirectory() ? "dir" : "file")
+      if (projectLink) flushParent(link)
       nextLinks[link] = target
       report.linked.push(link)
       if (dirState) {
@@ -701,9 +738,24 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
       if (fileStamp(skillsRoot).stamp !== skillsRootInfo.stamp) storeSkillDirsCache.delete(skillsRoot)
     }
   }
-  // After the links: a sync that makes an agent's folder for its skills gives it the instructions too.
-  const undoInstructions = []
-  const nextGlobal = writeGlobalInstructions({ texts, home, env, previous: manifest.global, report, undoInstructions })
+  // Linking a skill can create an agent directory that was missing at the start of recovery.
+  const intend = (file, block, ours) => {
+    checkpoint[file] = ours
+    globalPending[file] = block
+    saveInstructions()
+    // A rename can succeed even when flushing its directory fails.
+    remaining[file] = block
+  }
+  const settled = (file, outcome) => {
+    delete remaining[file]
+    // After a first install, absence means the person removed the block.
+    if (outcome.wrote && outcome.next && !checkpoint[file]) {
+      checkpoint[file] = outcome.next
+      delete globalPending[file]
+      saveInstructions()
+    }
+  }
+  const nextGlobal = writeGlobalInstructions({ texts, home, env, previous: manifest.global, intended: manifest.globalPending, intend, settled, report })
   const canSkipManifestSerialize = linksUnchanged
     && rawManifest !== null
     && report.written.length === 0
@@ -717,23 +769,17 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
     && manifest.sidecarRequirements !== undefined
     && manifest.pendingSidecars !== undefined
     && manifest.global !== undefined
+    && manifest.globalPending === undefined
+    && manifest.pendingInstructions === undefined
+    && savedManifest === rawManifest
     && sameFlatRecord(nextFiles, manifest.files)
     && sameFlatRecord(nextModes, manifest.modes)
     && sameFlatRecord(nextRequirements, manifest.sidecarRequirements)
     && (pendingSidecars.length === 0 && manifest.pendingSidecars.length === 0)
     && sameFlatRecord(nextGlobal, manifest.global)
   if (!canSkipManifestSerialize) {
-    const nextManifest = JSON.stringify({ skillsOnly, files: nextFiles, links: nextLinks, modes: nextModes, sidecarRequirements: nextRequirements, pendingSidecars, global: nextGlobal }, null, 2) + "\n"
-    if (nextManifest !== rawManifest) {
-      try {
-        writeFile(manifestPath, nextManifest)
-      } catch (error) {
-        for (const undo of undoInstructions.reverse()) {
-          try { undo() } catch { /* Keep trying the other files and report the manifest error. */ }
-        }
-        throw error
-      }
-    }
+    const nextManifest = JSON.stringify({ skillsOnly, files: nextFiles, links: nextLinks, modes: nextModes, sidecarRequirements: nextRequirements, pendingSidecars, global: nextGlobal, globalPending: Object.keys(remaining).length ? remaining : undefined }, null, 2) + "\n"
+    if (nextManifest !== savedManifest) writeDurableFile(manifestPath, nextManifest)
   }
   // Unpair needs both the old targets and the manifest even if a swap is interrupted.
   for (const [link, old] of report.adopted) {
@@ -829,10 +875,10 @@ export { skillCounts } from "./skill-counts.mjs"
 export function detach(store) {
   const manifest = readOrNull(manifestFile(store))
   if (!manifest) return
-  const { links, global } = JSON.parse(manifest)
+  const { links, global, globalPending } = JSON.parse(manifest)
   removeLinks(links, {}, [])
   linkDirCache.clear()
-  noteWrites(unfinishedWrites(dirname(store)), () => removeGlobalInstructions(global))
+  noteWrites(unfinishedWrites(dirname(store)), () => removeGlobalInstructions(global, globalPending))
 }
 
 function removeLinks(links, nextLinks, removed) {
@@ -840,6 +886,7 @@ function removeLinks(links, nextLinks, removed) {
     if (nextLinks[link]) continue
     if (readLink(link) === target) {
       rmSync(link)
+      if (target.endsWith(join("project", "AGENTS.md")) || target.endsWith(join("project", "CLAUDE.md"))) flushParent(link)
       removed.push(link)
     }
   }
