@@ -904,6 +904,63 @@ test("readHead matches @agntn/sessions across Claude (0 subagent walks), Codex (
   assert.deepEqual([byId.get(`antigravity:${noRowId}`).title, byId.get(`antigravity:${noRowId}`).folder], ["Which tests are slow?", null])
 })
 
+test("Claude and Codex listings skip broken, locked and empty entries, and a large sweep leaves the event loop free", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-stats-"))
+  const locked = [join(root, "claude", "locked"), join(root, "codex", "2026", "locked")]
+  t.after(() => {
+    for (const dir of locked) chmodSync(dir, 0o755)
+    rmSync(root, { recursive: true, force: true })
+  })
+  const claude = join(root, "claude")
+  const codex = join(root, "codex")
+  const day = join(codex, "2026", "01", "02")
+  for (const dir of [join(claude, "many"), join(claude, "empty"), join(claude, "nested", "deep"), join(codex, "empty"), day, ...locked]) mkdirSync(dir, { recursive: true })
+  const names = { claude: [], codex: [] }
+  for (let i = 0; i < 600; i++) {
+    names.claude.push(join(claude, "many", `session-${i}.jsonl`))
+    names.codex.push(join(day, `rollout-2026-01-02T10-00-00-session-${i}.jsonl`))
+  }
+  names.claude.push(join(claude, "root.jsonl"), join(claude, "many", "linked.jsonl"))
+  names.codex.push(join(codex, "2026", "rollout-2026-01-02T10-00-00-linked.jsonl"))
+  const target = join(root, "target")
+  writeFileSync(target, "{}\n")
+  for (const path of [...names.claude, ...names.codex]) {
+    if (path.includes("linked")) symlinkSync(target, path)
+    else writeFileSync(path, "{}\n")
+  }
+  for (const dir of [join(claude, "many"), claude, day]) {
+    symlinkSync(join(root, "gone"), join(dir, "broken.jsonl"))
+    mkdirSync(join(dir, "folder.jsonl"))
+  }
+  writeFileSync(join(claude, "nested", "deep", "hidden.jsonl"), "{}\n")
+  for (const dir of locked) {
+    writeFileSync(join(dir, "secret.jsonl"), "{}\n")
+    chmodSync(dir, 0o444) // names can be listed, files can't be read
+  }
+
+  for (const [tool, files] of [["claude", createClaudeFiles([claude, join(root, "absent")])], ["codex", createCodexFiles([codex, join(root, "absent")])]]) {
+    for (const pass of ["first", "cached"]) {
+      const skipped = []
+      let turns = 0
+      let done = false
+      const spin = () => done || setImmediate(() => { turns++; spin() })
+      spin()
+      const listed = await files({ skipped })
+      done = true
+      assert.deepEqual(listed.map(file => file.path).sort(), names[tool].toSorted(), `${tool} ${pass}`)
+      assert.ok(listed.every(file => file.size === 3 && file.mtime === statSync(file.path).mtimeMs))
+      if (process.getuid() !== 0) assert.deepEqual([...new Set(skipped.map(error => error.code))], ["EACCES"], `${tool} ${pass}`)
+      assert.ok(turns >= 2, `${tool} ${pass} held the event loop`)
+    }
+  }
+
+  // Any other error still ends the listing.
+  symlinkSync(join(claude, "many", "loop.jsonl"), join(claude, "many", "loop.jsonl"))
+  await assert.rejects(createClaudeFiles([claude])(), { code: "ELOOP" })
+  symlinkSync(join(day, "loop.jsonl"), join(day, "loop.jsonl"))
+  await assert.rejects(createCodexFiles([codex])(), { code: "ELOOP" })
+})
+
 test("createCodexFiles, async antigravity files, source.locate and multiplexed dir watcher work cleanly", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "everyplace-link-caches-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))

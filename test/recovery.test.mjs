@@ -9,7 +9,7 @@ import { DatabaseSync } from "node:sqlite"
 import { listActions } from "../cli/src/actions.mjs"
 import { superviseOnce, ward } from "../cli/src/recovery.mjs"
 import { memoryState } from "../cli/src/recovery-signals.mjs"
-import { classify, sendMessage } from "../cli/src/recovery-t3.mjs"
+import { classify, DEAD, latestRuns, sendMessage } from "../cli/src/recovery-t3.mjs"
 import { FAILURES, createT3 } from "./fixtures/recovery-t3.mjs"
 
 const MIN = 60_000
@@ -234,6 +234,23 @@ test("leaves alone what is not its own to revive", async (t) => {
   })
   assert.deepEqual(w.sends(), [])
   assert.deepEqual(w.actions(), [], "nothing was done to them, so nothing is logged")
+})
+
+test("an untracked pass reads only dead runs, and tracking a thread brings every status back", async (t) => {
+  const w = ward_(t)
+  const statuses = ["queued", "preparing", "starting", "running", "waiting", "completed", "rolled_back", "failed", "interrupted", "cancelled"]
+  for (const status of statuses) {
+    for (const [suffix, options] of [["", {}], ["-stopped", { stop: true }], ["-unstarted", { started: false }], ["-failure", { failure: FAILURES.transient }]])
+      w.t3.thread(status + suffix).run(status + suffix, 1, "failed", T0 - MIN).run(status + suffix, 2, status, T0, options)
+  }
+  w.t3.thread("old").run("old", 1, "completed", T0 - 30 * 24 * 60 * MIN)
+  const since = new Date(T0 - 60 * MIN).toISOString()
+  const tracked = latestRuns(w.t3.t3dir, since, ["old"])
+  assert.equal(tracked.length, statuses.length * 4 + 1)
+  const untracked = latestRuns(w.t3.t3dir, since)
+  assert.deepEqual(untracked, tracked.filter(run => DEAD.includes(run.status)))
+  assert.deepEqual(untracked.filter(run => run.dead), tracked.filter(run => run.dead))
+  assert.deepEqual([...new Set(untracked.map(run => run.status))].sort(), [...DEAD].sort())
 })
 
 test("a thread that finishes after a revival is discharged", async (t) => {

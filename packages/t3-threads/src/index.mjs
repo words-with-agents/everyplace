@@ -35,6 +35,7 @@ export function readT3(dir, sql, ...params) {
 
 /**
  * The latest run of every thread touched since `since` (ISO time) and of each thread in `tracked`.
+ * With nothing in `tracked`, only the threads whose latest run failed, was interrupted or was cancelled.
  * Opened read-only: this never writes to T3.
  */
 export function readLatestRuns(dir, since, tracked = []) {

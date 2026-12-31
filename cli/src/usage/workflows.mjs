@@ -208,7 +208,8 @@ function readDays(db, { from = firstDay(), to = utcDay(Date.now()) } = {}, serve
   const name = server && JSON.stringify(server)
   return days.map(({ day, updated, summary }) => {
     if (summary !== null) {
-      const parsed = JSON.parse(summary)
+      // JSON.stringify wrote the summary, so a server it lists appears in exactly this encoding.
+      const parsed = name && !summary.includes(name) ? [] : JSON.parse(summary)
       return { day, complete: true, updatedAt: updated, rows: server ? parsed.filter(row => row.server === server) : parsed }
     }
     // Use the day index so only one day of raw evidence stays in memory.
@@ -239,8 +240,8 @@ function readSnapshot(folder, read) {
   }
 }
 
-export function workflowDays(folder, range) {
-  return readSnapshot(folder, db => readDays(db, range))
+export function workflowDays(folder, range, server) {
+  return readSnapshot(folder, db => readDays(db, range, server))
 }
 
 export function forgetLimitations(where, config, disconnect) {
@@ -483,7 +484,7 @@ export function workflowClient(where, config, values, checkPairing, send) {
         handles.delete(db)
       }, readCachedDays)
     }
-    if (!sources.size && !share) return workflowDays(folder)
+    if (!sources.size && !share) return workflowDays(folder, workflowWindow()) // the report covers these days, sharing needs all of them
     try {
       return update(folder, (db, hash, save) => collect(db, hash, save, where.home, sources, projects, tools, share, sourcesMod), readCachedDays)
     } catch (error) {
@@ -520,7 +521,7 @@ export function workflowClient(where, config, values, checkPairing, send) {
     },
     report(name, query) {
       checkPairing()
-      return workflowReport(name, workflowDays(folder, workflowWindow(query?.days)), query)
+      return workflowReport(name, workflowDays(folder, workflowWindow(query?.days), query?.server), query)
     },
     async saveReport(report) {
       const sharing = update(folder, db => {
