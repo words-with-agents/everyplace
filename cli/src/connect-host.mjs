@@ -69,7 +69,23 @@ async function lookup([command, ...args], dropId, timeoutMs = RESOLVER_MS) {
     child.stdin.end(JSON.stringify({ op: "lookup", drop: dropId }))
     let out = ""
     child.stdout.setEncoding("utf8")
-    child.stdout.on("data", chunk => { out += chunk })
+    let exited = false
+    const collect = chunk => {
+      out += chunk
+      if (exited) keepResponse()
+    }
+    // A helper may log to the same pipe once the resolver has finished.
+    function keepResponse() {
+      try {
+        JSON.parse(out)
+        child.stdout.off("data", collect)
+      } catch {} // The last chunk may still be in the pipe.
+    }
+    child.stdout.on("data", collect)
+    child.once("exit", () => {
+      exited = true
+      keepResponse()
+    })
     const code = await ended(child)
     if (code !== 0 || child.killed || timedOut) return null
     const { session } = JSON.parse(out)

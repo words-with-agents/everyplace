@@ -32,8 +32,8 @@ function folder(t) {
 const savePid = (file, pid) => `require("fs").writeFileSync(${JSON.stringify(file)}, String(${pid}));`
 
 /** Code that starts a server which holds this program's output for a minute. */
-const leavesServer = root => `
-  const server = require("child_process").spawn("sleep", ["60"], { stdio: ["ignore", "inherit", "inherit"], detached: true })
+const leavesServer = (root, log = false) => `
+  const server = require("child_process").spawn(process.execPath, ["-e", "setTimeout(() => { if (${log}) console.log(123) }, 300); setTimeout(() => {}, 60000)"], { stdio: ["ignore", "inherit", "inherit"], detached: true })
   server.unref()
   ${savePid(join(root, "server.pid"), "server.pid")}`
 
@@ -88,7 +88,7 @@ async function upTo(read) {
 }
 
 test("a Drop resolver that leaves a helper running still names its session", { timeout: 20_000 }, async t => {
-  const script = `${leavesServer(folder(t))} console.log(JSON.stringify({ session: "claude:abc" }))`
+  const script = `${leavesServer(folder(t), true)} console.log(JSON.stringify({ session: "claude:abc" }))`
   const session = await resolveSession(null, { resolver: [process.execPath, "-e", script], dropId: "d", sessions: { entry: async id => ({ tool: "claude", asked: id }) } })
   assert.deepEqual(session, { tool: "claude", id: "claude:abc" })
 })
