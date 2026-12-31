@@ -16,7 +16,7 @@ import { searchSkills } from "../../shared/skill-search.ts"
 import { AGENT_SETTINGS, MAX_BODY, SKILL_NAME } from "../../shared/item-rules.ts"
 import { ProposalBody, SkillFiles } from "./skill-actions.ts"
 import { computerUseInstructions } from "../../cli/src/computer-use.mjs"
-import { hostedTools, publishTools, reportTool, workflowTools } from "../../shared/mcp-tools.ts"
+import { hostedToolGroups, reportTool, workflowTools } from "../../shared/mcp-tools.ts"
 import { parseFeedback, reportingInstructions } from "../../cli/src/usage/limitations.mjs"
 import { isListedUser } from "./access.ts"
 import { fleetCounts, fleetLimitations, productLimitations, reportLimitation } from "./limitations.ts"
@@ -216,7 +216,7 @@ async function peekMcpRequest(request: Request): Promise<PeekedMcp | null> {
   return { method, toolName, toolArgs, hasId }
 }
 
-const PUBLISH_TOOLS = new Set<string>(publishTools)
+const PUBLISH_TOOLS = new Set<string>(hostedToolGroups.publish)
 
 /** A skill that comes with Everyplace. Every profile can read it and no profile holds it. */
 export type BuiltInSkill = SkillFolder & { id: `it_${string}` }
@@ -642,13 +642,14 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", buil
     function allToolsFor(workspaces: LoadedWorkspaces) {
       const canPublish = workspaces.some(space => space.access === "publish")
       const canReport = workspaces.some(space => space.access === "publish" && space.usage)
-      const hidden = new Set<string>([
-        ...(workspaces.some(space => space.usage) ? [] : ["get_my_limitations"]),
-        ...(isProductAdmin ? [] : ["get_limitations"]),
-        ...(canReport ? [] : [reportTool.name]),
-        ...(canPublish ? [] : publishTools),
-      ])
-      const names = [...hostedTools.filter(name => !hidden.has(name)), ...Object.keys(onlineServices)]
+      const names = [
+        ...hostedToolGroups.everyone,
+        ...(workspaces.some(space => space.usage) ? hostedToolGroups.usage : []),
+        ...(isProductAdmin ? hostedToolGroups.productAdmin : []),
+        ...(canReport ? hostedToolGroups.report : []),
+        ...(canPublish ? hostedToolGroups.publish : []),
+        ...Object.keys(onlineServices),
+      ]
       return Object.fromEntries(names.map(name => buildToolEntry(name, workspaces)!))
     }
 
