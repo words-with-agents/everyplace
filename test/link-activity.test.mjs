@@ -318,7 +318,7 @@ test("a sync reply for a replaced pairing cannot change the account or run hooks
   const hooks = t.mock.fn()
   t.mock.method(globalThis, "fetch", async () => {
     writeFileSync(where.config, JSON.stringify({ ...config, token: "new" }))
-    return Response.json({ revision: 1, accountSelection: { codex: "work" }, hooks: true })
+    return Response.json({ revision: 1, items: [], accountSelection: { codex: "work" }, hooks: true })
   })
   await assert.rejects(syncOnce({ config, where, env: { ...env, TELEPROXY_POOL_DIR: pool },
     since: -1, applied: -1, log, hooks }), { status: 401 })

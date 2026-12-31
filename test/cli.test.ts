@@ -1075,7 +1075,7 @@ test("sync accepts either hosted alias without changing the saved destination", 
   const requests: string[] = []
   t.mock.method(globalThis, "fetch", async (url: URL) => {
     requests.push(url.origin)
-    return Response.json({ revision: 1 })
+    return Response.json({ revision: 1, items: [] })
   })
   const sync = (server: string, id = "ws_demo") => main(["sync", "--workspace", id, "--server", server], { env, log() {} })
   const server = "https://everyplace.dev"
@@ -1084,7 +1084,7 @@ test("sync accepts either hosted alias without changing the saved destination", 
   await assert.rejects(sync(server + ".example"), /does not match/)
   await assert.rejects(sync(server + ":8443"), /does not match/)
   assert.equal(await sync(server), 0)
-  assert.deepEqual(requests, [server])
+  assert.deepEqual(requests, [server, server])
 })
 
 test("sync acknowledges a disabled skill without its required local files", async (t) => {

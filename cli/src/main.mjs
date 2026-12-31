@@ -257,7 +257,7 @@ async function post(server, path, body, token, redirect, signal, answerWithin) {
   // Only a valid sync can grant session sharing by omitting shareSessions.
   if (path === "/api/device/sync" && (
     !Number.isSafeInteger(data?.revision) || data.revision < 0
-    || (data.items != null && !Array.isArray(data.items))
+    || ((data.revision !== body.since || data.items != null) && !Array.isArray(data.items))
     || (data.shareSessions !== undefined && typeof data.shareSessions !== "boolean")
   )) throw new UnreadableAnswer()
   return data

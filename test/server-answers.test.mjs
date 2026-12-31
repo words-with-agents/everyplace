@@ -196,14 +196,14 @@ test("an approval without a token leaves the computer unpaired", async t => {
   assert.ok(!existsSync(where.config))
 })
 
-test("neither sync reply can lift an opt-out without a revision", async t => {
+test("neither sync reply can lift an opt-out without a valid revision and its changes", async t => {
   let replies
   t.mock.method(globalThis, "fetch", async () => Response.json(replies.shift() ?? {}))
-  for (const first of [false, true]) {
+  for (const invalid of [{}, { revision: 2 }]) for (const first of [false, true]) {
     const { run, where, config } = paired(t, "https://example.test")
     const { saveSessionPolicy, linkEnabled } = await import("../cli/src/link-policy.mjs")
     saveSessionPolicy(where, config, { shareSessions: false })
-    replies = first ? [{}] : [{ revision: 1, items: [], shareSessions: false }, {}]
+    replies = first ? [invalid] : [{ revision: 1, items: [], shareSessions: false }, invalid]
     const result = await run(["sync"])
     assert.equal(linkEnabled(where), false)
     assert.match(result.text, /in a format this CLI does not read/)

@@ -222,7 +222,8 @@ test("watch cancels a stalled restore and leaves later requests pending when pai
   let polls = 0
   t.mock.method(globalThis, "fetch", async url => {
     if (url.pathname === "/api/device/bundle-ticket") return Response.json(ticket(machineId))
-    if (++polls === 1) return Response.json({ revision: 1 })
+    if (++polls === 1) return Response.json({ revision: 1, items: [] })
+    if (polls === 2) return Response.json({ revision: 1 })
     while (!existsSync(pidFile)) await new Promise(resolve => setTimeout(resolve, 10))
     return Response.json({ message: "Pairing removed" }, { status: 401 })
   })

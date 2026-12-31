@@ -175,7 +175,7 @@ type Upload = { day: string, updatedAt: number, limitations: { rows: { server: s
 function uploads(t: TestContext, send: () => Promise<Response> = async () => Response.json({ stored: true })): Upload[] {
   const sent: Upload[] = []
   t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
-    if (url.pathname === "/api/device/sync") return Response.json({ revision: 1 })
+    if (url.pathname === "/api/device/sync") return Response.json({ revision: 1, items: [] })
     assert.equal(url.href, "https://example.test/api/device/limitations")
     assert.equal(init.redirect, "error")
     assert.equal(new Headers(init.headers).get("authorization"), "Bearer fake")
