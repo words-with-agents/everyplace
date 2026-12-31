@@ -235,6 +235,7 @@ export class ApiError extends Error {
 const readJson = res => res.json().catch(error => { throw error instanceof SyntaxError ? new UnreadableAnswer() : error })
 
 function validSyncItem(item, holdsItems) {
+  if (item?.disabledAgents !== undefined && (!Array.isArray(item.disabledAgents) || !item.disabledAgents.every(agent => typeof agent === "string"))) return false
   if (item?.held !== undefined) return holdsItems && item.held === true && typeof item.id === "string" && item.id.length > 0
   return ["skill", "connection", "script", "instruction"].includes(item?.kind)
     && typeof item.name === "string" && item.name.length > 0 && typeof item.body === "string"
@@ -367,7 +368,7 @@ function checkSyncPairing(file, config) {
 }
 
 /** One poll. Returns the profile revision now on disk. */
-export async function syncOnce({ config, where, since, applied, log, jobs = false, tailscale = false, shareAgentFiles = false, reportAgentFiles = true, adopt = [], env = process.env, watchCache, hooks, diskCheck: checkDisk = diskCheck }) {
+export async function syncOnce({ config, where, since, applied, log, requireSkillsOnly = false, jobs = false, tailscale = false, shareAgentFiles = false, reportAgentFiles = true, adopt = [], env = process.env, watchCache, hooks, diskCheck: checkDisk = diskCheck }) {
   const { config: file, store, home } = where
   checkSyncPairing(file, config)
   const [
@@ -465,6 +466,12 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
       res = await ask()
     }
   }
+  function checkScope(reply) {
+    if (reply.skillsOnly !== undefined && typeof reply.skillsOnly !== "boolean") throw new UnreadableAnswer()
+    if (requireSkillsOnly && !reply.skillsOnly) throw new UnreadableAnswer()
+    if (reply.skillsOnly && (reply.items ?? watchCache?.held?.items)?.some(item => item.kind !== "skill")) throw new UnreadableAnswer()
+  }
+  checkScope(res)
   let conflictUnchanged = false
   if (watchCache && res.items) {
     watchCache.held = { revision: res.revision, items: res.items }
@@ -568,6 +575,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   }
   const confirmed = await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, doctorMcp, doctorFiles, doctorDisk, ...state, modelReport, setup: nextSetup, agentFiles: after.agentFiles }, config.token, undefined, undefined, SYNC_ANSWER_MS)
   checkSyncPairing(file, config)
+  checkScope(confirmed)
   saveSessionPolicy(where, config, confirmed)
   saveCua(confirmed)
   where.lastModelReport = digest
@@ -1076,6 +1084,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
   if (privateFrom !== undefined && (!(command === "sync" || command === "pair" && !values.tailscale) || (await import("fleethosts")).hostProblem(privateFrom)))
     throw new Error("Use pair or sync --private-from <trusted SSH host>.")
 
+  let requireSkillsOnly = command === "sync" && skillsOnly
   if (command === "pair") {
     if (values.tailscale) {
       if (arg || values.name || values.server) throw new Error("Run everyplace pair --tailscale and choose the computer when asked.")
@@ -1101,11 +1110,12 @@ export async function main(argv, { env = process.env, log = console.log, input =
         : await devicePair({ server, name, skillsOnly, post, log })
       if (values.workspace && paired.workspaceId !== values.workspace) throw new Error(`Approved for a different profile (${paired.workspaceName}). No files synced. Remove this computer from Computers in that profile, then run the command again and approve the requested profile.`)
       if (skillsOnly && paired.skillsOnly !== true) throw new Error("Server did not confirm skills-only pairing. No files synced. Remove this computer and update the server.")
+      requireSkillsOnly = skillsOnly
       const config = { server, token: paired.token, machineId: paired.machineId, workspaceId: paired.workspaceId, workspaceName: paired.workspaceName, privateFrom }
       await writeConfig(where, config)
       log(`Paired ${name} with ${paired.workspaceName}.`)
       if (!values.watch) {
-        const revision = await syncOnce({ config, where, since: -1, applied: -1, log, env, diskCheck: checkDisk })
+        const revision = await syncOnce({ config, where, requireSkillsOnly, since: -1, applied: -1, log, env, diskCheck: checkDisk })
         if (revision < 0) return 2
         log(`Keep it in sync with: ${cli} sync --watch`)
         return 0
@@ -1328,7 +1338,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
         nextRecovery = Date.now() + 30 * 60_000
       }
       try {
-        applied = since = await syncOnce({ config, where, since, applied, log, env, jobs: values.jobs, tailscale: values.tailscale, shareAgentFiles: values["share-agent-files"], adopt, watchCache, hooks: values.watch ? takeHooks : undefined, diskCheck: checkDisk })
+        applied = since = await syncOnce({ config, where, requireSkillsOnly, since, applied, log, env, jobs: values.jobs, tailscale: values.tailscale, shareAgentFiles: values["share-agent-files"], adopt, watchCache, hooks: values.watch ? takeHooks : undefined, diskCheck: checkDisk })
         if (!restoringBundles && existsSync(join(where.data, "private/bundle-requests"))) {
           restoringBundles = import("./bundle-transfer.mjs")
             .then(({ retryBundles }) => retryBundles(where, config, { log, post }, restoreController.signal, bundleBackoff))

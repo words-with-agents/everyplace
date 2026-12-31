@@ -199,7 +199,8 @@ test("an approval without a token leaves the computer unpaired", async t => {
 test("neither sync reply can lift an opt-out without a valid revision and its changes", async t => {
   let replies
   t.mock.method(globalThis, "fetch", async () => Response.json(replies.shift() ?? {}))
-  for (const invalid of [{}, { revision: 2 }, { revision: 2, items: [null] }, { revision: 2, items: [{ id: "x", held: true }] }]) for (const first of [false, true]) {
+  const malformed = { kind: "instruction", name: "rules.md", body: "rules", disabledAgents: {} }
+  for (const invalid of [{ revision: 2, items: [malformed] }, {}, { revision: 2 }, { revision: 2, items: [null] }, { revision: 2, items: [{ id: "x", held: true }] }]) for (const first of [false, true]) {
     const { run, where, config } = paired(t, "https://example.test")
     const { saveSessionPolicy, linkEnabled } = await import("../cli/src/link-policy.mjs")
     saveSessionPolicy(where, config, { shareSessions: false })
@@ -220,4 +221,18 @@ test("skills-only sync and pairing require boolean confirmation", async t => {
   assert.match((await run(["pair", "--skills-only", "--device-code-stdin"], { input })).text, /did not confirm skills-only pairing/)
   assert.equal(fetch.mock.callCount(), 2)
   assert.ok(!existsSync(where.config))
+})
+
+test("skills-only sync rejects a full profile even after confirmation", async t => {
+  let reply
+  t.mock.method(globalThis, "fetch", async url => Response.json(String(url).endsWith("/skills-only") ? { skillsOnly: true } : reply))
+  for (const scope of [{}, { skillsOnly: true }]) {
+    const { run, where, config } = paired(t, "https://example.test")
+    const { saveSessionPolicy, linkEnabled } = await import("../cli/src/link-policy.mjs")
+    saveSessionPolicy(where, config, { shareSessions: false })
+    reply = { revision: 1, items: [{ kind: "script", name: "tool", body: "echo test" }], ...scope }
+    const result = await run(["sync", "--skills-only"])
+    assert.equal(linkEnabled(where), false)
+    assert.match(result.text, /in a format this CLI does not read/)
+  }
 })
