@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { lstatSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { randomUUID } from "node:crypto"
 import { join } from "node:path"
 import { accountCancelledEndsAt, type Account } from "./accounts.ts"
@@ -110,8 +110,8 @@ export function applySubscriptionEnds(dir: string, accounts: Account[], now: num
 
 // Saving over a file that could not be read would drop the end dates of the other accounts.
 function savedEnds(path: string): Record<string, unknown> {
-  if (!existsSync(path)) return {}
   try {
+    if (!lstatSync(path, { throwIfNoEntry: false })) return {}
     const saved = JSON.parse(readFileSync(path, "utf8"))
     if (saved && typeof saved === "object" && !Array.isArray(saved)) return saved
   } catch {}
