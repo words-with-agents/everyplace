@@ -169,7 +169,7 @@ A calm, bright friend. Short sentences, everyday words, British spelling, exampl
 | Say | Instead of |
 | --- | --- |
 | Every new chat forgets how you like things | Context loss across sessions |
-| You choose which drawers each app can open | Granular access control |
+| You choose which drawers to share with all your chats | Granular access control |
 | Paste it into any chat | Seamless cross-platform integration |
 
 ## Beyond the landing page

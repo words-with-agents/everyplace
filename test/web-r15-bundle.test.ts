@@ -650,6 +650,7 @@ test("a chat that converts only the homepage HTML can start account and MCP setu
   const globals = { useRequestURL: () => url, useHead() {}, prioritizeText() {}, injectHead: () => ({}) }
   new Function("require", "module", ...Object.keys(globals), code)(load, mod, ...Object.values(globals))
   const html = await serverRenderer.renderToString(vue.createSSRApp(mod.exports.default!))
+  for (const label of ["All chats", "Laptop", "Desktop", "All authorised agents share the same profile access"]) assert.ok(html.includes(label), label)
   const text = await mdream()(html, { url, request: new Request(url) })
   for (const step of ["/dashboard", "/index.md", "Personal", "MCP", "/connections", "Google", "GitHub", "passkey"])
     assert.ok(text.includes(step), step)

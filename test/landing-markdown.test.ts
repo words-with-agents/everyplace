@@ -23,7 +23,7 @@ test("the public Markdown and llms.txt give the same account setup instructions 
   }
   for (const path of ["/index.md", "/dashboard", "/connections", "/mcp", "/skills/new", "/computers", "/docs#connect-an-agent"])
     assert.ok(body.includes(origin + path), path)
-  for (const step of ["Personal", "Skip for now", "list_workspaces", "list_connections", "search_services", "Read only", "OAuth", "without MCP", "read-only request"])
+  for (const step of ["Personal", "Skip for now", "list_workspaces", "list_connections", "search_services", "Read only", "OAuth", "without MCP", "read-only request", "All authorised agents share the same profile access", "that client manages your sign-in", "hosted service credentials encrypted on its servers"])
     assert.ok(body.includes(step), step)
   assert.ok(body.indexOf("/dashboard") < body.indexOf("/skills/new"))
   const head = await request("/", "text/markdown", "HEAD")

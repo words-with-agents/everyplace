@@ -153,12 +153,10 @@ const skill = computed(() => skills[tab.value]!)
 const rule = computed(() => picked.step ?? step.value)
 
 const apps = reactive([
-  { name: "Claude", logo: "claude.svg", work: true, personal: false },
-  { name: "ChatGPT", logo: "chatgpt.svg", work: false, personal: true },
-  { name: "Claude Code", logo: "claude.svg", work: true, personal: true },
-  { name: "Codex", logo: "codex.webp", work: true, personal: false },
+  { name: "All chats", work: true, personal: false },
+  { name: "Laptop", work: false, personal: true },
+  { name: "Desktop", work: true, personal: true },
 ])
-// Work opens on an app that sees Work, Personal on one that sees Personal.
 const offered = computed(() => picked.app ?? (night.value ? [1, 0, 2] : [0, 1, 2])[step.value]!)
 const app = computed(() => apps[offered.value]!)
 const drawers = [["work", "Work"], ["personal", "Personal"]] as const
@@ -303,12 +301,12 @@ if (import.meta.server) prioritizeText(injectHead())
         <div class="words">
           <h2>{{ page.drawersHeading }}</h2>
           <p>{{ page.drawers }}</p>
-          <div class="apps" role="group" aria-label="Pick an app to see which drawers open.">
+          <div class="apps" role="group" aria-label="Try opening a drawer for all chats or one computer.">
             <button v-for="(item, index) in apps" :key="item.name" type="button" :aria-pressed="item === app" @click="picked.app = index">
-              <img :src="'/table/' + item.logo" :class="{ mono: item.name === 'ChatGPT' }" alt="" width="24" height="24" loading="lazy" decoding="async">{{ item.name }}
+              {{ item.name }}
             </button>
           </div>
-          <small>Pick an app to see which drawers open.</small>
+          <small>Try opening a drawer for all chats or one computer.</small>
         </div>
         <div class="frame">
           <button

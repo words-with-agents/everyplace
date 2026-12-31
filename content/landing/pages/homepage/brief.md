@@ -13,7 +13,7 @@
 1. **Hero.** Explain both uses, show the sign-in options and link to the Markdown setup guide.
 2. **Every new chat forgets.** One person repeats the same rules three times in a week.
 3. **Write it once.** A card, a question and the reply it shapes, plus how the card reaches a chat.
-4. **Separate drawers.** Which app sees Work and which sees Personal.
+4. **Separate drawers.** Show shared access for all chats and separate sync choices for each computer.
 5. **Setup.** Copy, connect or pair, each with its limit. Show how to start in Personal and connect an app. Then developers and questions.
 6. **Closing action.** The desk again.
 

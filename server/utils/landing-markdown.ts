@@ -19,7 +19,7 @@ Ask what they want to do first, for example “Which app would you like your ass
 
 ### Use an app through MCP
 
-If Everyplace offers \`search_services\` and the person wants to use a service here, search for it by name. Give them the returned sign-in or approval link. Once they confirm, use \`read_service\` to check a permitted read.
+If Everyplace offers \`search_services\` and the person wants to use a service here, search for it by name. Explain that Everyplace stores hosted service credentials encrypted on its servers so the assistant can use the service while their computer is off. Give them the returned sign-in or approval link. Once they confirm, use \`read_service\` to check a permitted read.
 
 To set up an app directly in another client, open [Connections](${origin}/connections) and choose **Search apps**, or **Add custom connection** for a trusted HTTPS address. For example, check Linear’s address (https://mcp.linear.app/mcp) and choose **Add connection**. Open the saved connection, choose **Copy MCP configuration**, add it to the target client and sign in to that service there. Verify the account with a read-only request such as looking up a known issue. A saved name alone grants no access.
 
