@@ -1221,12 +1221,25 @@ const modelFamily = model => /^(?:claude-)?(opus|sonnet|haiku|fable)\b/i.exec(mo
 const subagentModel = event => /model sent to the API:\s*([a-z0-9._-]+)/i
   .exec([event.patch?.error, event.summary, event.failure?.details].join(" "))?.[1]
 
+/** Lets go of the output two seconds after Claude ends, because a program it left running can hold it open for good. */
+function dropOutputAfterExit(child) {
+  child.once("exit", () => {
+    // A slow reader blocks or pauses the launcher. These turns only pass while it is free to read what Claude left in the pipe.
+    let turns = 20
+    const timer = setInterval(() => {
+      if (!child.stdout.isPaused() && !--turns) child.stdout.destroy()
+    }, 100)
+    child.once("close", () => clearInterval(timer))
+  })
+}
+
 // Print mode can return a 429 without running the StopFailure hook.
 async function printClaude(dir, args, env, format, live, model) {
   const [{ spawn }, { once }] = await Promise.all([loadChildProcess(), loadEvents()])
   // Plain JSON can exceed the observation cap without a separate rate_limit_event.
   const childEnv = format === "stream-json" ? { ...env, EVERYPLACE_CLAUDE_STREAM: "1" } : env
   const child = spawn("claude", args, { env: childEnv, stdio: [live ? "pipe" : "inherit", "pipe", "inherit"] })
+  dropOutputAfterExit(child)
   if (live) {
     child.stdin.on("error", error => {
       if (error.code !== "EPIPE") throw error
