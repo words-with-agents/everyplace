@@ -74,7 +74,7 @@ These hold for D1 and local SQLite alike. The profile's event history follows it
 | `teleproxy_reports`, `computer_jobs`, `connection_inventory` | one row per computer or profile |
 | `machines.cua`, local `cua-enabled` | one preference per computer until disabled or removed, one discovery marker per profile replaced on sync |
 | `machines.load`, local `load.json` | the latest reading and day peaks per computer, overwritten on sync; the hourly readings behind them stay on the computer for 24 hours |
-| local `unfinished-writes` | one line per folder the running sync or unpair writes in, removed when it ends; after a power cut, the next one clears those folders and removes it |
+| local `unfinished-writes` | one line per temporary path the running sync or unpair creates under the store lock, removed when it ends; after a power cut, the next one removes those temporary files and removes it |
 | local `codex-bundled-cache.json` | one file per computer holding `codex debug models --bundled`, overwritten when the `codex` binary changes |
 | `machines.blob_tag` | one 12-char digest or dirty sentinel per computer, overwritten lazily on read |
 | `workspaces.logo_tag` | one 12-char digest or dirty sentinel per profile, set eagerly on logo write and overwritten lazily on read |

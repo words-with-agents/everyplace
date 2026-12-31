@@ -1,5 +1,6 @@
+import { AsyncLocalStorage } from "node:async_hooks"
 import { createHash, randomUUID } from "node:crypto"
-import { appendFileSync, closeSync, existsSync, fchmodSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { appendFileSync, closeSync, existsSync, fchmodSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { performance } from "node:perf_hooks"
 
@@ -222,53 +223,55 @@ export function insideCheckout(dir) {
 }
 
 const TEMPORARY = /^\.everyplace-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
-let noting
+const writes = new AsyncLocalStorage()
 
 export const unfinishedWrites = data => join(data, "unfinished-writes")
 
-/**
- * Runs `work` and lists in `journal` each folder it puts a temporary file in, before the file is there. The list goes
- * when `work` ends. After a power cut it stays, and `removeUnfinished` takes out what the cut left in those folders.
- */
+/** The store lock covers recovery and all writes, including nested apply and detach calls. */
 export function noteWrites(journal, work) {
-  noting = { journal, folders: new Set() }
-  const mine = noting
-  try {
-    return work()
-  } finally {
-    noting = undefined
-    if (mine.folders.size) rmSync(journal, { force: true })
+  if (writes.getStore()?.journal === journal) return work()
+  removeUnfinished(journal)
+  const state = { journal, started: false }
+  function finish() {
+    state.journal = undefined
+    if (state.started) rmSync(journal, { force: true })
   }
+  let result
+  try {
+    result = writes.run(state, work)
+  } catch (error) {
+    finish()
+    throw error
+  }
+  if (result instanceof Promise) return result.finally(finish)
+  finish()
+  return result
 }
 
-/** Call before a temporary file goes in `folder`. */
-export function noteFolder(folder) {
-  if (!noting || noting.folders.has(folder)) return
-  if (!noting.folders.size) mkdirSync(dirname(noting.journal), { recursive: true })
-  // A line that a full disk cut short ends here, so it cannot run into this one.
-  appendFileSync(noting.journal, `\n${JSON.stringify(folder)}\n`, { mode: 0o600 })
-  noting.folders.add(folder)
+/** Record the exact path before creation. Other writers can share the same folder. */
+export function temporaryPath(folder) {
+  const path = join(folder, `.everyplace-${randomUUID()}`)
+  const state = writes.getStore()
+  if (state?.journal) {
+    if (!state.started) mkdirSync(dirname(state.journal), { recursive: true })
+    appendFileSync(state.journal, `\n${JSON.stringify(resolve(path))}\n`, { mode: 0o600 })
+    state.started = true
+  }
+  return path
 }
 
-/** Removes the temporary files of a sync or unpair that never finished. Nothing else in those folders has such a name. */
-export function removeUnfinished(journal) {
+function removeUnfinished(journal) {
   if (!existsSync(journal)) return
-  for (const line of new Set(readFileSync(journal, "utf8").split("\n"))) {
+  for (const line of readFileSync(journal, "utf8").split("\n")) {
     if (!line) continue
-    // A truncated path might itself name a real folder. Only trust complete JSON strings.
-    let folder
-    try { folder = JSON.parse(line) } catch { continue }
-    if (typeof folder !== "string" || !isAbsolute(folder)) continue
-    let names
+    // A power cut or full disk may have truncated the last record.
+    let path
+    try { path = JSON.parse(line) } catch { continue }
+    if (typeof path !== "string" || !isAbsolute(path) || !TEMPORARY.test(basename(path))) continue
     try {
-      names = readdirSync(folder)
+      if (!lstatSync(path).isDirectory()) rmSync(path)
     } catch (error) {
-      // The person removed the folder, or the line was cut short.
-      if (error.code === "ENOENT" || error.code === "ENOTDIR") continue
-      throw error
-    }
-    for (const name of names) {
-      if (TEMPORARY.test(name) && !lstatSync(join(folder, name)).isDirectory()) rmSync(join(folder, name))
+      if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error
     }
   }
   rmSync(journal)
@@ -276,8 +279,7 @@ export function removeUnfinished(journal) {
 
 export function writeFile(path, text, mode = 0o600) {
   mkdirSync(dirname(path), { recursive: true })
-  noteFolder(dirname(path))
-  const tmp = join(dirname(path), `.everyplace-${randomUUID()}`)
+  const tmp = temporaryPath(dirname(path))
   const fd = openSync(tmp, "wx", 0o600)
   try {
     try {
@@ -298,7 +300,7 @@ export function writeFile(path, text, mode = 0o600) {
 
 /** Saves a new file whole. One that is already there stays, and the call fails with EEXIST. */
 export function createFile(path, text, mode) {
-  const tmp = join(dirname(path), `.everyplace-${randomUUID()}`)
+  const tmp = temporaryPath(dirname(path))
   try {
     writeFile(tmp, text, mode)
     linkSync(tmp, path)

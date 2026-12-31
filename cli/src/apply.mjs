@@ -1,8 +1,7 @@
-import { randomUUID } from "node:crypto"
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync } from "node:fs"
 import { dirname, join, posix, relative, sep } from "node:path"
 import { AGENTS, removeGlobalInstructions, writeGlobalInstructions } from "./agent-files.mjs"
-import { adoptableTarget, fileStamp, regularFile, readCachedManifest, rememberVerifiedFile, skillDestinations, hash, inspectPath, manifestFile, lexists, noteFolder, noteWrites, readLink, removeUnfinished, safeLstat, SKILL_NAME, stampOf, unfinishedWrites, verifiedFileMatch, writeFile } from "./files.mjs"
+import { adoptableTarget, fileStamp, regularFile, readCachedManifest, rememberVerifiedFile, skillDestinations, hash, inspectPath, manifestFile, lexists, noteWrites, readLink, safeLstat, SKILL_NAME, stampOf, temporaryPath, unfinishedWrites, verifiedFileMatch, writeFile } from "./files.mjs"
 import { releaseFiles } from "./skill-files.mjs"
 import { attachmentDigest, isDependencyDirectory, isTrackedDependency, SidecarChangedError, sidecarFiles } from "./sidecars.mjs"
 
@@ -255,7 +254,6 @@ export function plan(items, enabled = () => true) {
 /** The caller holds the store lock, so a temporary file from before is one that a power cut left. */
 export function apply(options) {
   const journal = unfinishedWrites(dirname(options.store))
-  removeUnfinished(journal)
   return noteWrites(journal, () => applyItems(options))
 }
 
@@ -731,8 +729,7 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
     const current = readLink(link)
     if (current === nextLinks[link]) continue // Two agents can share a skills directory.
     if (current !== old) throw new Error(`Skill link changed during adoption: ${link}`)
-    noteFolder(dirname(link))
-    const staged = join(dirname(link), `.everyplace-${randomUUID()}`)
+    const staged = temporaryPath(dirname(link))
     symlinkSync(nextLinks[link], staged, "dir")
     try { renameSync(staged, link) } finally { rmSync(staged, { force: true }) }
   }

@@ -61,7 +61,7 @@ function afterPowerCut(t: TestContext) {
 test("the sync after a power cut removes the half-written files", (t) => {
   const { home, data, skill, sync } = afterPowerCut(t)
   // A full disk cut the first line short.
-  writeFileSync(unfinishedWrites(data), `"/gone/fol\n${JSON.stringify(skill)}\n\n${JSON.stringify(join(home, ".claude"))}\n`)
+  writeFileSync(unfinishedWrites(data), `"/gone/fol\n${JSON.stringify(join(skill, LEFTOVER))}\n\n${JSON.stringify(join(home, ".claude", LEFTOVER))}\n`)
 
   assert.deepEqual(sync("Second version.").conflicts, [])
   assert.equal(readFileSync(join(skill, "SKILL.md"), "utf8"), "Second version.")
@@ -72,14 +72,17 @@ test("the sync after a power cut removes the half-written files", (t) => {
 
 test("a file with a temporary name stays when no sync was cut short there", (t) => {
   const { home, data, skill, sync } = afterPowerCut(t)
-  writeFileSync(unfinishedWrites(data), `${JSON.stringify(join(home, ".claude"))}\n"${skill}`)
+  writeFileSync(unfinishedWrites(data), `${JSON.stringify(join(home, ".claude", LEFTOVER))}\n"${skill}`)
 
+  const other = join(home, ".claude", LEFTOVER.replace("3f2a", "1234"))
+  writeFileSync(other, "another writer")
   sync("Second version.")
+  assert.equal(readFileSync(other, "utf8"), "another writer")
   assert.equal(readFileSync(join(skill, LEFTOVER), "utf8"), "Second ver")
   assert.equal(existsSync(join(home, ".claude", LEFTOVER)), false)
 })
 
-test("a sync names each folder before it puts a temporary file there, and forgets them when it ends", (t) => {
+test("a sync records each path before creating a temporary file, and forgets them when it ends", (t) => {
   const home = folder(t)
   mkdirSync(join(home, ".claude"))
   const data = join(home, "data")
@@ -88,7 +91,7 @@ test("a sync names each folder before it puts a temporary file there, and forget
   t.mock.method(fs, "openSync", (path: fs.PathLike, ...rest: [fs.OpenMode?, fs.Mode?]) => {
     if (typeof path === "string" && basename(path).startsWith(".everyplace-")) {
       opened.push(dirname(path))
-      assert.ok(readFileSync(unfinishedWrites(data), "utf8").split("\n").includes(JSON.stringify(dirname(path))), `${dirname(path)} is not listed`)
+      assert.ok(readFileSync(unfinishedWrites(data), "utf8").split("\n").includes(JSON.stringify(path)), `${dirname(path)} is not listed`)
     }
     return open(path, ...rest)
   })
