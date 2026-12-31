@@ -436,3 +436,58 @@ test("agentFiles reuses memory summary within memoryTtlMs, refreshes after expir
   const refreshed = agentFiles({ home, env: {}, memoryTtlMs: 300_000 })[1]
   assert.deepEqual([refreshed.memory.folders, refreshed.memory.files, refreshed.memory.bytes], [3, 4, 20])
 })
+
+/** The next sync changes the agents' files and loses power before it records what it wrote. */
+function powerCut(t: TestContext, store: string) {
+  const rename = fs.renameSync
+  const cut = t.mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+    if (to === join(store, ".everyplace-manifest.json") && !readFileSync(from, "utf8").includes("globalPending")) throw new Error("power cut")
+    rename(from, to)
+  })
+  syncBuiltinESMExports()
+  const restore = () => {
+    cut.mock.restore()
+    syncBuiltinESMExports()
+  }
+  t.after(restore)
+  return restore
+}
+
+test("a block written just before a power cut is still Everyplace's", (t) => {
+  const { store, claude, codex, sync } = setup(t)
+  writeFileSync(claude, "# Mine\n")
+  sync("Run tests with fj.")
+
+  let restore = powerCut(t, store)
+  assert.throws(() => sync("Run tests with fj --light."), /power cut/)
+  restore()
+  assert.match(readFileSync(claude, "utf8"), /fj --light\./)
+  assert.deepEqual(sync("Run builds with fj.").held, [])
+  assert.match(readFileSync(claude, "utf8"), /^# Mine\n\n<!-- everyplace:begin[^\n]*-->\nRun builds with fj\.\n<!-- everyplace:end -->\n$/)
+
+  restore = powerCut(t, store)
+  assert.throws(() => sync(""), /power cut/)
+  restore()
+  assert.equal(readFileSync(claude, "utf8"), "# Mine\n")
+  assert.deepEqual(sync("Run tests with fj.").held, [], "the block Everyplace took out is not one the person removed")
+  assert.match(readFileSync(codex, "utf8"), /Run tests with fj\./)
+
+  restore = powerCut(t, store)
+  assert.throws(() => sync("Run tests with fj --light."), /power cut/)
+  restore()
+  detach(store)
+  assert.equal(readFileSync(claude, "utf8"), "# Mine\n")
+  assert.equal(existsSync(codex), false)
+})
+
+test("a block the person edits after a power cut stays theirs", (t) => {
+  const { store, claude, sync } = setup(t)
+  sync("Run tests with fj.")
+  const restore = powerCut(t, store)
+  assert.throws(() => sync("Run tests with fj --light."), /power cut/)
+  restore()
+  writeFileSync(claude, readFileSync(claude, "utf8").replace("fj --light", "make"))
+
+  assert.deepEqual(sync("Run builds with fj.").held.map((held: { path: string }) => held.path), [claude])
+  assert.match(readFileSync(claude, "utf8"), /Run tests with make\./)
+})

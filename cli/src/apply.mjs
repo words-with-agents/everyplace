@@ -386,7 +386,15 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
   const texts = Object.fromEntries(Object.keys(AGENTS).map(agent => [agent, items
     .filter(item => item.kind === "instruction" && files.has(`instructions/${item.name}`) && !item.disabledAgents?.includes(agent))
     .map(item => item.body).join("\n\n")]))
-  const nextGlobal = writeGlobalInstructions({ texts, home, env, previous: manifest.global, report })
+  // The record of each block is saved at the end. Until then this says which files the sync is changing.
+  const globalPending = {}
+  let savedManifest = rawManifest
+  const intend = (file, block) => {
+    globalPending[file] = block
+    savedManifest = JSON.stringify({ ...manifest, globalPending }, null, 2) + "\n"
+    writeFile(manifestPath, savedManifest)
+  }
+  const nextGlobal = writeGlobalInstructions({ texts, home, env, previous: manifest.global, intended: manifest.globalPending, intend, report })
   if (project) {
     // Only the local watcher chooses a project. No path or command comes from the website.
     const servers = agent => items.filter(item => item.kind === "connection" && !item.disabledAgents?.includes(agent)).map(({ id, body }) => ({
@@ -710,6 +718,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
     && manifest.sidecarRequirements !== undefined
     && manifest.pendingSidecars !== undefined
     && manifest.global !== undefined
+    && manifest.globalPending === undefined
     && sameFlatRecord(nextFiles, manifest.files)
     && sameFlatRecord(nextModes, manifest.modes)
     && sameFlatRecord(nextRequirements, manifest.sidecarRequirements)
@@ -717,7 +726,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
     && sameFlatRecord(nextGlobal, manifest.global)
   if (!canSkipManifestSerialize) {
     const nextManifest = JSON.stringify({ skillsOnly, files: nextFiles, links: nextLinks, modes: nextModes, sidecarRequirements: nextRequirements, pendingSidecars, global: nextGlobal }, null, 2) + "\n"
-    if (nextManifest !== rawManifest) writeFile(manifestPath, nextManifest)
+    if (nextManifest !== savedManifest) writeFile(manifestPath, nextManifest)
   }
   // Unpair needs both the old targets and the manifest even if a swap is interrupted.
   for (const [link, old] of report.adopted) {
@@ -813,10 +822,10 @@ export { skillCounts } from "./skill-counts.mjs"
 export function detach(store) {
   const manifest = readOrNull(manifestFile(store))
   if (!manifest) return
-  const { links, global } = JSON.parse(manifest)
+  const { links, global, globalPending } = JSON.parse(manifest)
   removeLinks(links, {}, [])
   linkDirCache.clear()
-  removeGlobalInstructions(global)
+  removeGlobalInstructions(global, globalPending)
 }
 
 function removeLinks(links, nextLinks, removed) {
