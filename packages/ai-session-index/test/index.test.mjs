@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import fs, { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import fs, { appendFileSync, chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -111,6 +111,27 @@ for (const method of ["readdirSync", "statSync", "openSync"]) {
     }
     renameSync(moved, dir)
     assert.equal(search(query).matches.length, 2)
+  })
+}
+
+for (const locked of ["codex/sessions/listable", "codex/sessions/locked", "codex/sessions/rollout-locked.jsonl", ".claude/projects/locked", ".claude/projects/locked.jsonl"]) {
+  test(`search answers from the other sessions while ${locked} cannot be opened`, { skip: process.getuid?.() === 0 && "root reads every file" }, t => {
+    const { project, home, file, search } = fixture(t)
+    const path = join(home, locked)
+    writeFileSync(file, encode(claude(project, "needle claude")))
+    if (path.endsWith(".jsonl")) writeFileSync(path, encode({ type: "session_meta", payload: { id: "codex", cwd: project } }))
+    else mkdirSync(path)
+    const listable = locked.endsWith("/listable")
+    if (listable) writeFileSync(join(path, "rollout-hidden.jsonl"), "")
+    chmodSync(path, listable ? 0o400 : 0o000)
+    try {
+      const { matches, skipped } = search({ query: "needle" })
+      assert.deepEqual(matches.map(hit => hit.excerpt), ["needle claude"])
+      assert.equal(skipped, 1)
+      assert.equal(search({ query: "needle" }).matches.length, 1)
+    } finally {
+      chmodSync(path, 0o700)
+    }
   })
 }
 

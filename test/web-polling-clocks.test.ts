@@ -434,6 +434,7 @@ test("HomeView buckets quotaForecast at 5 min, matches runningByMachine parity, 
     "../../utils/computer-sessions": computerSessions,
     "../../utils/quota-window": trackedQuotaWindow,
     "../../../shared/teleproxy": teleproxyShared,
+    "../../../shared/teleproxy-quota": teleproxyShared,
   }
   new Function(
     "require", "module", "useRuntimeConfig", "useClock", "useComputerScope", "useComputerSessions", "useLazyFetch",

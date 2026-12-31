@@ -1,4 +1,4 @@
-import { quotaStale, remainingTime, type ProxyAccount } from "../../shared/teleproxy.ts"
+import { quotaStale, remainingTime, type ProxyAccount } from "../../shared/teleproxy-quota.ts"
 
 export const providers = {
   claude: ["Claude", "i-simple-icons-claude"], codex: ["Codex", "i-simple-icons-openai"],

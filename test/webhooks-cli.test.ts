@@ -122,6 +122,16 @@ test("nothing runs until the computer opts in, and the delivery waits", async (t
   assert.ok(s.logs.includes("Webhooks on this computer: off"))
 })
 
+test("without T3, a missing project with the longest path the server saves still ends the run", async (t) => {
+  const s = await setup(t, ["claude"])
+  await s.send({ project: "/" + "p".repeat(499) })
+  await main(["webhooks", "enable"], { env: s.env, log: () => {} })
+  await s.poll()
+  const row = await s.delivery()
+  assert.equal(row.state, "failed")
+  assert.match(row.detail!, /^Without T3, the project must be a folder on this computer\. \/ppp/)
+})
+
 test("without T3, Claude runs in the project folder with a session id that is recorded", async (t) => {
   const s = await setup(t, ["claude"])
   const project = join(s.root, "project")

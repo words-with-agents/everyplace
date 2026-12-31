@@ -9,6 +9,10 @@ import { pairingKey } from "./files.mjs"
 
 const MAX_ACTIVE = 2
 const RUN_LIMIT_MS = 2 * 60 * 60_000
+// Nobody waits after two hours, so an agent gets plenty of time to save its session before it is killed.
+const STOP_GRACE_MS = 30_000
+// What a program wrote before it ended is already in the pipe and is read in milliseconds.
+const DRAIN_MS = 2000
 const OUTPUT_LIMIT = 1024 * 1024
 
 let active = 0
@@ -98,16 +102,34 @@ export function buildPrompt({ prompt, payload, task }, nonce = randomBytes(12).t
   ].join("\n")
 }
 
+/** The exit code of a program, once its output is read. A server it left running holds that output open: nobody waits for it, and what it still writes is thrown away, so it lives on. */
+export function ended(child) {
+  return new Promise((resolve, reject) => {
+    child.on("error", reject)
+    child.once("close", resolve)
+    child.once("exit", (code) => {
+      const drain = setTimeout(() => {
+        for (const stream of [child.stdout, child.stderr]) stream?.removeAllListeners("data").resume().unref()
+        resolve(code)
+      }, DRAIN_MS)
+      child.once("close", () => clearTimeout(drain))
+    })
+  })
+}
+
 /** Runs a program without a shell. The prompt goes in on stdin, and values never reach arguments. */
 export function execute(file, args, { cwd, input, env, onLine } = {}) {
   return new Promise((resolve) => {
     const out = { stdout: "", stderr: "" }
     let timedOut = false
     const child = spawn(file, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] })
-    const timer = setTimeout(() => {
+    let timer = setTimeout(() => {
       timedOut = true
       child.kill("SIGTERM")
+      timer = setTimeout(() => child.kill("SIGKILL"), STOP_GRACE_MS)
     }, RUN_LIMIT_MS)
+    child.once("exit", () => clearTimeout(timer))
+    const flush = []
     const watch = (name, stream) => {
       stream.setEncoding("utf8")
       if (!onLine) {
@@ -132,21 +154,24 @@ export function execute(file, args, { cwd, input, env, onLine } = {}) {
         }
         if (start < chunk.length) parts.push(start === 0 ? chunk : chunk.slice(start))
       })
-      stream.on("end", () => {
+      const finish = () => {
         if (parts.length) onLine(name, parts.join(""))
+        parts.length = 0
+      }
+      stream.once("end", finish)
+      flush.push(() => {
+        stream.off("end", finish)
+        finish()
       })
     }
     watch("stdout", child.stdout)
     watch("stderr", child.stderr)
     child.stdin.on("error", () => {})
     child.stdin.end(input)
-    child.on("error", (error) => {
+    ended(child).then(code => ({ code, ...out }), error => ({ code: null, ...out, stderr: error.message })).then((result) => {
       clearTimeout(timer)
-      resolve({ code: null, ...out, stderr: error.message, timedOut })
-    })
-    child.on("close", (code) => {
-      clearTimeout(timer)
-      resolve({ code, ...out, timedOut })
+      for (const finish of flush) finish()
+      resolve({ ...result, timedOut })
     })
   })
 }

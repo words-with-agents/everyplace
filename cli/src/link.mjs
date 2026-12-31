@@ -44,6 +44,9 @@ async function loadServeDeps() {
 const DEFAULT_PORT = 18477
 const TAILSCALE_DOWN = new Set(["tailscale_not_installed", "tailscale_logged_out", "tailscale_stopped"])
 const ALREADY_RUNNING = "everyplace link serve is already running."
+// It answers in milliseconds, but sync --watch may be the one serving, and a gh or t3 command it runs can hold it for 30 s.
+const CONTROL_ANSWER_MS = 40_000
+const NO_ANSWER = `everyplace link serve did not answer in ${CONTROL_ANSWER_MS / 1000} seconds. Restart it, or sync --watch if that serves this computer.`
 const LOCAL_ORIGIN = /^http:\/\/localhost:\d+$/
 
 /** True for an origin a page may reach the machine from: http on a localhost port, or one exact https origin. */
@@ -62,23 +65,31 @@ const spanEvent = logger => span => logger.info({
   span: { traceId: span.traceId, spanId: span.spanId, parentId: span.parentId, hop: span.hop, name: span.name, durationMs: span.endMs - span.startMs, code: span.code },
 })
 
+/** Asks the running `link serve`. One that is stuck still holds the socket, so its answer has a limit. */
 function callControl(socketPath, method, path, body) {
   return new Promise((resolve, reject) => {
-    const req = request({ socketPath, method, path, headers: { "content-type": "application/json" } }, (res) => {
+    const signal = AbortSignal.timeout(CONTROL_ANSWER_MS)
+    const fail = error => reject(signal.aborted ? new Error(NO_ANSWER) : error)
+    const req = request({ socketPath, method, path, signal, headers: { "content-type": "application/json" } }, (res) => {
       let text = ""
       res.on("data", chunk => { text += chunk })
+      res.on("error", fail)
       res.on("end", () => {
         const answer = JSON.parse(text)
         if (res.statusCode === 200) resolve(answer)
         else reject(new Error(answer.error))
       })
     })
-    req.on("error", reject)
+    req.on("error", fail)
     req.end(body === undefined ? undefined : JSON.stringify(body))
   })
 }
 
-const answers = socketPath => callControl(socketPath, "GET", "/list").then(() => true, () => false)
+/** Whether a `link serve` runs. A stuck one still owns the port and the tunnel, so it throws instead of answering no. */
+const answers = socketPath => callControl(socketPath, "GET", "/list").then(() => true, (error) => {
+  if (error.message === NO_ANSWER) throw error
+  return false
+})
 
 /** Rejects as the endpoint's own listen would while another process holds `port`, before a start reads, joins or writes anything for it. */
 const portFree = port => new Promise((resolve, reject) => {

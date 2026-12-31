@@ -3,6 +3,9 @@ import { test } from "node:test"
 import { eq } from "drizzle-orm"
 import { history, historyUsage } from "../server/databases/default/history.ts"
 import * as v from "valibot"
+import { reactive } from "vue"
+import * as deliveries from "../app/utils/deliveries.ts"
+import * as schedules from "../shared/schedule.ts"
 import { nextRun, Schedule } from "../shared/schedule.ts"
 import { webhookDeliveries, webhooks } from "../server/databases/default/everyplace.ts"
 import { deviceSync, machineFromToken } from "../server/utils/everyplace.ts"
@@ -12,6 +15,7 @@ import {
   claimDeliveries, createWebhook, deleteWebhook, listWebhooks, receiveWebhook, reportDelivery, setWebhookEnabled, WebhookBody,
 } from "../server/utils/webhooks.ts"
 import { privateWorkspaces, testDb, pairComputer } from "./helpers.ts"
+import { component } from "./vue-sfc.ts"
 
 const at = (iso: string) => Date.parse(iso)
 const iso = (ms: number) => new Date(ms).toISOString()
@@ -345,4 +349,16 @@ test("create and partial task edits validate the resulting agent and worktree se
   await assert.rejects(update(task.id, { model: "" }, T0), /both provider and model/)
   const saved = await update(task.id, { worktreeBase: null, project: "", provider: "", model: "" }, T0)
   assert.equal(saved.project, "")
+})
+
+test("a copied task starts with a name the server takes, whatever the length of the original", () => {
+  const form = component("TaskForm.vue", { reactive }, { "../../../shared/schedule": schedules, "../../utils/deliveries": deliveries }, false) as {
+    setup: (props: object, context: object) => { form: { name: string } }
+  }
+  for (const length of [1, 75, 76, 80]) {
+    const task = { name: "n".repeat(length), schedule: { every: "day", at: "09:00", days: [1], timeZone: "UTC" }, options: {} }
+    const { name } = form.setup({ task, mode: "duplicate", machines: [] }, { emit() {}, expose() {} }).form
+    assert.match(name, /^n+ copy$/)
+    assert.ok(v.is(TaskBody.entries.name, name), `${length} characters`)
+  }
 })

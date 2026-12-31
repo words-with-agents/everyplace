@@ -7,9 +7,17 @@ import { recoverClaude } from "./claude-rotation.ts"
 import { setSubscriptionEnd, validSubscriptionEnd } from "./subscriptions.ts"
 import { client } from "./control.ts"
 
+function savedName(path: string) {
+  try {
+    return JSON.parse(readFileSync(path, "utf8")).localName
+  } catch {
+    console.error(`Skipped the Codex account in ${path}: Unreadable subscription record. Remove that file and sign in again.`)
+  }
+}
+
 function accountEnds(dir: string, name: string, date: string) {
   const claude = existsSync(join(dir, "claude", name, "launch.mjs"))
-  const codex = readdirSync(dir).some(file => /^codex-.+\.json$/.test(file) && JSON.parse(readFileSync(join(dir, file), "utf8")).localName === name)
+  const codex = readdirSync(dir).some(file => /^codex-.+\.json$/.test(file) && savedName(join(dir, file)) === name)
   if (claude === codex) throw new Error(claude ? "Name matches a Claude and a Codex account" : "No account with that name")
   let endsAt: number | null = null
   if (date !== "none") {

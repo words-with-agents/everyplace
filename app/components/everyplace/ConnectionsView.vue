@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import ConnectionEditor, { type ConnectionRequest } from "./ConnectionEditor.vue"
-import AddConnections from "./AddConnections.vue"
+import type { ConnectionRequest } from "./ConnectionEditor.vue"
 import LoadError from "./LoadError.vue"
 import { isLandingfolioMcp } from "~~/shared/connection-url"
 import { claudeConnector } from "~~/shared/chat"
@@ -14,7 +13,9 @@ import CopyPrompt from "./CopyPrompt.vue"
 import type { Item, WorkspaceDetail } from "../../../shared/workspace"
 import type { PaletteTarget } from "./CommandPalette.vue"
 
+const AddConnections = defineAsyncComponent(() => import("./AddConnections.vue"))
 const ConnectionDiagnostics = defineAsyncComponent(() => import("./ConnectionDiagnostics.vue"))
+const ConnectionEditor = defineAsyncComponent(() => import("./ConnectionEditor.vue"))
 const ExecutorImport = defineAsyncComponent(() => import("./ExecutorImport.vue"))
 const moreSetupOpen = ref(false)
 const diagnosticsOpen = ref(false)
@@ -101,7 +102,9 @@ const connectedLogo = (row: ConnectionRow<Item>) => rowLogos.value.get(row)
 
 const editor = useTemplateRef("editor")
 const request = shallowRef<ConnectionRequest>()
+const editorMounted = ref(false)
 function edit(options: ConnectionRequest = {}) {
+  editorMounted.value = true
   request.value = options
 }
 const verifying = ref(false)
@@ -138,9 +141,13 @@ function configCopied(items: Item[]) {
 }
 
 const picker = useTemplateRef("picker")
+const pickerMounted = ref(false)
 function browseApps() {
+  pickerMounted.value = true
   picker.value?.open()
 }
+// The first request loads the picker, which opens once it is in the page.
+watch(picker, loaded => loaded?.open())
 defineExpose({ browseApps })
 onMounted(() => {
   const item = connections.value.find(item => item.id === props.itemId)
@@ -289,7 +296,7 @@ const actions = (item: Item) => [
         </div>
       </section>
 
-      <UiModal v-model:open="verifying" title="Record a verified direct read" description="Only confirm after a read-only task succeeds through this connection, without Executor.">
+      <LazyUiModal v-if="verifying" v-model:open="verifying" title="Record a verified direct read" description="Only confirm after a read-only task succeeds through this connection, without Executor.">
         <template #body>
           <div v-if="verification" class="space-y-2 text-sm">
             <p><strong>{{ verification.name }}</strong> · {{ verification.address }}</p>
@@ -300,7 +307,7 @@ const actions = (item: Item) => [
           <UiButton variant="ghost" label="Cancel" @click="verifying = false" />
           <UiButton label="Confirm successful read" :loading="savingRead" @click="confirmRead" />
         </template>
-      </UiModal>
+      </LazyUiModal>
 
       <section v-if="!term && !selected" class="flex flex-col gap-3 border-t border-default pt-4 text-sm">
         <details @toggle="moreSetupOpen = ($event.target as HTMLDetailsElement).open">
@@ -366,9 +373,9 @@ const actions = (item: Item) => [
       </section>
     </div>
 
-    <AddConnections ref="picker" :term="term" :workspace="workspace" :inventory="inventory" :rows="rows" :catalog="catalog" :catalog-status="catalogStatus"
+    <AddConnections v-if="pickerMounted" ref="picker" :term="term" :workspace="workspace" :inventory="inventory" :rows="rows" :catalog="catalog" :catalog-status="catalogStatus"
       @load-catalog="emit('loadCatalog')" @refresh="query = ''; emit('refresh')" />
-    <ConnectionEditor ref="editor" :request="request" :workspace="workspace" :inventory="inventory" :term="term" :panel="panel"
+    <ConnectionEditor v-if="editorMounted" ref="editor" :request="request" :workspace="workspace" :inventory="inventory" :term="term" :panel="panel"
       @refresh="emit('refresh')" @saved="query = ''" />
   </div>
 </template>

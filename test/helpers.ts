@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { DatabaseSync, type SQLInputValue } from "node:sqlite"
 import { eq } from "drizzle-orm"
+import * as v from "valibot"
 import * as everyplaceSchema from "../server/databases/default/everyplace.ts"
 import { everyplaceMachines } from "../server/databases/default/everyplace.ts"
 import { type OrganizationAuth, organizationPlugin } from "../server/utils/organization-plugin.ts"
@@ -12,7 +13,8 @@ import { makeSignature } from "better-auth/crypto"
 import { drizzleAdapter } from "better-auth/adapters/drizzle"
 import { authSchema, deviceCode } from "../server/databases/default/auth.ts"
 import { apiKeys, type MachineKeys } from "../server/utils/machine-keys.ts"
-import { claimDeliveries, reportDelivery } from "../server/utils/webhooks.ts"
+import { BundlePeer, BundleTicket, PairBody, SyncBody } from "../server/utils/everyplace-schemas.ts"
+import { claimDeliveries, DeviceHooksBody, reportDelivery } from "../server/utils/webhooks.ts"
 import { restrictToSkills, issueBundleTicket, verifyBundlePeer, bindDevice, claimDevice, createWorkspace, initializeWorkspaces, deleteMachine, deviceSync, machineFromToken, type Db } from "../server/utils/everyplace.ts"
 
 /** A fresh SQLite database with all application migrations applied, using the same Drizzle schema as D1. */
@@ -161,16 +163,27 @@ export function pairingRoutes(db: Db) {
   }
 }
 
-/** Serves the device routes over HTTP, so the CLI talks to the real logic. */
 export const TEST_SECRET = "test-server-secret"
 
+// What each route validates in production, so a CLI test fails when the CLI sends something the server refuses.
+const deviceBodies: Record<string, v.GenericSchema> = {
+  "/api/device/pair": PairBody, "/api/device/sync": SyncBody, "/api/device/hooks": DeviceHooksBody,
+  "/api/device/bundle-peer": BundlePeer, "/api/device/bundle-ticket": BundleTicket,
+}
+
+/** Serves the device routes over HTTP, so the CLI talks to the real logic. */
 export async function deviceServer(db: Db) {
   const pairing = pairingRoutes(db)
   const server = createServer(async (req, res) => {
     let body = ""
     for await (const chunk of req) body += chunk
     try {
-      const input = JSON.parse(body)
+      const parsed = v.safeParse(deviceBodies[req.url!] ?? v.any(), JSON.parse(body))
+      if (!parsed.success) {
+        res.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ message: v.summarize(parsed.issues) }))
+        return
+      }
+      const input = parsed.output as any
       if (req.url === "/api/device/skills-only") {
         const machine = await machineFromToken(db, req.headers.authorization)
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(await restrictToSkills(db, machine.id)))

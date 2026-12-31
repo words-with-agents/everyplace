@@ -38,6 +38,26 @@ const scroller = useTemplateRef("scroller")
 const pinned = ref(true)
 const unseen = ref(0)
 let lastTop = 0
+// Only the newest rows are in the page, until the reader asks for earlier ones.
+const WINDOW = 150
+const hidden = ref(0)
+let firstKey: string | undefined
+watch(rows, ({ items }) => {
+  const replaced = items[0]?.key !== firstKey
+  firstKey = items[0]?.key
+  // Rows leave the page only while the view follows the newest one, never under a reader who scrolled up.
+  // An embedded view scrolls with its frame, so it can't tell.
+  if (replaced || (pinned.value && !props.embedded)) hidden.value = Math.max(0, items.length - WINDOW)
+}, { immediate: true })
+const shown = computed(() => rows.value.items.slice(hidden.value))
+async function showEarlier(event: MouseEvent) {
+  const first = (event.currentTarget as HTMLElement).nextElementSibling
+  const top = first?.getBoundingClientRect().top ?? 0
+  hidden.value = Math.max(0, hidden.value - WINDOW)
+  await nextTick()
+  const view = props.embedded ? document.scrollingElement : scroller.value
+  if (view && first) view.scrollTop += first.getBoundingClientRect().top - top
+}
 function onScroll() {
   const el = scroller.value!
   pinned.value = followsNewest({ following: pinned.value, top: el.scrollTop, lastTop, atBottom: el.scrollHeight - el.scrollTop - el.clientHeight < 32 })
@@ -91,8 +111,9 @@ watch(() => [rows.value.items.length, waiting.value.length] as const, async ([co
             <UiSkeleton v-for="n in 5" :key="n" class="h-12 w-full" />
           </div>
           <p v-else-if="!rows.items.length && !waiting.length && !transcript.error" class="text-muted">No messages in this session yet.</p>
+          <button v-if="hidden" type="button" class="self-center text-xs text-muted underline underline-offset-2 hover:text-default" @click="showEarlier">Show earlier ({{ hidden }})</button>
           <LinkLiveRow
-            v-for="row in rows.items" :key="`${targetKey}:${row.key}`"
+            v-for="row in shown" :key="`${targetKey}:${row.key}`" v-memo="[row, Boolean(row.traceId && ownTraceIds.has(row.traceId))]"
             :row="row" :has-trace="Boolean(row.traceId && ownTraceIds.has(row.traceId))"
             @trace="onTrace"
           />

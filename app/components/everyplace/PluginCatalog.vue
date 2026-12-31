@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { pluginSetup, publicCatalog, type CatalogUpdate } from "@everyplace/ai-plugins"
 import { chats } from "~~/shared/chat"
-import { logoStyle, logoSpriteVersion, type CatalogApp } from "~/utils/connection-catalog"
+import { decodeCatalogSnapshot, logoStyle, logoSpriteVersion, type CatalogSnapshot } from "~/utils/connection-catalog"
 
-const catalogSnapshotUrl = `/executor-catalog.json?v=${logoSpriteVersion}`
+const catalogSnapshotUrl = `/executor-catalog.v2.json?v=${logoSpriteVersion}`
 useHead({
   title: "Plugin catalog · Everyplace",
   link: [
@@ -12,13 +12,14 @@ useHead({
   ],
 })
 if (import.meta.server) prioritizeText(injectHead())
-const { data: snapshot, status } = useFetch<CatalogApp[]>(catalogSnapshotUrl, { server: false, deep: false })
+const { data: rawSnapshot, status } = useFetch<CatalogSnapshot>(catalogSnapshotUrl, { server: false, deep: false })
+const snapshot = computed(() => decodeCatalogSnapshot(rawSnapshot.value))
 const { data: update } = useFetch<CatalogUpdate>("/plugin-catalog.json", { server: false, deep: false })
-const catalog = computed(() => publicCatalog(snapshot.value ?? [], update.value))
+const catalog = computed(() => publicCatalog(snapshot.value, update.value))
 const logos = computed(() => {
   const ids = new Set(catalog.value.map(plugin => plugin.id))
   const styles = new Map<string, ReturnType<typeof logoStyle>>()
-  for (const app of snapshot.value ?? []) {
+  for (const app of snapshot.value) {
     if (app.icon !== undefined && ids.has(app.id)) styles.set(app.id, logoStyle(app.icon))
   }
   return styles

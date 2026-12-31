@@ -5,6 +5,7 @@ import { join, resolve } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { maintain, openLocalStore } from "@everyplace/ai-recovery/local-store"
 import { t3Database, t3Environment, t3Home, threadLink } from "@everyplace/t3-threads"
+import { isLocked } from "./read.mjs"
 import { scanT3, scanTranscripts, SEARCH_TOOL_LIMIT } from "./sources.mjs"
 
 const hash = input => createHash("sha256").update(JSON.stringify(input)).digest("hex")
@@ -116,6 +117,11 @@ function prepareCacheStatements(db) {
       ORDER BY rank, at DESC, turns.id DESC
     `),
   }
+}
+
+/** The transcript cannot be opened or parsed, so only its own prompts leave the index. */
+function isDamaged(error) {
+  return error instanceof SyntaxError || error?.code === "ERR_TRANSCRIPT_LINE_TOO_LARGE" || isLocked(error)
 }
 
 /** Bind the allowed folder once. Tool calls can only supply a literal query and result count. */
@@ -429,13 +435,13 @@ export function sessionSearch({ project, home = homedir(), env = process.env, ca
               seenTranscripts.add(id)
             }
           } catch (error) {
-            if (!(error instanceof SyntaxError) && error?.code !== "ERR_TRANSCRIPT_LINE_TOO_LARGE") throw error
+            if (!isDamaged(error)) throw error
             stmts.removeInput.run(id)
             existingTranscripts.delete(id)
             skipped++
           }
         }
-        for (const source of ["claude", "codex"]) scanTranscripts(home, source, projects, visitTranscript(source), false, { search: true, env })
+        for (const source of ["claude", "codex"]) scanTranscripts(home, source, projects, visitTranscript(source), false, { search: true, env, onLocked: () => skipped++ })
         if (seenTranscripts.size !== existingTranscripts.size) {
           for (const id of existingTranscripts.keys()) {
             if (!seenTranscripts.has(id)) {
@@ -482,7 +488,7 @@ export function sessionSearch({ project, home = homedir(), env = process.env, ca
           } catch (error) {
             // A damaged JSONL file must neither expose its previous contents nor
             // block searches of unrelated sessions. Retry it on the next scan.
-            if (!(error instanceof SyntaxError) && error?.code !== "ERR_TRANSCRIPT_LINE_TOO_LARGE") throw error
+            if (!isDamaged(error)) throw error
             stmts.removeInput.run(id)
             skipped++
           }
@@ -524,7 +530,7 @@ export function sessionSearch({ project, home = homedir(), env = process.env, ca
         } else {
           lastT3 = null
         }
-        for (const source of ["claude", "codex"]) scanTranscripts(home, source, projects, visit(source), false, { search: true, env })
+        for (const source of ["claude", "codex"]) scanTranscripts(home, source, projects, visit(source), false, { search: true, env, onLocked: () => skipped++ })
         for (const id of existing.keys()) {
           ensureWrite()
           stmts.removeInput.run(id)

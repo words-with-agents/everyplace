@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { remainingTime, type ProxyAccount } from "../../../shared/teleproxy"
+import { remainingTime, type ProxyAccount } from "../../../shared/teleproxy-quota"
 
 const props = defineProps<{ account: ProxyAccount; now: number }>()
 const limits = computed(() => {

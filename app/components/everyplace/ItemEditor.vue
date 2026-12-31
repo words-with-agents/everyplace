@@ -602,7 +602,8 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
       <HistoryList v-if="historyOpen" class="mt-3" :workspace="workspace" :filters="{ subject: `item:${item.id}` }" :limit="20" />
     </details>
 
-    <UiModal
+    <LazyUiModal
+      v-if="confirmDelete"
       v-model:open="confirmDelete"
       :title="`Remove ${item.name}?`"
       :description="item.shared
@@ -618,6 +619,6 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
           <UiButton class="rounded-full" color="error" label="Remove" :loading="deleting" @click="remove" />
         </div>
       </template>
-    </UiModal>
+    </LazyUiModal>
   </section>
 </template>

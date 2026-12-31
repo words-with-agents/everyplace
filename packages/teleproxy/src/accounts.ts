@@ -102,10 +102,19 @@ async function readAsync(path: string): Promise<Credentials> {
   return parseCredentials(await readFile(path, "utf8"))
 }
 
-export function readAccounts(dir: string): Account[] {
+/** The accounts whose file parses. A damaged one is named in the log and in `damaged`, and the others still load. */
+export function readAccounts(dir: string, damaged: string[] = []): Account[] {
   const accounts = readdirSync(privateDirectory(dir)).sort().filter(file => /^codex-.+\.json$/.test(file)).flatMap(file => {
     const path = join(dir, file)
-    const credentials = read(path)
+    assertPrivateFile(lstatSync(path))
+    let credentials: Credentials
+    try {
+      credentials = parseCredentials(readFileSync(path, "utf8"))
+    } catch (error) {
+      damaged.push(path)
+      console.error(`Skipped the Codex account in ${path}: ${(error as Error).message}. Remove that file and sign in again.`)
+      return []
+    }
     if (credentials.disabled) return []
     const id = createHash("sha256").update(JSON.stringify([file, credentials.account_id])).digest("hex").slice(0, 16)
     return [{ path, id, provider: credentials.type, credentials, expiresAt: Date.parse(credentials.expired), expiresAtRaw: credentials.expired, lastUsed: 0, busy: 0, blockedUntil: 0 }]

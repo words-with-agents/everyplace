@@ -302,7 +302,7 @@ test("useTeleproxyHistory with events:false skips teleproxy.events and QuotaFore
   const load = (name: string) => {
     if (name === "vue") return vue
     if (name === "vite-hub/ui") return { LineChart: vue.defineComponent({ render: () => null }) }
-    if (name === "../../../shared/teleproxy") return { remainingTime: () => "" }
+    if (name === "../../../shared/teleproxy" || name === "../../../shared/teleproxy-quota") return { remainingTime: () => "" }
     if (name === "../../utils/quota-window") return { providers: {}, quotaColor: () => "", quotaForecast: () => ({ left: 0, perDay: 0, points: [], gaps: [], resets: [] }), quotaOutlook: () => ({ out: false, text: "" }), quotaPast: () => [], weeklyQuota: () => ({ a: {}, limit: null, message: "", models: [] }) }
     return {}
   }

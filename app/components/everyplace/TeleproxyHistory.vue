@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { LineChart } from "vite-hub/ui"
-import type { ProxyAccount } from "../../../shared/teleproxy"
+import type { ProxyAccount } from "../../../shared/teleproxy-quota"
 import type { HistoryEvent } from "../../composables/useTeleproxyHistory"
 
 const props = defineProps<{ accounts: ProxyAccount[]; account?: string; primaryMachineId?: string | null; primary?: string }>()

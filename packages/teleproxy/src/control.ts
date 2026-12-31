@@ -86,12 +86,13 @@ export async function manage(pool: Pool, path: string, input: ClaudeSelection & 
     id: profile.id, provider: profile.provider, note: "alias: " + profile.name, localQuota: profile,
   }))] }
   if (path === "/reload" && pool.env.TELEPROXY_POOL_READ_ONLY !== "1") {
-    const saved = readAccounts(pool.dir)
+    const damaged: string[] = []
+    const saved = readAccounts(pool.dir, damaged)
     let removed = 0
     let renewed = 0
     for (let index = accounts.length - 1; index >= 0; index--) {
       const account = accounts[index]
-      if (account.refreshing) continue
+      if (account.refreshing || damaged.includes(account.path)) continue
       const next = saved.find(a => a.id === account.id)
       // Requests in flight hold the record itself, so they finish on the grant they started with.
       if (!next) {
@@ -108,7 +109,7 @@ export async function manage(pool: Pool, path: string, input: ClaudeSelection & 
     }
     const added = saved.filter(a => !accounts.some(b => b.id === a.id))
     accounts.push(...added)
-    return { added: added.length, removed, renewed }
+    return { added: added.length, removed, renewed, ...(damaged.length > 0 && { damaged: damaged.length }) }
   }
   const account = accounts.find(a => a.id === input.auth_index)
   if (!account) throw new Error()

@@ -11,7 +11,7 @@ const formatTime = (x: number) => TIME_FORMAT.format(x)
 
 <script setup lang="ts">
 import { LineChart } from "vite-hub/ui"
-import { remainingTime, type ProxyAccount } from "../../../shared/teleproxy"
+import { remainingTime, type ProxyAccount } from "../../../shared/teleproxy-quota"
 import { providers, quotaColor, quotaForecast, quotaOutlook, quotaPast, weeklyQuota, type Limit } from "../../utils/quota-window"
 
 const props = defineProps<{ accounts: ProxyAccount[]; now: number; compact?: boolean; primary?: string | null }>()

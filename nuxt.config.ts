@@ -5,6 +5,7 @@ import tailwindcss from "@tailwindcss/vite"
 import evlog from "evlog/nitro/v3"
 import { env } from "vite-hub/env"
 import { guidePrerenderPlugin } from "./scripts/guide-prerender.ts"
+import { nitroCompactPublicAssetsPlugin } from "./scripts/nitro-compact-public-assets.ts"
 import { viteHubUIDeferMotionPlugin } from "./scripts/vitehub-ui-defer-motion.ts"
 import { viteHubUIPruneCssPlugin } from "./scripts/vitehub-ui-prune-css.ts"
 import { SHARED_ICONS } from "./shared/icons.ts"
@@ -17,6 +18,8 @@ const VITEHUB_UI_PLUGIN_SUFFIX = "/@vite-hub/ui/dist/runtime/nuxt-plugin.js"
 const DEFERRED_VITEHUB_UI_PLUGIN = `${import.meta.dirname}/scripts/vitehub-ui-deferred.ts`
 const VITEHUB_AUTH_PLUGIN_SUFFIX = "/@vite-hub/auth/dist/runtime/nuxt.js"
 const DEFERRED_VITEHUB_AUTH_PLUGIN = resolve(import.meta.dirname, "scripts/vitehub-auth-deferred.ts")
+const VITEHUB_COMMENTS_PLUGIN_SUFFIX = "/.vitehub/nitro/comments/plugin.mjs"
+const DEFERRED_VITEHUB_COMMENTS_PLUGIN = resolve(import.meta.dirname, "scripts/vitehub-comments-deferred.ts")
 const KYSELY_STUB = `${import.meta.dirname}/scripts/kysely-stub.ts`
 
 const hosted = process.env.EVERYPLACE_HOST === "cloudflare"
@@ -62,6 +65,12 @@ export default defineNuxtConfig({
         typeof plugin === "string" && plugin.replaceAll("\\", "/").endsWith(VITEHUB_AUTH_PLUGIN_SUFFIX)
           ? DEFERRED_VITEHUB_AUTH_PLUGIN
           : plugin,
+      )
+    },
+    // The same swap for @vite-hub/comments. ViteHub adds its plugin in a later "nitro:config" hook, so this waits for the final list.
+    "nitro:init": (nitro) => {
+      nitro.options.plugins = nitro.options.plugins.map(plugin =>
+        plugin.replaceAll("\\", "/").endsWith(VITEHUB_COMMENTS_PLUGIN_SUFFIX) ? DEFERRED_VITEHUB_COMMENTS_PLUGIN : plugin,
       )
     },
   },
@@ -121,6 +130,7 @@ export default defineNuxtConfig({
     },
   },
   nitro: {
+    rollupConfig: hosted ? { plugins: [nitroCompactPublicAssetsPlugin()] } : undefined,
     alias: {
       "@better-auth/kysely-adapter": KYSELY_STUB,
       kysely: KYSELY_STUB,
@@ -161,6 +171,7 @@ export default defineNuxtConfig({
     "/table/familjen-grotesk.woff2": { headers: { "cache-control": "public, max-age=31536000, immutable" } },
     "/guide/**": { headers: { "cache-control": "public, max-age=86400, stale-while-revalidate=604800" } },
     "/executor-catalog.json": { headers: { "cache-control": "public, max-age=3600, stale-while-revalidate=86400" } },
+    "/executor-catalog.v2.json": { headers: { "cache-control": "public, max-age=3600, stale-while-revalidate=86400" } },
     "/guides/migrate-from-executor/**": { headers: { "cache-control": "public, max-age=3600, stale-while-revalidate=86400" } },
     "/everyplace-cli/**": { headers: { "cache-control": "public, max-age=3600, stale-while-revalidate=86400" } },
     ...Object.fromEntries(workspacePaths.map(path => [path, { headers: { "cache-control": "private, no-store", "x-frame-options": "DENY" } }])),
