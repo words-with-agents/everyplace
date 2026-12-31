@@ -61,7 +61,7 @@ function afterPowerCut(t: TestContext) {
 test("the sync after a power cut removes the half-written files", (t) => {
   const { home, data, skill, sync } = afterPowerCut(t)
   // A full disk cut the first line short.
-  writeFileSync(unfinishedWrites(data), `/gone/fol\n${skill}\n\n${join(home, ".claude")}\n`)
+  writeFileSync(unfinishedWrites(data), `"/gone/fol\n${JSON.stringify(skill)}\n\n${JSON.stringify(join(home, ".claude"))}\n`)
 
   assert.deepEqual(sync("Second version.").conflicts, [])
   assert.equal(readFileSync(join(skill, "SKILL.md"), "utf8"), "Second version.")
@@ -72,7 +72,7 @@ test("the sync after a power cut removes the half-written files", (t) => {
 
 test("a file with a temporary name stays when no sync was cut short there", (t) => {
   const { home, data, skill, sync } = afterPowerCut(t)
-  writeFileSync(unfinishedWrites(data), `${join(home, ".claude")}\n`)
+  writeFileSync(unfinishedWrites(data), `${JSON.stringify(join(home, ".claude"))}\n"${skill}`)
 
   sync("Second version.")
   assert.equal(readFileSync(join(skill, LEFTOVER), "utf8"), "Second ver")
@@ -88,7 +88,7 @@ test("a sync names each folder before it puts a temporary file there, and forget
   t.mock.method(fs, "openSync", (path: fs.PathLike, ...rest: [fs.OpenMode?, fs.Mode?]) => {
     if (typeof path === "string" && basename(path).startsWith(".everyplace-")) {
       opened.push(dirname(path))
-      assert.ok(readFileSync(unfinishedWrites(data), "utf8").split("\n").includes(dirname(path)), `${dirname(path)} is not listed`)
+      assert.ok(readFileSync(unfinishedWrites(data), "utf8").split("\n").includes(JSON.stringify(dirname(path))), `${dirname(path)} is not listed`)
     }
     return open(path, ...rest)
   })

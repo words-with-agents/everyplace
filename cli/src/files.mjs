@@ -246,15 +246,19 @@ export function noteFolder(folder) {
   if (!noting || noting.folders.has(folder)) return
   if (!noting.folders.size) mkdirSync(dirname(noting.journal), { recursive: true })
   // A line that a full disk cut short ends here, so it cannot run into this one.
-  appendFileSync(noting.journal, `\n${folder}\n`, { mode: 0o600 })
+  appendFileSync(noting.journal, `\n${JSON.stringify(folder)}\n`, { mode: 0o600 })
   noting.folders.add(folder)
 }
 
 /** Removes the temporary files of a sync or unpair that never finished. Nothing else in those folders has such a name. */
 export function removeUnfinished(journal) {
   if (!existsSync(journal)) return
-  for (const folder of new Set(readFileSync(journal, "utf8").split("\n"))) {
-    if (!isAbsolute(folder)) continue
+  for (const line of new Set(readFileSync(journal, "utf8").split("\n"))) {
+    if (!line) continue
+    // A truncated path might itself name a real folder. Only trust complete JSON strings.
+    let folder
+    try { folder = JSON.parse(line) } catch { continue }
+    if (typeof folder !== "string" || !isAbsolute(folder)) continue
     let names
     try {
       names = readdirSync(folder)
