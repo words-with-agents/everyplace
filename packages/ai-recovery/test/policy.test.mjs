@@ -41,6 +41,9 @@ test("wait for T3, the provider or memory, and stop scheduling after three revie
 test("the pool is back when the first usable account has no wait left", () => {
   const out = renews => ({ left: 0, renews })
   const reset = accounts => poolCapacity(accounts, 10).resetAt
+  const unknown = { state: "ready", session: out(20), week: out(null) }
+  assert.equal(reset([unknown]), undefined)
+  assert.equal(reset([unknown, { state: "cooldown", retriesAt: 30 }]), 30)
   assert.equal(reset([{ state: "ready", session: out(20), week: out(90) }]), 90)
   assert.equal(reset([{ state: "cooldown", retriesAt: 18, week: out(90) }]), 90)
   assert.equal(reset([{ state: "ready", week: out(90) }, { state: "cooldown", retriesAt: 18 }]), 18)

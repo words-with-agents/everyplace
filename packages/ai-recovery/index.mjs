@@ -85,6 +85,6 @@ export function poolCapacity(accounts, now) {
   const open = accounts.filter(a => a.state === "ready" && !exhausted(a.session, now) && !exhausted(a.week, now))
   // An account is back when its last wait ends.
   const resets = accounts.filter(waiting).map(a =>
-    Math.max(a.retriesAt ?? 0, ...[a.session, a.week].filter(w => exhausted(w, now)).map(w => w.renews ?? 0))).filter(t => t > now)
+    Math.max(a.retriesAt ?? 0, ...[a.session, a.week].filter(w => exhausted(w, now)).map(w => w.renews ?? Infinity))).filter(t => Number.isFinite(t) && t > now)
   return { available: open.length > 0, resetAt: resets.length ? Math.min(...resets) : undefined }
 }
