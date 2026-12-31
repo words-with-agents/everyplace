@@ -573,6 +573,47 @@ test("host.projects caches statev2 reads, invalidates on WAL/DELETE changes and 
   assert.deepEqual(host.projects(), [])
 })
 
+test("host.projects keeps its names across unrelated T3 writes and reads them again for a thread or project change", t => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-projects-key-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const bin = join(root, "bin")
+  const where = { data: join(root, "data"), home: join(root, "home") }
+  const dbDir = join(where.home, ".t3", "userdata")
+  mkdirSync(bin)
+  mkdirSync(dbDir, { recursive: true })
+  writeFileSync(join(bin, "t3"), "#!/bin/sh\nexit 0\n", { mode: 0o755 })
+  const db = new DatabaseSync(join(dbDir, "statev2.sqlite"))
+  t.after(() => db.close())
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title TEXT NOT NULL, deleted_at TEXT, archived_at TEXT);
+    CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, created_at TEXT NOT NULL, deleted_at TEXT);
+    CREATE TABLE messages (text TEXT);
+    INSERT INTO projection_projects VALUES ('p1', 'alpha', NULL, NULL), ('p2', 'beta', NULL, NULL);
+    INSERT INTO orchestration_v2_projection_threads VALUES ('t1', 'p1', '2026-12-10', NULL), ('t2', 'p2', '2026-12-12', NULL);
+  `)
+  const host = createHost({ dir: connectDir(where), where, env: { PATH: bin }, logger: { info() {} } })
+  const prepare = t.mock.method(DatabaseSync.prototype, "prepare")
+  /** The names after a write, with how many queries read the signature and how many read the names. */
+  const after = (sql) => {
+    if (sql) db.exec(sql)
+    prepare.mock.resetCalls()
+    const names = host.projects()
+    const queries = prepare.mock.calls.map(call => call.arguments[0])
+    const full = queries.filter(query => query.includes("GROUP BY p.project_id")).length
+    return { names, key: queries.length - full, full }
+  }
+  assert.deepEqual(after(), { names: ["beta", "alpha"], key: 1, full: 1 })
+  assert.deepEqual(after(), { names: ["beta", "alpha"], key: 0, full: 0 })
+  assert.deepEqual(after("INSERT INTO messages VALUES ('hello')"), { names: ["beta", "alpha"], key: 1, full: 0 })
+  // The hit saved the new file state, so the next read opens nothing.
+  assert.deepEqual(after(), { names: ["beta", "alpha"], key: 0, full: 0 })
+  assert.deepEqual(after("INSERT INTO orchestration_v2_projection_threads VALUES ('t3', 'p1', '2026-12-15', NULL)"), { names: ["alpha", "beta"], key: 1, full: 1 })
+  assert.deepEqual(after("UPDATE orchestration_v2_projection_threads SET deleted_at = '2026-12-16' WHERE thread_id = 't3'"), { names: ["beta", "alpha"], key: 1, full: 1 })
+  assert.deepEqual(after("UPDATE projection_projects SET title = 'renamed' WHERE project_id = 'p1'"), { names: ["beta", "renamed"], key: 1, full: 1 })
+  assert.deepEqual(after("UPDATE projection_projects SET archived_at = '2026-12-16' WHERE project_id = 'p2'"), { names: ["renamed"], key: 1, full: 1 })
+})
+
 for (const mode of ["WAL", "DELETE"]) {
   test(`turnEnded handles 20 concurrent active T3 turns in ${mode} mode`, async t => {
     const { options } = await setup(t, 1)

@@ -6,7 +6,7 @@ import { availableThread, route, runnerScope, threadBinding } from "./automation
 import { hash, writeFile } from "./files.mjs"
 import { running } from "./link-send.mjs"
 import { parseThread, showThreadLater, t3Database, t3Environment, threadRuns } from "./t3-threads.mjs"
-import { sendMessageLater, t3Home, t3ProjectNames, t3Projects, t3StartModel } from "./recovery-t3.mjs"
+import { sendMessageLater, t3Home, t3ProjectNamesSnapshot, t3Projects, t3StartModel } from "./recovery-t3.mjs"
 import { directory, ended, hasRunner, installedRunners, plan, runners } from "./webhooks.mjs"
 
 // The host Everyplace Connect wakes sessions through. An app only knows a session id; this finds the
@@ -417,8 +417,8 @@ export function createHost({ dir, where, env, t3Dir, sessions, sender, logger })
           return []
         }
         if (projectsCache && projectsCache.file === file && projectsCache.stamp === stamp) return projectsCache.names.slice()
-        const names = t3ProjectNames(t3)
-        projectsCache = { file, stamp, names }
+        const { key, names } = t3ProjectNamesSnapshot(t3, projectsCache?.file === file ? projectsCache : undefined)
+        projectsCache = { file, stamp, key, names }
         return names.slice()
       } catch {
         projectsCache = undefined
