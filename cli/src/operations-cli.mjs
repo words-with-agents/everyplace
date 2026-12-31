@@ -60,7 +60,12 @@ export const usage = operation({
     const { localUsage } = await import("./usage/index.mjs")
     // An agent gets pages that fit its context. A person who names no page gets every daily total.
     const value = await localUsage(app.where, { ...(caller === "mcp" && { page: 1 }), ...input, skipCollect })
-    if (!skipCollect) app.usage.collectedAt = Date.now()
+    if (skipCollect) {
+      if (app.usage.skipped) value.skipped = app.usage.skipped
+    } else {
+      app.usage.skipped = value.skipped
+      app.usage.collectedAt = Date.now()
+    }
     return value
   }),
   mcp: { tool: "get_local_usage", title: "Read local usage" },

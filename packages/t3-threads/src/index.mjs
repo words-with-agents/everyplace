@@ -495,7 +495,8 @@ export function t3NativeIds(dir) {
  */
 export function t3Threads(dir, ids) {
   const found = new Map()
-  if (!hasT3(dir) || ids.length === 0) return found
+  // Only an absent database permits native routing. Denied access leaves ownership unknown.
+  if (!ids.length || !statSync(t3Database(dir), { throwIfNoEntry: false })) return found
   const environmentId = t3Environment(dir)
   for (const row of readT3(dir, T3_THREADS, JSON.stringify(ids)))
     if (!found.has(row.native)) found.set(row.native, { environmentId, threadId: row.threadId, title: row.title, current: row.current === 1 })

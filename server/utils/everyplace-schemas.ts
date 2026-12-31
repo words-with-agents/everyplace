@@ -136,7 +136,7 @@ const SharedText = {
 /** One agent's global instruction file and memory on a computer (cli/src/agent-files.mjs). */
 const AgentFilesEntry = v.strictObject({
   agent: v.picklist(agentIds),
-  /** Why the computer couldn't read this agent's files, as an error code. */
+  /** Why the computer couldn't read this agent's files, as an error code. Beside `memory`, how many of them it skipped too. */
   error: v.optional(v.pipe(v.string(), v.maxLength(40))),
   instructions: v.optional(v.strictObject({
     path: SharedPath,

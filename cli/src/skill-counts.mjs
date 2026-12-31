@@ -125,6 +125,7 @@ export function skillCounts(store, home, { installedOnly = false, claudeHome, co
     }
     let mine = 0
     let elsewhere = 0
+    let skipped = 0
     let entries
     try {
       entries = readdirSync(dir, { withFileTypes: true })
@@ -155,9 +156,12 @@ export function skillCounts(store, home, { installedOnly = false, claudeHome, co
         elsewhere++
       } catch (error) {
         // A looping or disappearing link says nothing about the other skills.
-        if (error.code !== "ELOOP" && error.code !== "ENOENT" && error.code !== "ENOTDIR") return []
+        if (["ELOOP", "ENOENT", "ENOTDIR"].includes(error.code)) continue
+        // The shared inventory has no place to say that a skill is missing from its count.
+        if (installedOnly || (error.code !== "EACCES" && error.code !== "EPERM")) return []
+        skipped++
       }
     }
-    return [{ agent, dir: display, mine, elsewhere }]
+    return [{ agent, dir: display, mine, elsewhere, ...(skipped && { skipped }) }]
   })
 }

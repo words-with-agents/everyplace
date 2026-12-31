@@ -395,7 +395,7 @@ test("a device that joins after the first check failed hears once a check works"
   await until(() => failed === 1, "the first check to fail")
   const seen = []
   const detach = countedLog(events, sessions).subscribe("sessions", event => seen.push(event.data.type))
-  assert.deepEqual((await sessions.list()).sessions, [])
+  assert.deepEqual((await sessions.list()).sessions.map(session => session.id), [`codex:${CODEX_ID}`])
   broken = false
   await until(() => seen.length === 1, "the check that works")
   assert.equal((await sessions.list()).sessions.length, 2)

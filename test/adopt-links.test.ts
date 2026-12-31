@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import crypto from "node:crypto"
-import fs, { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import fs, { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -91,6 +91,18 @@ test("a looping link leaves other skills in local and shared counts", (t) => {
     assert.deepEqual(rows.find((row: { agent: string }) => row.agent === "claude"),
       { agent: "claude", dir: "~/.claude/skills", mine: 1, elsewhere: 1 })
   }
+})
+
+test("a skill folder that cannot be opened leaves the other skills in the counts", { skip: process.getuid?.() === 0 && "root reads every file" }, (t) => {
+  const { home, store } = temp(t)
+  apply({ items: [item("synced")], store, home })
+  const locked = join(home, ".claude", "skills", "locked")
+  mkdirSync(locked)
+  chmodSync(locked, 0o000)
+  const rows = skillCounts(store, home)
+  chmodSync(locked, 0o700)
+  const { mine, skipped } = rows.find((row: { agent: string }) => row.agent === "claude")
+  assert.deepEqual({ mine, skipped }, { mine: 1, skipped: 1 })
 })
 
 test("without adopt-links-from a foreign link is kept", (t) => {

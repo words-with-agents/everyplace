@@ -192,8 +192,15 @@ function memoryDirs(pattern) {
     names.add(entry.name)
     if (incremental && hit.names.has(entry.name)) {
       if (prevWithMemory.has(entry.name)) dirs.push({ dir: join(parent, entry.name, rest), project: entry.name })
-    } else if (existsSync(join(parent, entry.name, rest))) {
-      dirs.push({ dir: join(parent, entry.name, rest), project: entry.name })
+    } else {
+      const dir = join(parent, entry.name, rest)
+      try {
+        if (!lstatSync(dir, { throwIfNoEntry: false })) continue
+      } catch (error) {
+        // Keep denied candidates so memoryOf counts them and retries on the next scan.
+        if (error.code !== "EACCES" && error.code !== "EPERM") throw error
+      }
+      dirs.push({ dir, project: entry.name })
     }
   }
   const fullAt = incremental ? hit.at : now
@@ -248,7 +255,7 @@ function readSharedCache(file, stat, cache, maxEntries) {
  * counts leave: no text, and no project names, since a memory folder is named after a project's
  * path. With `share`, the instruction files and each memory folder's index go too, up to 100 KB in
  * all, except a file that looks like it holds a secret. An agent whose files can't be read reports
- * the error code alone.
+ * the error code alone, and one with a locked project memory reports how many beside the rest.
  */
 export function agentFiles({ home, env, share = false, managed = {}, memoryTtlMs = 0 }) {
   let budget = MAX_SHARED_TOTAL
@@ -336,47 +343,58 @@ function memoryOf(at, home, shareEntry, memoryTtlMs = 0) {
     let folderCount = 0
     let fileCount = 0
     let bytes = 0
+    let code
+    let skipped = 0
     indexEntries = []
     for (const { dir, project } of folders) {
-      const dirStat = lstatSync(dir, { bigint: true, throwIfNoEntry: false })
-      if (!dirStat) {
-        for (const pattern of cell.dirs) memoryDirsCache.delete(pattern)
-        emptyMemoryDirsCache.delete(dir)
-        continue
-      }
-      const { stamp, settled } = stampOf(dirStat)
-      if (emptyMemoryDirsCache.get(dir) === stamp) {
-        folderCount++
-        continue
-      }
-      let entries
+      const before = indexEntries.length
       try {
-        entries = readdirSync(dir, { withFileTypes: true })
-      } catch (error) {
+        const dirStat = lstatSync(dir, { bigint: true, throwIfNoEntry: false })
+        if (!dirStat) {
+          for (const pattern of cell.dirs) memoryDirsCache.delete(pattern)
+          emptyMemoryDirsCache.delete(dir)
+          continue
+        }
+        const { stamp, settled } = stampOf(dirStat)
+        if (emptyMemoryDirsCache.get(dir) === stamp) {
+          folderCount++
+          continue
+        }
+        const entries = readdirSync(dir, { withFileTypes: true })
+        let dirBytes = 0
+        let dirFiles = 0
+        for (const entry of entries) {
+          if (!entry.isFile()) continue
+          dirFiles++
+          const filePath = join(dir, entry.name)
+          const fileStat = lstatSync(filePath, { bigint: true })
+          dirBytes += Number(fileStat.size)
+          if (cell.index && entry.name === cell.index && indexEntries.length < MAX_MEMORY_FILES) {
+            indexEntries.push({ project, path: filePath, stat: fileStat })
+          }
+        }
+        if (dirFiles === 0 && settled && dirStat.isDirectory()) {
+          if (emptyMemoryDirsCache.size >= MAX_EMPTY_MEMORY_DIRS) emptyMemoryDirsCache.clear()
+          emptyMemoryDirsCache.set(dir, stamp)
+        } else if (dirFiles > 0) {
+          emptyMemoryDirsCache.delete(dir)
+        }
+        folderCount++
+        fileCount += dirFiles
+        bytes += dirBytes
+      } catch (cause) {
+        indexEntries.length = before
+        // One locked project says nothing about the others. An agent's only memory folder still fails its report.
+        if (project && (cause.code === "EACCES" || cause.code === "EPERM")) {
+          skipped++
+          code = cause.code
+          continue
+        }
         // Removing a project's memory folder doesn't change the projects directory's timestamp.
-        if (error.code !== "ENOENT") throw error
+        if (cause.code !== "ENOENT") throw cause
         for (const pattern of cell.dirs) memoryDirsCache.delete(pattern)
         emptyMemoryDirsCache.delete(dir)
         continue
-      }
-      folderCount++
-      let dirFiles = 0
-      for (const entry of entries) {
-        if (!entry.isFile()) continue
-        dirFiles++
-        fileCount++
-        const filePath = join(dir, entry.name)
-        const fileStat = lstatSync(filePath, { bigint: true })
-        bytes += Number(fileStat.size)
-        if (cell.index && entry.name === cell.index && indexEntries.length < MAX_MEMORY_FILES) {
-          indexEntries.push({ project, path: filePath, stat: fileStat })
-        }
-      }
-      if (dirFiles === 0 && settled && dirStat.isDirectory()) {
-        if (emptyMemoryDirsCache.size >= MAX_EMPTY_MEMORY_DIRS) emptyMemoryDirsCache.clear()
-        emptyMemoryDirsCache.set(dir, stamp)
-      } else if (dirFiles > 0) {
-        emptyMemoryDirsCache.delete(dir)
       }
     }
     summary = {
@@ -384,6 +402,8 @@ function memoryOf(at, home, shareEntry, memoryTtlMs = 0) {
       folders: folderCount,
       files: fileCount,
       bytes,
+      skipped,
+      code,
       indexFiles: indexEntries.map(({ project, path }) => ({ project, path })),
     }
     if (memorySummaryCache.size >= MAX_CACHE_ENTRIES) memorySummaryCache.clear()
@@ -399,17 +419,26 @@ function memoryOf(at, home, shareEntry, memoryTtlMs = 0) {
     bytes: summary.bytes,
     ...(shareEntry && { indexes: [] }),
   }
+  let { skipped, code } = summary
   if (shareEntry) {
     for (const { project, path, stat } of indexEntries) {
       if (memory.indexes.length >= MAX_MEMORY_FILES) break
-      const indexStat = stat ?? lstatSync(path, { bigint: true, throwIfNoEntry: false })
-      if (!indexStat?.isFile()) continue
-      memory.indexes.push({
-        project: project && projectName(home, project),
-        file: cell.index,
-        ...shareEntry(() => readSharedCache(path, indexStat, memoryIndexCache, MAX_MEMORY_CACHE_ENTRIES)),
-      })
+      try {
+        const indexStat = stat ?? lstatSync(path, { bigint: true, throwIfNoEntry: false })
+        if (!indexStat?.isFile()) continue
+        memory.indexes.push({
+          project: project && projectName(home, project),
+          file: cell.index,
+          ...shareEntry(() => readSharedCache(path, indexStat, memoryIndexCache, MAX_MEMORY_CACHE_ENTRIES)),
+        })
+      } catch (cause) {
+        if (!project || (cause.code !== "EACCES" && cause.code !== "EPERM")) throw cause
+        skipped++
+        code = cause.code
+      }
     }
   }
-  return { memory }
+  const item = skipped > 1 ? "items" : summary.skipped ? "folder" : "index"
+  const error = skipped && `${skipped} memory ${item} skipped: ${code}`
+  return { ...(error && { error }), memory }
 }

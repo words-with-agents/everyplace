@@ -73,6 +73,20 @@ test("Codex restores the confirmed cancellation when a manual override is cleare
   assert.equal(accounts[0].endsAt, confirmed)
 })
 
+test("an end date is saved while another account's file is damaged or readable by others", async t => {
+  const dir = pool(t)
+  t.mock.method(console, "log", () => {})
+  const log = t.mock.method(console, "error", () => {})
+  writeFileSync(join(dir, "codex-one.json"), JSON.stringify({ localName: "one" }), { mode: 0o644 })
+  assert.equal(await poolCommand(["account", "b", "ends", "none"], { TELEPROXY_POOL_DIR: dir }), 0)
+  assert.equal(log.mock.callCount(), 0)
+  writeFileSync(join(dir, "codex-one.json"), "{")
+  const date = new Date(Date.now() + day).toISOString().slice(0, 10)
+  assert.equal(await poolCommand(["account", "b", "ends", date], { TELEPROXY_POOL_DIR: dir }), 0)
+  assert.equal(subscriptionEnds(dir, Date.now()).get("claude:b"), Date.parse(date + "T23:59:59.999Z"))
+  assert.match(log.mock.calls[0].arguments[0], /^Skipped the Codex account in .*codex-one\.json/)
+})
+
 test("the account command writes a private file, validates the date and clears with none", async t => {
   const dir = pool(t)
   const env = { TELEPROXY_POOL_DIR: dir }
