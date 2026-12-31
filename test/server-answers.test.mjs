@@ -172,7 +172,10 @@ test("unrelated JSON never confirms a change or an account's link status", async
   t.mock.method(globalThis, "fetch", async () => Response.json(answer))
   for (const body of [null, {}, { ok: false, enabled: false, accountSelection: { claude: "old" } }]) {
     answer = body
-    const { run, where } = paired(t, "https://example.test")
+    const { run, where, env } = paired(t, "https://example.test")
+    const decline = await run(["skills", "decline", "inv_abc", "--server", "https://example.test", "--profile", "ws_test", "--yes", "--json"], { env: { ...env, EVERYPLACE_SKILLS_TOKEN: "t" } })
+    assert.match(decline.text, /in a format this CLI does not read/)
+    assert.match((await run(["teleproxy", "share"])).text, /in a format this CLI does not read/)
     for (const args of [["link", "on"], ["accounts", "use", "claude", "auto"], ["unpair"]]) {
       const result = await run(args)
       assert.equal(result.code, 1, args.join(" "))
@@ -191,4 +194,18 @@ test("an approval without a token leaves the computer unpaired", async t => {
   input.end("device-code\n")
   assert.match((await run(["pair", "--device-code-stdin"], { input })).text, /in a format this CLI does not read/)
   assert.ok(!existsSync(where.config))
+})
+
+test("neither sync reply can lift an opt-out without a revision", async t => {
+  let replies
+  t.mock.method(globalThis, "fetch", async () => Response.json(replies.shift() ?? {}))
+  for (const first of [false, true]) {
+    const { run, where, config } = paired(t, "https://example.test")
+    const { saveSessionPolicy, linkEnabled } = await import("../cli/src/link-policy.mjs")
+    saveSessionPolicy(where, config, { shareSessions: false })
+    replies = first ? [{}] : [{ revision: 1, items: [], shareSessions: false }, {}]
+    const result = await run(["sync"])
+    assert.equal(linkEnabled(where), false)
+    assert.match(result.text, /in a format this CLI does not read/)
+  }
 })

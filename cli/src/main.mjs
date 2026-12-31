@@ -254,6 +254,12 @@ async function post(server, path, body, token, redirect, signal, answerWithin) {
     return {}
   })
   if (!res.ok) throw new ApiError(res.status, data?.message || data?.statusText || `${res.status} ${res.statusText}`)
+  // Only a valid sync can grant session sharing by omitting shareSessions.
+  if (path === "/api/device/sync" && (
+    !Number.isSafeInteger(data?.revision) || data.revision < 0
+    || (data.items != null && !Array.isArray(data.items))
+    || (data.shareSessions !== undefined && typeof data.shareSessions !== "boolean")
+  )) throw new UnreadableAnswer()
   return data
 }
 
@@ -912,7 +918,9 @@ export async function main(argv, { env = process.env, log = console.log, input =
         headers: { authorization: `Bearer ${config.token}` }, redirect: "error", signal: AbortSignal.timeout(10_000),
       })
       if (!response.ok && response.status !== 403) throw new Error(toolFailure("Checking the primary server", response))
-      if (!response.ok || (await readJson(response)).machineId !== (values.machine ?? config.machineId))
+      const primary = response.ok ? (await readJson(response))?.machineId : undefined
+      if (response.ok && (typeof primary !== "string" || !primary.trim())) throw new UnreadableAnswer()
+      if (!response.ok || primary !== (values.machine ?? config.machineId))
         throw new Error("Check the selected primary server in Library → Teleproxy and copy a fresh command.")
       if (sharing) {
         const { shareQuotas } = await import("./teleproxy.mjs")
