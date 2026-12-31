@@ -505,7 +505,7 @@ test("TeleproxyView pauses dynamic 30s/3s poll when hidden or !primary and stabi
 
   interface TeleproxyState {
     accounts: vue.ComputedRef<ProxyAccount[]>
-    groups: vue.ComputedRef<unknown[]>
+    groups: vue.ComputedRef<{ rows: { quota: ProxyAccount["session"] }[] }[]>
     reset: vue.ComputedRef<ResetState | null | undefined>
     checked: vue.ComputedRef<string>
     pending: vue.ComputedRef<boolean | undefined>
@@ -555,6 +555,8 @@ test("TeleproxyView pauses dynamic 30s/3s poll when hidden or !primary and stabi
 
   const initialAccounts = state.accounts.value
   const initialGroups = state.groups.value
+  const left = vue.computed(() => initialGroups[0]!.rows[0]!.quota?.left)
+  assert.equal(left.value, 60)
 
   // Unchanged (machineId, snapshot) with updated reset and updatedAt keeps accounts & groups refs stable while reset/checked react!
   nowMs += 5000
@@ -594,6 +596,13 @@ test("TeleproxyView pauses dynamic 30s/3s poll when hidden or !primary and stabi
   visibility.value = "visible"
   await vue.nextTick()
   assert.equal(reloadCalls, 1)
+
+  // The same snapshot can become stale while polling.
+  nowMs += 360_000
+  fetchData.value = { ...fetchData.value }
+  await vue.nextTick()
+  assert.equal(state.groups.value, initialGroups)
+  assert.equal(left.value, undefined)
 
   // Clearing primary computer pauses polling immediately.
   props.workspace = makeWorkspace({ primaryMachineId: null })

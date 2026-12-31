@@ -141,10 +141,14 @@ const detailResets = computed(() => detail.value ? resetsById.value.get(detail.v
 const limits = computed(() => accounts.value.find(a => a.id === peek.value))
 const groups = computed(() => Object.entries(providers).map(([id, provider]) => ({
   ...provider,
-  rows: accounts.value.filter(a => a.provider === id).map(a => {
-    const limit = limitingById.value.get(a.id) ?? null
-    return { a, quota: visibleLimit(a, limit, now.value) ? limit : null }
-  }),
+  rows: accounts.value.filter(a => a.provider === id).map(a => ({
+    a,
+    // Read the clock during render so polls keep the same groups until the snapshot changes.
+    get quota() {
+      const limit = limitingById.value.get(a.id) ?? null
+      return visibleLimit(a, limit, now.value) ? limit : null
+    },
+  })),
 })).filter(group => group.rows.length))
 const visible = computed(() => accounts.value.filter(a => (!filter.value || a.provider === filter.value)
   && a.name.toLowerCase().includes(search.value.trim().toLowerCase())))
