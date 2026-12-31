@@ -853,6 +853,9 @@ test("an idle session's older status line does not replace a newer quota reading
   writeFileSync(file, JSON.stringify({ checked: Date.now(), week: spent }))
   assert.deepEqual(await record(40, soon), { shown: "7d 0% left", week: spent })
 
+  writeFileSync(file, JSON.stringify({ checked: Date.now(), clearedWeek: spent.renews }))
+  assert.equal((await record(100, soon)).week, undefined)
+
   // The week started over early. A session that has not replied since still has the old one.
   const later = now + 7 * 86400
   const fresh = { left: 99, renews: later * 1000 }

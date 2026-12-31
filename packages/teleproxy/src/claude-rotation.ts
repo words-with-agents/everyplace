@@ -664,15 +664,16 @@ function createStore(dir: string): RotationStore {
     maintain(db, { name: "rotation", budgets: rotationBudgets(now) })
     const ino = lstatSync(path).ino
     const bind = db.prepare("INSERT OR IGNORE INTO owners VALUES (?, ?)")
-    const limit = db.prepare(`INSERT INTO cooldowns (profile, cooldown, known, rate_limit_type) VALUES (?, ?, ?, ?)
-      ON CONFLICT(profile) DO UPDATE SET cooldown = excluded.cooldown, known = excluded.known, rate_limit_type = excluded.rate_limit_type
+    // Give each rejection a new identity even when the provider repeats the same reset.
+    const limit = db.prepare(`INSERT INTO cooldowns (rowid, profile, cooldown, known, rate_limit_type) VALUES (random(), ?, ?, ?, ?)
+      ON CONFLICT(profile) DO UPDATE SET rowid = excluded.rowid, cooldown = excluded.cooldown, known = excluded.known, rate_limit_type = excluded.rate_limit_type
       WHERE excluded.known OR NOT cooldowns.known OR cooldowns.cooldown <= ?`)
-    const limitModel = db.prepare(`INSERT INTO model_cooldowns VALUES (?, ?, ?, ?)
-      ON CONFLICT(profile, model) DO UPDATE SET cooldown = excluded.cooldown, known = excluded.known
+    const limitModel = db.prepare(`INSERT INTO model_cooldowns (rowid, profile, model, cooldown, known) VALUES (random(), ?, ?, ?, ?)
+      ON CONFLICT(profile, model) DO UPDATE SET rowid = excluded.rowid, cooldown = excluded.cooldown, known = excluded.known
       WHERE excluded.known OR NOT model_cooldowns.known OR model_cooldowns.cooldown <= ?`)
-    const clearKnownCooldown = db.prepare(`DELETE FROM cooldowns WHERE profile = ? AND cooldown = ? AND known = 1
+    const clearKnownCooldown = db.prepare(`DELETE FROM cooldowns WHERE profile = ? AND rowid = ? AND known = 1
       AND (rate_limit_type IS NULL OR rate_limit_type IN (?, ?))`)
-    const clearKnownModelCooldown = db.prepare("DELETE FROM model_cooldowns WHERE profile = ? AND model = ? AND cooldown = ? AND known = 1")
+    const clearKnownModelCooldown = db.prepare("DELETE FROM model_cooldowns WHERE profile = ? AND model = ? AND rowid = ? AND known = 1")
     const remember = db.prepare("INSERT OR REPLACE INTO continuations VALUES (?, ?)")
     const continuation = db.prepare("SELECT session FROM continuations WHERE directory = ?")
     const owner = db.prepare("SELECT profile FROM owners WHERE key = ?")
@@ -805,12 +806,22 @@ function cooldownModel(model?: string) {
   return family && /^[a-z0-9]{1,32}$/.test(family) ? family : undefined
 }
 
+export function pollCooldowns(dir: string, registration: string, now = Date.now()) {
+  if (!lstatSync(join(dir, "claude-rotation.db"), { throwIfNoEntry: false })) return
+  const { db } = openStore(dir)
+  const rows = db.prepare(`SELECT '' AS model, CAST(rowid AS TEXT) AS id FROM cooldowns
+    WHERE profile = ? AND known = 1 AND cooldown > ?
+    UNION ALL SELECT model, CAST(rowid AS TEXT) FROM model_cooldowns
+    WHERE profile = ? AND known = 1 AND cooldown > ?`).all(registration, now, registration, now)
+  return new Map(rows.map(row => [String(row.model), String(row.id)]))
+}
+
 // Clears known usage-window cooldowns once a fresh plan-usage poll shows quota is available again.
 // `before` holds the ones recorded when the poll started: a limit reached since then is newer than its reading.
 export function reconcileClaudeCooldowns(
   dir: string,
   registration: string,
-  before: ClaudeCooldowns,
+  before: ReadonlyMap<string, string>,
   available: { session: boolean, week: boolean, models: Iterable<string> },
 ) {
   const path = join(dir, "claude-rotation.db")
@@ -818,11 +829,12 @@ export function reconcileClaudeCooldowns(
   const store = openStore(dir)
   maybeMaintain(store)
   runInTransaction(store.db, () => {
-    if (before.retriesAt && (available.session || available.week))
-      store.clearKnownCooldown.run(registration, before.retriesAt, available.session ? "five_hour" : null, available.week ? "seven_day" : null)
+    const account = before.get("")
+    if (account && (available.session || available.week))
+      store.clearKnownCooldown.run(registration, account, available.session ? "five_hour" : null, available.week ? "seven_day" : null)
     for (const model of available.models) {
       const family = cooldownModel(model)
-      const cooldown = family && before.modelCooldowns?.[family]
+      const cooldown = family && before.get(family)
       if (cooldown) store.clearKnownModelCooldown.run(registration, family, cooldown)
     }
   })

@@ -5,7 +5,7 @@ import { isPrivateDirectory } from "./accounts.ts"
 import { fallbackModels } from "./claude-fallback.ts"
 import { activeQuotaWindow, claudeEnvironment, quota, replaceFile, snapshot } from "./claude-launch.mjs"
 import { claudeProfiles, type ClaudeProfile } from "./claude.ts"
-import { claudeCooldowns, claudeIdle, reconcileClaudeCooldowns } from "./claude-rotation.ts"
+import { pollCooldowns, claudeIdle, reconcileClaudeCooldowns } from "./claude-rotation.ts"
 import { parseLimits, remaining, type Window } from "./routing.ts"
 import type { Pool } from "./pool.ts"
 
@@ -13,7 +13,7 @@ const interval = 15 * 60_000
 const maxConcurrency = 3
 const flags = ["-p", "--no-session-persistence", "--strict-mcp-config", "--tools", "", "--disable-slash-commands", "--setting-sources", ""]
 
-function currentProfile(profile: ClaudeProfile, now: number): ClaudeProfile | undefined {
+function currentProfile(profile: ClaudeProfile, now: number) {
   if (!isPrivateDirectory(profile.home)) return
   const file = lstatSync(profile.executable, { throwIfNoEntry: false })
   if (!file?.isFile()) return
@@ -65,7 +65,7 @@ export async function pollClaude(pool: Pool, next: Map<string, number>) {
       if (checked < (next.get(registration) ?? 0)) continue
       next.set(registration, checked + interval)
       try {
-        const cooldowns = claudeCooldowns(pool.dir, checked).get(registration)
+        const cooldowns = pollCooldowns(pool.dir, registration, checked)
         const { rate_limits: raw, rate_limit_tier: tier, subscription_type: subscription } = await usage(profile)
         const now = Date.now()
         const parsed = parseLimits("claude", raw, now)
@@ -93,6 +93,9 @@ export async function pollClaude(pool: Pool, next: Map<string, number>) {
             : subscription === "pro" || subscription === "team" ? subscription : undefined,
           session: sessionRead ? session : current.session, sessionChecked: sessionRead ? checked : current.sessionChecked,
           week: weekRead ? week : current.week, weekChecked: weekRead ? checked : current.weekChecked,
+          // Keep the last cleared reset so idle status lines cannot restore that window.
+          clearedSession: session ? undefined : sessionRead ? current.session?.renews ?? current.clearedSession : current.clearedSession,
+          clearedWeek: week ? undefined : weekRead ? current.week?.renews ?? current.clearedWeek : current.clearedWeek,
           models: modelLimits,
           modelChecked: { ...current.modelChecked, ...Object.fromEntries(Array.from(models.keys(), name => [name, checked])) },
         }

@@ -11,7 +11,7 @@ import { DatabaseSync } from "node:sqlite"
 import test, { type TestContext } from "node:test"
 import { hash, replaceFile, runPoolClaude, terminalEvent } from "../src/claude-launch.mjs"
 import { claudeCommand, claudeProfiles, ensureClaudeLauncher, hasClaudeRegistration } from "../src/claude.ts"
-import { claudeCooldowns, claudeIdle, closeClaudeRotation, reconcileClaudeCooldowns, recoverClaude, selectClaude, selectClaudeAsync } from "../src/claude-rotation.ts"
+import { claudeCooldowns, pollCooldowns, claudeIdle, closeClaudeRotation, reconcileClaudeCooldowns, recoverClaude, selectClaude, selectClaudeAsync } from "../src/claude-rotation.ts"
 import { Router } from "../src/routing.ts"
 import { recordUsage } from "../src/usage.ts"
 
@@ -646,6 +646,26 @@ test("accounts share one transcripts folder, where a session forked by another p
   assert.equal((await resume(forked)).name, "beta")
 })
 
+test("a repeated rejection with the same reset survives an in-flight poll", t => {
+  const { dir } = claudeFixture(t, ["alpha"])
+  const router = new Router()
+  const [{ registration }] = claudeProfiles(dir)
+  const reset = Math.floor(Date.now() / 1000) + 7200
+  const reject = () => {
+    for (const model of [undefined, "opus"])
+      selectClaude(dir, router, { event: "limited", registration, reset, model })
+  }
+  reject()
+  const before = pollCooldowns(dir, registration)!
+  reject()
+  const available = { session: true, week: true, models: ["opus"] }
+  reconcileClaudeCooldowns(dir, registration, before, available)
+  const current = pollCooldowns(dir, registration)!
+  assert.equal(current.size, 2)
+  reconcileClaudeCooldowns(dir, registration, current, available)
+  assert.equal(claudeCooldowns(dir).size, 0)
+})
+
 test("model-scoped cooldowns block only that model family and clear when reconciled", async t => {
   const { dir, root } = claudeFixture(t, ["alpha", "beta"])
   const router = new Router()
@@ -681,7 +701,7 @@ test("model-scoped cooldowns block only that model family and clear when reconci
   assert.match(handoffLimited.message!, /^All 2 Claude accounts are out of quota for claude-fable-5-2.*Opus, Sonnet, and Haiku still have quota — switch models to continue\.$/)
 
   // Reconciling clears known Fable cooldown on beta and lets Fable resume via handoff.
-  const recorded = (registration: string) => claudeCooldowns(dir).get(registration)!
+  const recorded = (registration: string) => pollCooldowns(dir, registration)!
   reconcileClaudeCooldowns(dir, beta, recorded(beta), { session: false, week: false, models: ["fable"] })
   const moved = await selectClaudeAsync(dir, router, { key, resume: true, handoff: true, model: "claude-fable-5-2" })
   assert.equal(moved.name, "beta")

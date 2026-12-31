@@ -292,6 +292,7 @@ test("a window reported without a reset date replaces the spent one and ends its
   await pool.tick()
   const [profile] = claudeProfiles(dir)
   assert.equal(profile.session, undefined)
+  assert.equal(JSON.parse(readFileSync(join(home, "everyplace-quota.json"), "utf8")).clearedSession, renews)
   assert.deepEqual(profile.week, { left: 100, renews })
   assert.equal(selectClaude(dir, pool.router, { model: "opus" }).name, "studio")
 })
@@ -303,7 +304,7 @@ test("a limit reached while Claude usage is being read is kept", async t => {
   report({ seven_day: { utilization: 99, resets_at: new Date(renews) } })
   writeFileSync(join(home, "hold"), "")
   const tick = pool.tick()
-  while (!existsSync(reads)) await sleep(5)
+  while (!existsSync(reads)) await Promise.race([sleep(5), tick.then(() => assert.fail("poll ended before reading usage"))])
   selectClaude(dir, pool.router, { event: "limited", registration, reset: Math.floor(renews / 1000), rateLimitType: "seven_day" })
   rmSync(join(home, "hold"))
   await tick
