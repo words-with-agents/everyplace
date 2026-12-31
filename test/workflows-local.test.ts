@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import crypto from "node:crypto"
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -360,6 +360,32 @@ test("daily workflow summaries cache per day, invalidate on run mutations, and r
   const cleared = await collect("--clear-workflows")
   assert.deepEqual(cleared.rows, [])
   assert.deepEqual(workflowDays(dbFolder)[0].rows, [])
+})
+
+test("unchanged workflow grants write nothing, expansion persists and narrowing is rejected", async t => {
+  const { home, data } = fixture(t)
+  mkdirSync(join(home, ".claude", "projects"), { recursive: true })
+  const scan = (...tools: string[]) => workflowClient({ home, data }, null, {
+    "workflow-source": ["claude"], "workflow-project": [project], "workflow-tool": tools,
+  }, () => {}).refresh()
+  await scan("drop.publish")
+  const file = join(data, "workflows", "local", "workflows.db")
+  const db = new DatabaseSync(file)
+  t.after(() => db.close())
+  const scope = () => JSON.parse(String(db.prepare("SELECT scope FROM grants WHERE source = 'claude'").get()!.scope))
+  assert.equal(scope().length, 2)
+  db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
+  const version = db.prepare("PRAGMA data_version")
+  const before = version.get()!.data_version
+  await scan("drop.publish")
+  assert.equal(version.get()!.data_version, before)
+  assert.equal(statSync(file + "-wal").size, 0)
+
+  await scan("drop.publish", "drop.read")
+  const expanded = scope()
+  assert.equal(expanded.length, 3)
+  await assert.rejects(scan("drop.publish"), /previously selected/)
+  assert.deepEqual(scope(), expanded)
 })
 
 test("incremental collect with zero dropped inputs skips scanning runs while file removal retracts via run_origin index", async t => {

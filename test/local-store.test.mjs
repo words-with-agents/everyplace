@@ -47,7 +47,7 @@ test("maintain deletes old rows in batches, keeps the rest, and runs once an hou
   assert.equal(db.prepare("SELECT count(*) AS n FROM t WHERE at = 1").get().n, 0)
 })
 
-test("maintain skips wal_checkpoint on 0-deletion small WAL, and truncates when WAL > WAL_LIMIT, rows deleted, or beforeCheckpoint runs", (t) => {
+test("maintain truncates for large WALs, budget deletes and callbacks unless they report no changes", (t) => {
   // 1. 0 deletions, no beforeCheckpoint, -wal <= WAL_LIMIT (4 MiB): skip wal_checkpoint(TRUNCATE).
   {
     const { db, file } = store(t)
@@ -95,7 +95,7 @@ test("maintain skips wal_checkpoint on 0-deletion small WAL, and truncates when 
     for (let i = 0; i < 50; i++) add.run(i, "x".repeat(4000))
     db.exec("COMMIT")
     assert.ok(statSync(`${file}-wal`).size > 100_000 && statSync(`${file}-wal`).size <= 4 * 1024 * 1024)
-    assert.equal(maintain(db, { now: 1, budgets: [{ table: "t", column: "at", before: 10 }] }), true)
+    assert.equal(maintain(db, { now: 1, budgets: [{ table: "t", column: "at", before: 10 }], beforeCheckpoint: () => false }), true)
     assert.equal(statSync(`${file}-wal`).size, 0)
   }
 
@@ -109,8 +109,10 @@ test("maintain skips wal_checkpoint on 0-deletion small WAL, and truncates when 
     db.exec("COMMIT")
     assert.ok(statSync(`${file}-wal`).size > 100_000 && statSync(`${file}-wal`).size <= 4 * 1024 * 1024)
     let ran = 0
-    assert.equal(maintain(db, { now: 1, beforeCheckpoint: () => { ran++ } }), true)
-    assert.equal(ran, 1)
+    assert.equal(maintain(db, { now: 1, beforeCheckpoint: () => { ran++; return false } }), true)
+    assert.ok(statSync(`${file}-wal`).size > 0)
+    assert.equal(maintain(db, { now: 1 + HOUR, beforeCheckpoint: () => { ran++ } }), true)
+    assert.equal(ran, 2)
     assert.equal(statSync(`${file}-wal`).size, 0)
   }
 })
