@@ -1058,7 +1058,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     if (values.tailscale) {
       if (arg || values.name || values.server) throw new Error("Run everyplace pair --tailscale and choose the computer when asked.")
       const { pairPeer } = await import("./tailscale.mjs")
-      return pairPeer({ input, output, log, post, skillsOnly, server: HOSTED_ORIGIN, selected: values.peer, token: values.peer && readConfig(where.config)?.token })
+      return pairPeer({ input, output, log, post, skillsOnly, viaNpx: env.npm_command === "exec", server: HOSTED_ORIGIN, selected: values.peer, token: values.peer && readConfig(where.config)?.token })
     }
     const current = readConfig(where.config)
     const server = values.server || env.EVERYPLACE_SERVER || HOSTED_ORIGIN

@@ -96,7 +96,7 @@ for (const [name, again] of [["the limits changed", 0], ["the account can't be r
 
 for (const [name, remote, right] of [["nobody approved", `if (url.pathname === "/api/device/pair") return Response.json({ message: "Nobody approved this computer in time. Run everyplace pair again." }, { status: 410 })`, /Nobody approved desk in time/],
   ["the approval was denied", `if (url.pathname === "/api/device/pair") return Response.json({ message: "This computer was not approved." }, { status: 403 })`, /desk was not approved/],
-  ["paired, then the first sync failed", `if (url.pathname === "/api/device/pair") return Response.json({ token: "peer-token", workspaceName: "Personal", workspaceId: "w", machineId: "m" })
+  ["paired, then the first sync failed", `if (url.pathname === "/api/device/pair") return Response.json({ token: "peer-token", skillsOnly: true, workspaceName: "Personal", workspaceId: "w", machineId: "m" })
       return Response.json({ message: "Server error" }, { status: 500 })`, /Paired desk, but its first sync failed/]])
   test(`pairing over Tailscale names the cause: ${name}`, async t => {
     const cwd = folder(t)
@@ -110,13 +110,13 @@ for (const [name, remote, right] of [["nobody approved", `if (url.pathname === "
     writeFileSync(join(cwd, "local.mjs"), `
       globalThis.fetch = async () => Response.json({ device_code: "device-secret-1", user_code: "ABCD2345", verification_uri_complete: "https://everyplace.dev/device?user_code=ABCD2345", expires_in: 600, interval: 1 })
       await import(${JSON.stringify(cli)})`)
-    const child = spawn(process.execPath, ["local.mjs", "pair", "--tailscale", "--skills-only"], { cwd, env: { PATH: "", EVERYPLACE_HOME: join(cwd, "local"), EVERYPLACE_TEST_HOME: cwd, EVERYPLACE_TAILSCALE: join(cwd, "tailscale.mjs"), EVERYPLACE_SSH: join(cwd, "ssh.mjs") }, stdio: ["pipe", "pipe", "pipe"], timeout: 12_000 })
+    const child = spawn(process.execPath, ["local.mjs", "pair", "--tailscale", "--skills-only"], { cwd, env: { PATH: "", npm_command: "exec", EVERYPLACE_HOME: join(cwd, "local"), EVERYPLACE_TEST_HOME: cwd, EVERYPLACE_TAILSCALE: join(cwd, "tailscale.mjs"), EVERYPLACE_SSH: join(cwd, "ssh.mjs") }, stdio: ["pipe", "pipe", "pipe"], timeout: 12_000 })
     let text = ""
     for (const stream of [child.stdout, child.stderr]) stream.setEncoding("utf8").on("data", chunk => { text += chunk })
     child.stdin.end("1\n")
     await once(child, "close")
     assert.match(text, right)
-    if (name !== "paired, then the first sync failed") assert.match(text, /Run everyplace pair --tailscale --skills-only again/)
+    if (name !== "paired, then the first sync failed") assert.match(text, /Run npx .* everyplace pair --tailscale --skills-only again/)
   })
 
 for (const [said, reason] of [["gh: Server Error (HTTP 502)", /did not confirm .*\(HTTP 502\)/], ["error connecting to api.github.com", /did not confirm .*\(no answer\)/],
