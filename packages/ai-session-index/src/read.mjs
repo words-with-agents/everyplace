@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { closeSync, openSync, readdirSync, readSync } from "node:fs"
+import { closeSync, openSync, readdirSync, readSync, statSync } from "node:fs"
 import { join } from "node:path"
 
 const CHUNK = 1 << 20
@@ -8,6 +8,16 @@ export const HEAD = 1024
 const EMPTY_HASH = createHash("sha256").digest("hex")
 
 export const isLocked = error => error?.code === "EACCES" || error?.code === "EPERM"
+
+/** A directory can allow listing names but deny access to their metadata. */
+export function scanStat(path, onLocked) {
+  try {
+    return statSync(path, { throwIfNoEntry: false })
+  } catch (error) {
+    if (!onLocked || !isLocked(error)) throw error
+    onLocked(error)
+  }
+}
 
 /** Matching files under `root`. With `strict`, a folder that cannot be read throws, except a locked one when `onLocked` counts it. */
 export function* walk(root, match, depth = 8, strict = false, skipMissing = false, onLocked) {

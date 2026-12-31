@@ -32,7 +32,7 @@ function computer(t) {
     chmodSync(path, 0o000)
     locked.push(path)
   }
-  return { ...made, open, lock, warned }
+  return { ...made, open, lock, warned, conversation }
 }
 
 const goodIds = async sessions => (await sessions.list()).sessions.map(session => session.id).filter(id => GOOD.includes(id)).sort()
@@ -111,6 +111,17 @@ describe("one unreadable entry hides only itself and is counted", { concurrency:
     chmodSync(claude, 0o600)
     assert.equal(await title(), "Count the files in the demo folder")
     assert.equal(warned.length, 1)
+  })
+
+  test("a locked Antigravity conversation gets its title after access returns", async t => {
+    const { conversation, lock, open, warned } = computer(t)
+    lock(conversation.path)
+    const sessions = open()
+    const title = async () => (await sessions.list()).sessions.find(session => session.id === `antigravity:${ANTIGRAVITY_ID}`).title
+    assert.equal(await title(), null)
+    assert.equal(warned[0]?.count, 1)
+    chmodSync(conversation.path, 0o600)
+    assert.equal(await title(), "Which tests are slow?")
   })
 
   test("the T3 database", async t => {

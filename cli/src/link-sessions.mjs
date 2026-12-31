@@ -1081,7 +1081,7 @@ async function heads(tool, files, toolSource, skipped) {
       available: () => true,
       async *read() {
         for (const { file, context } of fallback) {
-          yield* readAntigravityHead(file.path, { context, limit: HEAD })
+          yield* readAntigravityHead(file.path, { context, limit: HEAD, skipped })
         }
       },
     }

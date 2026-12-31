@@ -250,6 +250,11 @@ test("a memory folder that cannot be opened keeps the other projects and instruc
   chmodSync(memory("one"), 0o000)
   const entry = agentFiles({ home, env: {}, share: true })[1]
   chmodSync(memory("one"), 0o700)
+  chmodSync(join(memory("one"), "MEMORY.md"), 0o000)
+  const partial = agentFiles({ home, env: {}, share: true })[1]
+  assert.equal(partial.error, "1 memory index skipped: EACCES")
+  assert.equal(partial.instructions.text, "Keep this.")
+  assert.deepEqual(partial.memory.indexes.map((index: { text: string }) => index.text), ["two"])
   assert.equal(entry.error, "1 memory folder skipped: EACCES")
   assert.equal(entry.instructions.text, "Keep this.")
   assert.deepEqual([entry.memory.folders, entry.memory.files], [1, 1])

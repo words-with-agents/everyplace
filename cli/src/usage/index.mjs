@@ -6,7 +6,7 @@ import { claudeLine, codexLine, digest, label, proxyLine } from "./parse.mjs"
 import { hasT3, readT3, t3Home } from "../t3-threads.mjs"
 import { attribution } from "./attribution.mjs"
 import { aggregateUsage } from "./model-library.mjs"
-import { isLocked, readNew } from "./read.mjs"
+import { isLocked, readNew, scanStat } from "./read.mjs"
 import { skippedText } from "./text.mjs"
 import {
   clearDailyCacheOk, costAttribution, dailyCacheReady, dailyModelCostsQuery, dailySummaryFromQuery, dailySummaryQuery,
@@ -905,6 +905,7 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
 
   const { db, hash, write, stmts } = handle
   const stats = { files: 0, lines: 0, records: 0, skipped: [] }
+  const onLocked = error => stats.skipped.push(error.code)
   const batchMap = new Map()
   const allDirtyDayNums = new Set()
   const getDataVersion = stmts.dataVersion
@@ -1155,7 +1156,7 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
       const maxDepth = source.depth ?? 8
 
       const checkFileSync = (path, cachedStamp) => {
-        const stat = statSync(path, { throwIfNoEntry: false })
+        const stat = scanStat(path, onLocked)
         if (!stat) return { done: true, stamp: null }
         if (!dbStamps && stampMatches(cachedStamp, stat, transcript)) return { done: true, stamp: cachedStamp }
         const id = hash("file", path)
@@ -1244,7 +1245,7 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
       while (stack.length) {
         if (shouldYield()) await yieldNow()
         const { dir, depth } = stack.pop()
-        const dirStat = statSync(dir, { throwIfNoEntry: false })
+        const dirStat = scanStat(dir, onLocked)
         if (!dirStat || !dirStat.isDirectory()) {
           dropDir(dirMap, dir)
           continue

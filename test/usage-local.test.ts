@@ -73,11 +73,15 @@ test("one transcript that cannot be opened leaves the rest of the report", { ski
   write(locked, jsonl(claudeSession))
   write(join(home, ".codex", "sessions", "rollout-one.jsonl"), jsonl(codexSession))
   const lockedFolder = join(home, ".codex", "sessions", "locked")
-  mkdirSync(lockedFolder)
+  write(join(lockedFolder, "rollout-hidden.jsonl"), jsonl(codexSession))
   chmodSync(locked, 0o000)
-  chmodSync(lockedFolder, 0o000)
+  chmodSync(lockedFolder, 0o400)
   const warned = t.mock.method(console, "error", () => {})
-  const report = await localUsage({ home, data })
+  // @ts-expect-error plain JavaScript package
+  const { usage } = await import("../cli/src/operations-cli.mjs")
+  const ctx = { app: { where: { home, data }, usage: { collectedAt: 0 } }, caller: "mcp" }
+  const report = await usage.run({}, ctx)
+  assert.deepEqual((await usage.run({ page: 2 }, ctx)).skipped, report.skipped)
   await collect({ home, data })
   await collect({ home, data })
   chmodSync(lockedFolder, 0o700)

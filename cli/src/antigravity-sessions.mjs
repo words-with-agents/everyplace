@@ -192,7 +192,7 @@ function hasMessage(row, payload) {
 }
 
 /** Read up to `limit` finished messages from one conversation using pre-fetched `context`. */
-export function readAntigravityHead(path, { context = {}, limit = 20 } = {}) {
+export function readAntigravityHead(path, { context = {}, limit = 20, skipped } = {}) {
   const id = basename(path, ".db")
   let db
   try {
@@ -207,7 +207,8 @@ export function readAntigravityHead(path, { context = {}, limit = 20 } = {}) {
       }
     }
     return messages
-  } catch {
+  } catch (error) {
+    skipped?.push(error)
     return []
   } finally {
     db?.close()
