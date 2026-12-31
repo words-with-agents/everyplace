@@ -8,9 +8,11 @@ import { viewPath } from "../../../shared/workspace-routes"
 import { skillFields } from "../../../shared/skill-fields"
 import { logoStyle, type CatalogApp } from "../../utils/connection-catalog"
 import { chats } from "~~/shared/chat"
-import AddConnections from "./AddConnections.vue"
 import ChatSetup from "./ChatSetup.vue"
 import type { ConnectionInventoryApp, ConnectionRow } from "../../utils/connection-migration"
+
+const loadPicker = () => import("./AddConnections.vue")
+const AddConnections = defineAsyncComponent(loadPicker)
 
 const props = defineProps<{
   workspace: WorkspaceDetail
@@ -22,6 +24,17 @@ const props = defineProps<{
 }>()
 defineEmits<{ add: [view: View]; loadCatalog: []; refresh: [] }>()
 const picker = useTemplateRef("picker")
+const pickerMounted = ref(false)
+let pickerApp: string | undefined
+async function openPicker(appId?: string) {
+  pickerApp = appId
+  // Offline, the button stays ready for another try.
+  if (!await loadPicker().catch(() => undefined)) return
+  pickerMounted.value = true
+  picker.value?.open(appId)
+}
+// The first request loads the picker, which opens once it is in the page.
+watch(picker, loaded => loaded?.open(pickerApp))
 const chat = useTemplateRef("chat")
 const chatItems = [(Object.keys(chats) as (keyof typeof chats)[]).map(name => ({ label: name, icon: chats[name].icon, onSelect: () => chat.value?.open(name) }))]
 const route = useRoute()
@@ -103,9 +116,9 @@ async function search() {
         </button>
       </div>
       <div class="ml-auto flex items-center">
-        <UiDropdownMenu v-slot="{ trigger }" :items="chatItems" :content="{ align: 'end' }">
+        <UiDeferredMenu v-slot="{ trigger }" :items="chatItems" :content="{ align: 'end' }">
           <UiButton v-bind="trigger" variant="ghost" label="Use in a chat" />
-        </UiDropdownMenu>
+        </UiDeferredMenu>
         <a href="/catalog" class="inline-flex min-h-11 items-center px-3 text-sm font-medium hover:text-action">Catalog</a>
         <UiButton variant="ghost" icon="i-lucide-search" aria-label="Search library" @click="search" />
         <input v-if="searching" ref="input" v-model="query" type="search" aria-label="Search library" placeholder="Search library" class="w-44 rounded-lg bg-elevated px-3 py-2 text-sm" @blur="searching = !!query" @keydown.esc="query = ''; searching = false">
@@ -114,7 +127,7 @@ async function search() {
     <section v-for="section in sections" :key="section.id" class="mt-8 flex flex-col gap-3">
       <h2 class="flex items-center gap-2 text-sm font-medium text-muted">
         {{ section.name }}
-        <UiButton v-if="section.add && views.includes(section.add)" class="ml-auto" size="sm" variant="ghost" icon="i-lucide-plus" :aria-label="'Add to ' + section.name" @click="section.add === 'connections' ? picker?.open() : $emit('add', section.add)" />
+        <UiButton v-if="section.add && views.includes(section.add)" class="ml-auto" size="sm" variant="ghost" icon="i-lucide-plus" :aria-label="'Add to ' + section.name" @click="section.add === 'connections' ? openPicker() : $emit('add', section.add)" />
       </h2>
       <p v-if="simple && !rows.length" class="text-sm text-muted">No connections yet.</p>
       <div class="grid grid-cols-[repeat(auto-fill,minmax(min(100%,18rem),1fr))] gap-3">
@@ -132,18 +145,18 @@ async function search() {
             </span>
             <UiIcon v-if="card.item" name="i-lucide-settings" class="shrink-0 text-muted" />
           </NuxtLink>
-          <UiButton v-if="card.appId" variant="ghost" icon="i-lucide-plus" :aria-label="'Add ' + card.name" aria-haspopup="dialog" @click="picker?.open(card.appId)" />
+          <UiButton v-if="card.appId" variant="ghost" icon="i-lucide-plus" :aria-label="'Add ' + card.name" aria-haspopup="dialog" @click="openPicker(card.appId)" />
         </div>
       </div>
       <UiButton v-if="section.list.length > limit && !expanded.has(section.id)" variant="ghost" class="self-start" icon="i-lucide-chevron-down" :label="'Show ' + (section.list.length - limit) + ' more'" @click="expanded.add(section.id)" />
     </section>
     <div v-if="simple" class="mt-6 flex flex-wrap">
       <UiButton variant="ghost" label="Show all library types" @click="showAll = true" />
-      <UiDropdownMenu v-slot="{ trigger }" :items="chatItems" :content="{ align: 'start' }">
+      <UiDeferredMenu v-slot="{ trigger }" :items="chatItems" :content="{ align: 'start' }">
         <UiButton v-bind="trigger" variant="ghost" label="Use in a chat" />
-      </UiDropdownMenu>
+      </UiDeferredMenu>
     </div>
-    <AddConnections v-if="views.includes('connections')" ref="picker" :workspace="workspace" :inventory="inventory" :rows="rows" :catalog="catalog" :catalog-status="catalogStatus"
+    <AddConnections v-if="pickerMounted" ref="picker" :workspace="workspace" :inventory="inventory" :rows="rows" :catalog="catalog" :catalog-status="catalogStatus"
       @load-catalog="$emit('loadCatalog')" @refresh="$emit('refresh')" />
     <ChatSetup ref="chat" :workspace="workspace" @refresh="$emit('refresh')" />
     <p v-if="!sections.length" class="mt-8 text-sm text-muted">Nothing in your library matches “{{ query }}”.</p>

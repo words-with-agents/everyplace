@@ -282,9 +282,9 @@ const actions = (item: Item) => [
             </div>
             <UiCopyButton size="sm" variant="outline" label="Copy MCP configuration" :value="connectionConfig([item])" @copy="configCopied([item])" />
             <UiButton v-if="canRecordDirectRead(selected.app, item)" size="sm" variant="outline" label="Record verified read" @click="reviewRead(selected.app, item)" />
-            <UiDropdownMenu v-slot="{ trigger }" :items="actions(item)" :content="{ align: 'end' }">
+            <UiDeferredMenu v-slot="{ trigger }" :items="actions(item)" :content="{ align: 'end' }">
               <UiButton v-bind="trigger" variant="ghost" icon="i-lucide-ellipsis" :loading="editor?.busy === item.id" :aria-label="`Options for ${item.name}`" />
-            </UiDropdownMenu>
+            </UiDeferredMenu>
           </div>
         </div>
         <div v-if="!selected && !term && connections.length" class="flex flex-wrap items-center justify-between gap-2">

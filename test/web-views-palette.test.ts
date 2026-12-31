@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
+import { refDebounced } from "@vueuse/core"
 import { transformSync } from "esbuild"
 import * as vue from "vue"
 import { compileScript, parse } from "vue/compiler-sfc"
@@ -649,6 +650,8 @@ test("CommandPalette splits sources so heartbeats skip library rebuilds and rank
   const CommandPalette = compileSfc("CommandPalette.vue", {
     nextTick: vue.nextTick,
   }, {
+    "@vueuse/core": { refDebounced },
+    "./AppLogo.vue": { render: () => null },
     "@ui-sdk/vue/command": {
       Command: CommandStub, CommandGroup: passthrough, CommandGroupLabel: passthrough,
       CommandInput: { render: () => null }, CommandItem: CommandItemStub, CommandList: passthrough,
@@ -665,10 +668,7 @@ test("CommandPalette splits sources so heartbeats skip library rebuilds and rank
       },
     },
     "../../../shared/command-palette": { rankByLabel, rankEntries },
-    "../../utils/connection-catalog": {
-      logoStyle: () => ({}),
-      searchCatalog,
-    },
+    "../../utils/connection-catalog": { searchCatalog },
     "../../utils/connection-migration": { connectionSearchText },
   })
 
