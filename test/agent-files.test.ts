@@ -462,7 +462,10 @@ test("a block written just before a power cut is still Everyplace's", (t) => {
   assert.throws(() => sync("Run tests with fj --light."), /power cut/)
   restore()
   assert.match(readFileSync(claude, "utf8"), /fj --light\./)
-  assert.deepEqual(sync("Run builds with fj.").held, [])
+  const recovered = sync("Run builds with fj.")
+  assert.deepEqual(recovered.held, [])
+  assert.deepEqual(recovered.kept, [])
+  assert.equal(readFileSync(join(store, "instructions", "AGENTS.md"), "utf8"), "Run builds with fj.")
   assert.match(readFileSync(claude, "utf8"), /^# Mine\n\n<!-- everyplace:begin[^\n]*-->\nRun builds with fj\.\n<!-- everyplace:end -->\n$/)
 
   restore = powerCut(t, store)

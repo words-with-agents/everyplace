@@ -430,10 +430,26 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
       else add(".codex/config.toml", toml.join("\n"))
     }
   }
+  // The store and project links must recover the same instruction revision.
+  const isInstruction = rel => /^instructions\/[^/\\]+$/.test(rel) || rel === "project/AGENTS.md" || rel === "project/CLAUDE.md"
+  const previousFiles = manifest.pendingInstructions ? { ...manifest.files } : manifest.files
+  for (const [rel, digest] of Object.entries(manifest.pendingInstructions ?? {})) {
+    if (isInstruction(rel) && regularFile(store, rel, storeDirs) && hash(readFileSync(join(store, rel))) === digest)
+      previousFiles[rel] = digest
+  }
+  const pendingInstructions = {}
+  const writeStoreFile = (rel, path, bytes) => {
+    if (isInstruction(rel)) {
+      pendingInstructions[rel] = hash(bytes)
+      savedManifest = JSON.stringify({ ...manifest, files: previousFiles, global: checkpoint, globalPending, pendingInstructions }, null, 2) + "\n"
+      writeFile(manifestPath, savedManifest)
+    }
+    writeFile(path, bytes)
+  }
   const targetStats = new Map()
   for (const [rel, text] of files) {
     const path = join(store, rel)
-    const ours = manifest.files[rel]
+    const ours = previousFiles[rel]
     const { linked, stat } = inspectPath(store, rel, storeDirs, true)
     if (linked || (stat && !stat.isFile())) {
       // Don't open a pipe or expose a blocked file through a project or skill link.
@@ -446,7 +462,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
     const desiredLen = meta?.byteLength ?? (Buffer.isBuffer(text) ? text.length : Buffer.byteLength(text))
     if (!stat) {
       const desiredBytes = Buffer.isBuffer(text) ? text : Buffer.from(text)
-      writeFile(path, desiredBytes)
+      writeStoreFile(rel, path, desiredBytes)
       nextFiles[rel] = meta?.digest ?? hash(desiredBytes)
       report.written.push(path)
       continue
@@ -471,7 +487,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
         report.kept.push(path)
         if (ours) nextFiles[rel] = ours
       } else {
-        writeFile(path, desiredBytes)
+        writeStoreFile(rel, path, desiredBytes)
         nextFiles[rel] = desiredHash
         report.written.push(path)
       }
@@ -487,12 +503,12 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
       report.kept.push(path)
       nextFiles[rel] = ours
     } else {
-      writeFile(path, desiredBytes)
+      writeStoreFile(rel, path, desiredBytes)
       nextFiles[rel] = desiredHash
       report.written.push(path)
     }
   }
-  for (const [rel, ours] of Object.entries(manifest.files)) {
+  for (const [rel, ours] of Object.entries(previousFiles)) {
     if (files.has(rel)) continue
     if (rel.startsWith("skills/") && managedSkills.has(rel.split("/")[1])) continue
     const path = join(store, rel)
@@ -724,6 +740,8 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
     && manifest.pendingSidecars !== undefined
     && manifest.global !== undefined
     && manifest.globalPending === undefined
+    && manifest.pendingInstructions === undefined
+    && savedManifest === rawManifest
     && sameFlatRecord(nextFiles, manifest.files)
     && sameFlatRecord(nextModes, manifest.modes)
     && sameFlatRecord(nextRequirements, manifest.sidecarRequirements)
