@@ -136,15 +136,18 @@ test("an answer or an error from before a computer closed is ignored after it op
 test("a late answer cannot replace the one read after the computer returned", async (t) => {
   const view = setup(t, ["a"])
   view.holding.add("a")
-  const { live } = view.read("activity.list", 5000)
+  const { live, refresh } = view.read("activity.list", 5000)
+  const queued = refresh()
   await view.open()
   view.holding.delete("a")
   await view.open("a")
+  view.take()
   const { answer } = live.value[0]!
   view.held.get("a")![0]!.answer({ computers: ["mc_a"], from: "late" })
   await settle()
+  await queued
+  assert.deepEqual(view.take(), [], "the replacement read satisfied the queued refresh")
   assert.equal(live.value[0]!.answer, answer)
-  view.take()
   await view.poll()
   assert.deepEqual(view.take(), [], "nor does it change how fresh the new answer is")
 })
@@ -184,6 +187,19 @@ test("a slow computer does not stop the polls of the others", async (t) => {
   assert.deepEqual(view.take(), ["activity.list a"])
 })
 
+test("status stays pending through a trailing manual read", async (t) => {
+  const view = setup(t, ["a"])
+  view.holding.add("a")
+  const { refresh, status } = view.read("activity.list", 5000)
+  const queued = refresh()
+  view.held.get("a")![0]!.answer({ computers: ["mc_a"] })
+  await settle()
+  assert.equal(status.value, "pending")
+  view.held.get("a")![1]!.answer({ computers: ["mc_a"] })
+  await queued
+  assert.equal(status.value, "success")
+})
+
 test("manual refreshes during a read share one newer read of each computer", async (t) => {
   const view = setup(t, ["a", "b"])
   view.holding.add("a")
@@ -212,6 +228,11 @@ test("a failure belongs to its computer until it answers or closes", async (t) =
   await view.open("a", "b", "c")
   assert.deepEqual(failures.value.map(f => f.code), ["unreachable"], "a new computer does not hide it")
   assert.equal(status.value, "error")
+  view.holding.add("d")
+  await view.open("a", "c", "d")
+  assert.deepEqual(failures.value, [], "closing clears the error while another computer is still reading")
+  view.held.get("d")![0]!.answer({ computers: ["mc_d"] })
+  await settle()
 
   await view.open("a", "c")
   assert.deepEqual(failures.value, [])

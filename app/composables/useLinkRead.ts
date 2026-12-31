@@ -6,7 +6,7 @@ import type { LinkFailure, MachineView } from "./useLinkMachines"
 interface ReadState {
   answers: Map<string, LinkAnswer>
   /** The read under way for each pairing. One that closes loses its entry, so its late answer is ignored. */
-  inFlight: Map<string, Promise<unknown>>
+  inFlight: Map<string, Promise<boolean>>
   fetchedAt: Map<string, number>
   errors: Map<string, LinkFailure>
 }
@@ -17,7 +17,7 @@ const reads = new Map<string, ReadState>()
 function readStateOf(key: string): ReadState {
   let state = reads.get(key)
   if (!state) {
-    state = { answers: shallowReactive(new Map()), inFlight: new Map(), fetchedAt: new Map(), errors: new Map() }
+    state = { answers: shallowReactive(new Map()), inFlight: new Map(), fetchedAt: new Map(), errors: shallowReactive(new Map()) }
     reads.set(key, state)
   }
   return state
@@ -55,14 +55,18 @@ export function useLinkRead<T extends LinkAnswer>(method: string, machineIds: ()
   const activeKey = computed(() => readKey(method, options.params?.()))
   const results = computed(() => readStateOf(activeKey.value).answers as Map<string, T>)
   const loaded = ref(false)
-  const failures = ref<LinkFailure[]>([])
   const status = ref<"idle" | "pending" | "success" | "error">("idle")
   const ttl = Math.min(options.every / 2, 2000)
+  let generation = 0
 
   const hosts = computed(() => link.machines.value.filter(m => m.status.state === "open" && m.scopes.includes("read")))
   const openIds = computed<string[]>((previous) => {
     const next = hosts.value.map(m => m.id)
     return sameComputers(previous, next) ? previous! : next
+  })
+  const failures = computed(() => {
+    const { errors } = readStateOf(activeKey.value)
+    return openIds.value.flatMap(id => errors.get(id) ?? [])
   })
   /** The answer of each open pairing, by pairing id. */
   const live = computed(() => openIds.value.flatMap((id) => {
@@ -75,8 +79,10 @@ export function useLinkRead<T extends LinkAnswer>(method: string, machineIds: ()
   }))))
 
   function startRead(state: ReadState, host: MachineView, params: object | undefined) {
-    const read: Promise<unknown> = readLink<T>(link.request, [host], method, params, ({ id, result, error }) => {
+    let accepted = false
+    const read: Promise<boolean> = readLink<T>(link.request, [host], method, params, ({ id, result, error }) => {
       if (state.inFlight.get(id) !== read) return
+      accepted = true
       state.inFlight.delete(id)
       state.fetchedAt.set(id, Date.now())
       if (result) {
@@ -90,20 +96,21 @@ export function useLinkRead<T extends LinkAnswer>(method: string, machineIds: ()
         state.answers.delete(id)
         state.errors.set(id, toLinkFailure(error))
       }
-    })
+    }).then(() => accepted)
     state.inFlight.set(host.id, read)
     return read
   }
 
   /** Waits for the read under way, whose answer may predate the request, then for one newer read shared by all waiters. */
-  async function readAfter(busy: Promise<unknown>, state: ReadState, host: MachineView, params: object | undefined) {
-    await busy
-    if (openIds.value.includes(host.id)) await (state.inFlight.get(host.id) ?? startRead(state, host, params))
+  async function readAfter(busy: Promise<boolean>, state: ReadState, host: MachineView, params: object | undefined) {
+    if (!await busy || !openIds.value.includes(host.id)) return false
+    return state.inFlight.get(host.id) ?? startRead(state, host, params)
   }
 
   /** Reads the open pairings without an answer from the last `maxAge` ms. `force` reads all of them. */
   async function runRefresh(force: boolean, maxAge = ttl): Promise<void> {
     if (!link.ready.value) return
+    const current = ++generation
     const params = options.params?.()
     const key = readKey(method, params)
     const state = readStateOf(key)
@@ -119,9 +126,8 @@ export function useLinkRead<T extends LinkAnswer>(method: string, machineIds: ()
     if (waits.length) {
       status.value = "pending"
       await Promise.all(waits)
-      if (key !== activeKey.value || open !== openIds.value) return
+      if (current !== generation || key !== activeKey.value || open !== openIds.value) return
     }
-    failures.value = open.flatMap(id => state.errors.get(id) ?? [])
     loaded.value = true
     status.value = failures.value.length ? "error" : "success"
   }
