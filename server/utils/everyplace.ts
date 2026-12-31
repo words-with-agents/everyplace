@@ -370,7 +370,7 @@ export function listWorkspacesWithLogoTags(db: Db, userId: string) {
     .select({
       id: everyplaceWorkspaces.id,
       name: everyplaceWorkspaces.name,
-      logo: sql<string | null>`CASE WHEN ${warmLogoTag} THEN NULL ELSE ${everyplaceWorkspaces.logo} END`.as("logo"),
+      logo: sql<string | null>`CASE WHEN ${warmLogoTag} THEN NULL ELSE (SELECT w2.logo FROM ${everyplaceWorkspaces} AS w2 WHERE w2.id = "workspaces"."id") END`.as("logo"),
       logoTag: everyplaceWorkspaces.logoTag,
       personal: sql<boolean>`${everyplaceWorkspaces.importProfile} = 'Personal'`.mapWith(Boolean),
     })
