@@ -485,12 +485,15 @@ export function t3ProjectNames(dir) {
 }
 
 /**
- * A cheap signature of what `t3ProjectNames` reads: the newest thread and the open projects. While it stays
- * the same, saved names are still good. T3 writes to its database all the time, mostly to other tables.
+ * Track the latest live timestamp per project without joining every thread to its project.
+ * Removing a thread can change the order even when the newest thread overall stays put.
  */
 export function t3ProjectNamesKey(dir) {
   const [row] = readT3(dir, `
-    SELECT (SELECT max(rowid) FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL) AS newest,
+    SELECT (SELECT json_group_array(json_array(project_id, latest)) FROM (
+      SELECT project_id, max(created_at) AS latest FROM orchestration_v2_projection_threads
+      WHERE deleted_at IS NULL GROUP BY project_id
+    )) AS newest,
       (SELECT json_group_array(json_array(project_id, title)) FROM projection_projects
         WHERE deleted_at IS NULL AND archived_at IS NULL) AS projects`)
   return `${row.newest}:${row.projects}`

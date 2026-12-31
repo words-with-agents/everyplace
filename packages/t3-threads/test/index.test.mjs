@@ -6,7 +6,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
-import { hasT3, readLatestRuns, readT3, showThreadLater, t3Database, t3NativeIds, t3ProjectNames, t3Projects, t3Threads, threadRuns } from "@everyplace/t3-threads"
+import { hasT3, readLatestRuns, readT3, showThreadLater, t3Database, t3NativeIds, t3ProjectNames, t3ProjectNamesKey, t3Projects, t3Threads, threadRuns } from "@everyplace/t3-threads"
 import { parseThread, threadLink } from "@everyplace/t3-threads/links"
 import { latestRunsQuery, NATIVE_IDS, RUN_FAILURES, RUN_STOPS, T3_THREADS } from "../src/queries.mjs"
 
@@ -36,12 +36,17 @@ test("project names omit every ambiguous title and keep the latest active thread
     CREATE TABLE orchestration_v2_projection_threads (project_id TEXT, created_at TEXT, deleted_at TEXT);
     INSERT INTO projection_projects VALUES
       ('a', 'docs', NULL, NULL), ('b', 'Docs', NULL, NULL), ('c', 'docs', NULL, NULL),
-      ('d', 'web', NULL, NULL), ('e', 'docs', NULL, NULL), ('f', 'quiet', NULL, NULL),
+      ('d', 'web', NULL, NULL), ('e', 'docs', NULL, NULL), ('f', 'Archive', NULL, NULL),
       ('g', 'web', '2026-01-01', NULL), ('h', 'Docs', NULL, '2026-01-01');
     INSERT INTO orchestration_v2_projection_threads VALUES
       ('a', '2026-01-05', NULL), ('b', '2026-01-04', '2026-01-05'), ('b', '2026-01-01', NULL),
       ('c', '2026-01-02', NULL), ('d', '2026-01-03', NULL), ('d', '2026-01-01', NULL)`)
-  assert.deepEqual(t3ProjectNames(dir), ["web", "Docs", "quiet"])
+  assert.deepEqual(t3ProjectNames(dir), ["web", "Docs", "Archive"])
+  const key = t3ProjectNamesKey(dir)
+  // The last inserted live row belongs to web, but deleting another thread changes the order.
+  db.exec("UPDATE orchestration_v2_projection_threads SET deleted_at = '2026-01-06' WHERE project_id = 'b'")
+  assert.notEqual(t3ProjectNamesKey(dir), key)
+  assert.deepEqual(t3ProjectNames(dir), ["web", "Archive", "Docs"])
 })
 
 test("polling retries a failed CLI lookup until the database can confirm a missing thread", async t => {
