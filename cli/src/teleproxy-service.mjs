@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, w
 import { dirname, isAbsolute, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseEnv } from "node:util"
+import { createFile } from "./files.mjs"
 import { installService, serviceStatus, systemdQuote, uninstallService, xml } from "./service.mjs"
 
 const shellQuote = text => `'${text.replace(/'/g, `'\\''`)}'`
@@ -139,7 +140,7 @@ export function teleproxyService(action, { poolDir, dryRun }, { where, env, log,
   if (!existsSync(files.envFile)) {
     mkdirSync(dirname(files.envFile), { recursive: true, mode: 0o700 })
     // The token guards the loopback listener. Port 0 keeps this pool off the port another proxy may hold.
-    writeFileSync(files.envFile, `TELEPROXY_POOL_DIR=${poolDir}\nTELEPROXY_PORT=0\nTELEPROXY_CLIENT_TOKEN=${randomBytes(32).toString("hex")}\nTELEPROXY_CLAUDE_USAGE=1\n`, { mode: 0o600, flag: "wx" })
+    createFile(files.envFile, `TELEPROXY_POOL_DIR=${poolDir}\nTELEPROXY_PORT=0\nTELEPROXY_CLIENT_TOKEN=${randomBytes(32).toString("hex")}\nTELEPROXY_CLAUDE_USAGE=1\n`)
     log(`Wrote ${files.envFile}.`)
   }
   mkdirSync(poolDir, { recursive: true, mode: 0o700 })

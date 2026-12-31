@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test, { type TestContext } from "node:test"
@@ -127,4 +127,26 @@ test("cached subscriptions.json reflects immediate in-place edits, same-size edi
   assert.equal(subscriptionEnds(dir, now).get("claude:a"), endB)
   rmSync(file)
   assert.equal(subscriptionEnds(dir, now).size, 0)
+})
+
+test("an end date is not saved over a file that cannot be read, so the other accounts keep theirs", async t => {
+  const dir = pool(t)
+  const env = { TELEPROXY_POOL_DIR: dir }
+  t.mock.method(console, "log", () => {})
+  const date = new Date(Date.now() + 3 * day).toISOString().slice(0, 10)
+  await poolCommand(["account", "a", "ends", date], env)
+  const saved = join(dir, "subscriptions.json")
+  const edited = readFileSync(saved, "utf8").replace(/}\s*$/, ",}")
+  writeFileSync(saved, edited)
+  await assert.rejects(poolCommand(["account", "b", "ends", date], env), /nothing was saved/)
+  assert.equal(readFileSync(saved, "utf8"), edited)
+})
+
+test("an unavailable subscription file behind a link is not a new file", async t => {
+  const dir = pool(t)
+  const saved = join(dir, "subscriptions.json")
+  symlinkSync("offline.json", saved)
+  const date = new Date(Date.now() + 3 * day).toISOString().slice(0, 10)
+  await assert.rejects(poolCommand(["account", "b", "ends", date], { TELEPROXY_POOL_DIR: dir }), /nothing was saved/)
+  assert.equal(readlinkSync(saved), "offline.json")
 })
