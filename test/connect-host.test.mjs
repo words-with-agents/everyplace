@@ -14,9 +14,10 @@ import { route } from "../cli/src/automation.mjs"
 import { connectState } from "../cli/src/connect.mjs"
 import { connectDir, createHost, deliver, resolveSession, turnEnded, wakeText } from "../cli/src/connect-host.mjs"
 import { drop } from "../cli/src/drop.mjs"
+import { claudePool } from "../cli/src/files.mjs"
 import { startLink } from "../cli/src/link.mjs"
 import { createSender } from "../cli/src/link-send.mjs"
-import { createSessions, poolDir, sessionSources } from "../cli/src/link-sessions.mjs"
+import { createSessions, sessionSources } from "../cli/src/link-sessions.mjs"
 import { ANTIGRAVITY_ID, CLAUDE_ID, CODEX_ID, SITE, antigravity, fixtures } from "./link-fixtures.mjs"
 
 const EVENT = { id: "ev1", kind: "comment", dropId: "drop123", version: 2, messageId: "msg9" }
@@ -55,7 +56,7 @@ async function setup(t, okAt) {
   const logger = { info() {}, warn() {} }
   const recorder = createSpanRecorder({ sink() {} })
   const t3Dir = join(where.home, ".t3")
-  const sender = createSender({ env, home: where.home, pool: poolDir(env, where), t3Dir, recorder, logger })
+  const sender = createSender({ env, home: where.home, pool: claudePool(where.home, env), t3Dir, recorder, logger })
   const sessions = createSessions({ sources: sessionSources(env, where), events: createEventLog(), recorder, logger, t3Dir, sendable: sender.describe })
   t.after(() => {
     sessions.close()
@@ -220,7 +221,7 @@ appendFileSync(process.env.FAKE_LOG, JSON.stringify({ args: process.argv.slice(2
   const log = join(root, "claude.log")
   writeFileSync(log, "")
   const logger = { info() {}, warn() {} }
-  const sender = createSender({ env: { ...env, PATH: `${bin}:${process.env.PATH}`, FAKE_LOG: log }, home: where.home, pool: poolDir(env, where), t3Dir: join(where.home, ".t3"), recorder: createSpanRecorder({ sink() {} }), logger })
+  const sender = createSender({ env: { ...env, PATH: `${bin}:${process.env.PATH}`, FAKE_LOG: log }, home: where.home, pool: claudePool(where.home, env), t3Dir: join(where.home, ".t3"), recorder: createSpanRecorder({ sink() {} }), logger })
   const sessions = {
     async list() {},
     entry: id => ({ id, tool: "claude", folder: root, path: join(where.home, ".claude", "projects", "p", "abc.jsonl") }),
@@ -268,7 +269,7 @@ wait()
   const log = join(root, "turns.log")
   const release = join(root, "release")
   writeFileSync(log, "")
-  const sender = createSender({ env: { ...env, PATH: `${bin}:${process.env.PATH}`, FAKE_LOG: log, FAKE_RELEASE: release }, home: where.home, pool: poolDir(env, where), t3Dir: join(where.home, ".t3"), recorder: createSpanRecorder({ sink() {} }), logger: { info() {}, warn() {} } })
+  const sender = createSender({ env: { ...env, PATH: `${bin}:${process.env.PATH}`, FAKE_LOG: log, FAKE_RELEASE: release }, home: where.home, pool: claudePool(where.home, env), t3Dir: join(where.home, ".t3"), recorder: createSpanRecorder({ sink() {} }), logger: { info() {}, warn() {} } })
   const sessions = {
     async list() {},
     entry: id => ({ id, tool, folder: root, path: join(where.home, ".claude", "projects", "p", "abc.jsonl") }),
@@ -312,7 +313,7 @@ for (const tool of ["claude", "codex"]) {
 test("a Claude Code session that T3 runs keeps its turn until the T3 run the wake started has finished", async t => {
   const { options, count } = await setup(t, 1)
   const { env, where, t3Dir } = options
-  const sender = createSender({ env, home: where.home, pool: poolDir(env, where), t3Dir, recorder: createSpanRecorder({ sink() {} }), logger: { info() {}, warn() {} } })
+  const sender = createSender({ env, home: where.home, pool: claudePool(where.home, env), t3Dir, recorder: createSpanRecorder({ sink() {} }), logger: { info() {}, warn() {} } })
   const db = new DatabaseSync(join(t3Dir, "userdata", "statev2.sqlite"))
   t.after(async () => {
     db.close()
@@ -390,7 +391,7 @@ appendFileSync(process.env.FAKE_ROLLOUT, JSON.stringify({ timestamp: new Date().
   const logger = { info() {}, warn() {} }
   const recorder = createSpanRecorder({ sink() {} })
   const t3Dir = join(where.home, ".t3")
-  const sender = createSender({ env: { ...env, PATH: `${bin}:${env.PATH}`, FAKE_ROLLOUT: codex }, home: where.home, pool: poolDir(env, where), t3Dir, recorder, logger })
+  const sender = createSender({ env: { ...env, PATH: `${bin}:${env.PATH}`, FAKE_ROLLOUT: codex }, home: where.home, pool: claudePool(where.home, env), t3Dir, recorder, logger })
   const sessions = createSessions({ sources: sessionSources(env, where), events: createEventLog(), recorder, logger, t3Dir, sendable: sender.describe })
   t.after(async () => {
     sessions.close()

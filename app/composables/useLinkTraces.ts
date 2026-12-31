@@ -21,7 +21,9 @@ interface TraceEntry {
 const LIMIT = 50
 const items = shallowRef<TraceItem[]>([])
 const byId = new Map<string, TraceEntry>()
-const machineSpans = shallowRef(new Map<string, { spans: Span[], error?: { code: string, traceId?: string } }>())
+interface MachineSpans { spans: Span[], error?: { code: string, traceId?: string } }
+let asked = 0
+const machineSpans = shallowRef(new Map<string, MachineSpans & { turn: number }>())
 const selectedId = ref<string | null>(null)
 
 function label(root: Span | undefined) {
@@ -113,15 +115,19 @@ export function useLinkTraces() {
 
   async function load(traceId: string, connection: Connection | undefined) {
     if (!connection) return
-    const next = new Map(machineSpans.value)
+    const turn = ++asked
+    function save(entry: MachineSpans) {
+      const current = machineSpans.value
+      if ((current.get(traceId)?.turn ?? 0) > turn) return
+      machineSpans.value = new Map(current).set(traceId, { ...entry, turn })
+    }
     try {
       const { spans } = await connection.request<{ spans: Span[] }>(TRACE_GET_METHOD, { traceId })
-      next.set(traceId, { spans })
+      save({ spans })
     } catch (error) {
       const failure = error as { code?: string, traceId?: string }
-      next.set(traceId, { spans: machineSpans.value.get(traceId)?.spans ?? [], error: { code: failure.code ?? "internal_error", traceId: failure.traceId } })
+      save({ spans: machineSpans.value.get(traceId)?.spans ?? [], error: { code: failure.code ?? "internal_error", traceId: failure.traceId } })
     }
-    machineSpans.value = next
   }
 
   const selected = computed(() => {

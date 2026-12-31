@@ -9,6 +9,7 @@ import { createKeyPair } from "fleetlink/identity"
 import { redeemPairing } from "fleetlink/pairing"
 import { loopbackRoute } from "fleetlink/routes"
 import { connect } from "fleetlink/stream"
+import { claudePool } from "../cli/src/files.mjs"
 import { paths } from "../cli/src/main.mjs"
 
 // Shared by the `everyplace link` tests: transcripts, a T3 database, ports and paired devices.
@@ -28,7 +29,8 @@ export const at = seconds => new Date(Date.now() - 60_000 + seconds * 1000).toIS
 export function fixtures(root, work = "/work") {
   const env = { PATH: process.env.PATH, EVERYPLACE_TEST_HOME: join(root, "home"), EVERYPLACE_HOME: join(root, "data"), EVERYPLACE_SERVER: SITE }
   const where = paths(env)
-  const project = join(where.data, "accounts", "claude", "work", "projects", "-work-demo")
+  mkdirSync(where.data, { recursive: true })
+  const project = join(claudePool(where.home, env), "claude", "work", "projects", "-work-demo")
   mkdirSync(project, { recursive: true })
   const claude = join(project, `${CLAUDE_ID}.jsonl`)
   const base = { sessionId: CLAUDE_ID, cwd: `${work}/demo`, version: "2.0.0" }

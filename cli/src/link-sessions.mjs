@@ -8,6 +8,7 @@ import { locations } from "./agent-files.mjs"
 import { absent, antigravitySource, antigravitySummaries, readAntigravityHead } from "./antigravity-sessions.mjs"
 import { mapConcurrent } from "./map-concurrent.mjs"
 import { t3Threads } from "./t3-threads.mjs"
+import { claudePool } from "./files.mjs"
 
 // The agent sessions on this computer as `everyplace link serve` shows them to paired devices.
 
@@ -969,7 +970,7 @@ export function createDirWatcher(watchFn = watch) {
 
 /** Every Claude Code `projects` folder: the home one and one per Teleproxy account, each listed once. */
 function claudeProjects(env, where, skipped) {
-  const accounts = join(poolDir(env, where), "claude")
+  const accounts = join(claudePool(where.home, env), "claude")
   const home = locations("claude", where.home, env).home
   const dirs = [join(home, "projects")]
   try {
@@ -988,9 +989,6 @@ function claudeProjects(env, where, skipped) {
   // An empty paths array would make the reader scan the process's own Claude profile.
   return projects.length ? [...new Set(projects)] : [join(home, "projects")]
 }
-
-/** The Teleproxy pool sits in `<data>/accounts` unless TELEPROXY_POOL_DIR moves it. */
-export const poolDir = (env, where) => env.TELEPROXY_POOL_DIR || join(where.data, "accounts")
 
 /** Where the transcripts live. */
 export function sessionSources(env, where) {

@@ -6,7 +6,8 @@ import { describe, test } from "node:test"
 import { createEventLog } from "fleetlink/stream"
 import { createSpanRecorder } from "fleetlink/trace"
 import { createSender } from "../cli/src/link-send.mjs"
-import { createSessions, poolDir, sessionSources } from "../cli/src/link-sessions.mjs"
+import { claudePool } from "../cli/src/files.mjs"
+import { createSessions, sessionSources } from "../cli/src/link-sessions.mjs"
 import { ANTIGRAVITY_ID, CLAUDE_ID, CODEX_ID, antigravity, fixtures } from "./link-fixtures.mjs"
 
 const GOOD = [`antigravity:${ANTIGRAVITY_ID}`, `claude:${CLAUDE_ID}`, `codex:${CODEX_ID}`]
@@ -27,7 +28,7 @@ function computer(t) {
   conversation.close()
   const warned = []
   const open = (sources = sessionSources(made.env, made.where)) => {
-    const sender = createSender({ env: made.env, home: made.where.home, pool: poolDir(made.env, made.where) })
+    const sender = createSender({ env: made.env, home: made.where.home, pool: claudePool(made.where.home, made.env) })
     t.after(() => sender.close())
     const sessions = createSessions({ sources, events: createEventLog(), recorder: createSpanRecorder({ sink() {} }), logger: { info() {}, warn: event => warned.push(event.link) }, t3Dir: join(made.where.home, ".t3"), sendable: sender.describe, pollMs: 0 })
     t.after(() => sessions.close())
@@ -144,7 +145,7 @@ describe("one unreadable entry hides only itself and is counted", { concurrency:
       mkdirSync(project, { recursive: true })
       writeFileSync(join(project, `${BAD_ID}.jsonl`), readFileSync(claude, "utf8").replaceAll(CLAUDE_ID, BAD_ID))
       mkdirSync(join(home, "sessions"))
-      lock(kind === "accounts" ? join(poolDir(env, where), "claude") : join(home, "sessions"))
+      lock(kind === "accounts" ? join(claudePool(where.home, env), "claude") : join(home, "sessions"))
       const { sessions } = await open().list()
       assert.equal(sessions.find(s => s.id === `claude:${BAD_ID}`)?.send, null)
       assert.equal(sessions.find(s => s.tool === "codex")?.send?.via, "codex")
