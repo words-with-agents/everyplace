@@ -587,6 +587,8 @@ function collect(db, hash, save, home, sources, projects, tools, sharing, source
       throw new Error("Include all previously selected workflow projects and tools for each source. Sharing requires all sources.")
   }
   const stamp = db.prepare("SELECT stamp FROM inputs WHERE id = ?")
+  const grant = db.prepare(`INSERT INTO grants (source, scope) VALUES (?, ?)
+    ON CONFLICT(source) DO UPDATE SET scope = excluded.scope WHERE grants.scope IS NOT excluded.scope`)
   const remember = db.prepare("INSERT OR REPLACE INTO inputs VALUES (?, ?, ?)")
   const seen = db.prepare("INSERT INTO seen VALUES (?)")
   const remove = db.prepare("DELETE FROM runs WHERE origin = ?")
@@ -614,7 +616,7 @@ function collect(db, hash, save, home, sources, projects, tools, sharing, source
       if (scanTranscripts(home, source, projects, visit, archived))
         db.exec("INSERT OR IGNORE INTO meta VALUES ('archive', '1')")
     }
-    db.prepare("INSERT OR REPLACE INTO grants VALUES (?, ?)").run(source, JSON.stringify(scope))
+    grant.run(source, JSON.stringify(scope))
     for (const row of dropInputs.all(source)) dropped.push(row.id)
   }
   // An unreadable source aborts the transaction before any day can be retracted.

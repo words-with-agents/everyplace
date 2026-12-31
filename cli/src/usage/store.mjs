@@ -205,6 +205,8 @@ export function open(data, { create = true } = {}) {
 }
 
 function maintainUsage(db, now) {
+  const changes = db.prepare("SELECT total_changes() AS n")
+  const before = changes.get().n
   // Older versions could commit event deletion before removing its children.
   if (!db.prepare("SELECT 1 FROM meta WHERE key = 'usage_orphans_cleaned'").get()) {
     db.exec(`
@@ -235,6 +237,7 @@ function maintainUsage(db, now) {
   } else if (!isDailyCacheOk(db)) {
     rebuildDailyCache(db)
   }
+  return changes.get().n !== before
 }
 
 export function hasher(db) {
