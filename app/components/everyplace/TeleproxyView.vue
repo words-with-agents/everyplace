@@ -94,6 +94,10 @@ const staleById = computed(() => {
   const at = now.value
   return new Map(accounts.value.map(a => [a.id, quotaStale(a, at)]))
 })
+const blockedModelById = computed(() => {
+  const at = now.value
+  return new Map(accounts.value.map(a => [a.id, a.models.find(m => m.left === 0 && (m.renews === null || m.renews > at))]))
+})
 const stateById = computed(() => {
   const at = now.value
   const staleMap = staleById.value
@@ -117,7 +121,7 @@ const stateById = computed(() => {
       map.set(a.id, limit === a.week ? "Weekly limit" : "5h limit")
       continue
     }
-    const blocked = a.models.find(m => m.left === 0)
+    const blocked = blockedModelById.value.get(a.id)
     map.set(a.id, blocked ? blocked.name + " limited" : accountStates.ready)
   }
   return map
@@ -134,7 +138,6 @@ const groups = computed(() => Object.entries(providers).map(([id, provider]) => 
   rows: accounts.value.filter(a => a.provider === id).map(a => ({
     a,
     quota: limitingById.value.get(a.id) ?? null,
-    blocked: a.models.some(m => m.left === 0),
   })),
 })).filter(group => group.rows.length))
 const visible = computed(() => accounts.value.filter(a => (!filter.value || a.provider === filter.value)
@@ -197,11 +200,11 @@ async function applyReset() {
             </template>
           </summary>
           <div class="ml-3 border-l border-default pl-1">
-            <div v-for="{ a, quota, blocked } in g.rows" :key="a.id" class="flex items-center rounded-md hover:bg-accented" :class="detail?.id === a.id && 'bg-accented'">
+            <div v-for="{ a, quota } in g.rows" :key="a.id" class="flex items-center rounded-md hover:bg-accented" :class="detail?.id === a.id && 'bg-accented'">
               <button class="min-h-10 min-w-0 flex-1 truncate px-2 text-left text-sm" :title="a.name" :aria-current="detail?.id === a.id ? 'page' : undefined" @click="open(a.id)">
                 {{ a.name }}
                 <span v-if="aliasMatches(a).length" class="block truncate text-xs text-muted">Same alias selected on {{ aliasMatches(a).join(', ') }}</span>
-                <span v-if="blocked" class="block truncate text-xs text-warning">{{ state(a) }}</span>
+                <span v-if="blockedModelById.get(a.id)" class="block truncate text-xs text-warning">{{ state(a) }}</span>
               </button>
               <button v-if="quota" class="flex min-h-10 items-center gap-1.5 rounded-md px-2 text-right text-xs hover:bg-accented" :class="quota.left === 0 && 'font-medium text-warning'" :aria-label="`${a.name}, ${a.provider === 'antigravity' ? 'model group' : quota === a.week ? 'weekly' : '5-hour'} limit, ${quota.left}% left, view limits`" @click="peek = a.id">
                 <template v-if="!stale(a) && (!quota.renews || quota.renews > now)">

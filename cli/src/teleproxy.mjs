@@ -3,7 +3,7 @@ import { existsSync, lstatSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path"
 import timers from "node:timers/promises"
 import { is } from "valibot"
-import { ClaudeFallback } from "./teleproxy-shared.mjs"
+import { ClaudeFallback, hasQuota } from "./teleproxy-shared.mjs"
 import { writeFile } from "./files.mjs"
 import { claudeResets } from "./claude-resets.mjs"
 import { localProxy, nativePool } from "./pool.mjs"
@@ -144,10 +144,13 @@ export async function quotaReport(proxy, key, allowResets, cache = new Map()) {
     }
     if (file.disabled || api) return row
     if (provider === "claude" && file.localQuota) {
-      const { checked, session, week, plan, models: limits = [] } = file.localQuota
+      const { checked, session, week, plan, retriesAt, models: limits = [] } = file.localQuota
       const models = limits.filter(m => label.test(m.name)).slice(0, 16).map(({ name, left, renews }) => ({ name, left, renews }))
-      return { ...row, checkedAt: checked ?? row.checkedAt, state: session || week || models.length ? "ready" : "untracked",
-        session: session ?? null, week: week ?? null, plan: plan ?? null, models }
+      Object.assign(row, { checkedAt: checked ?? row.checkedAt, state: session || week || models.length ? "ready" : "untracked",
+        session: session ?? null, week: week ?? null, plan: plan ?? null, models })
+      // Claude can refuse an account before its windows read zero. Those windows then say nothing about the wait.
+      if (retriesAt > Date.now() && hasQuota(row, Date.now())) row.state = "unavailable"
+      return row
     }
     if (!file.auth_index || (provider === "codex" && !file.id_token?.chatgpt_account_id))
       return { ...row, state: "signin" }

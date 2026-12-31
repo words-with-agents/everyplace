@@ -69,8 +69,8 @@ export function measuredQuota(account: ProxyAccount, now: number) {
   if (account.provider === "antigravity") {
     return account.models.filter(current).sort((x, y) => y.left - x.left || (x.renews ?? Infinity) - (y.renews ?? Infinity))[0] ?? null
   }
-  const quota = limitingQuota(account)
-  return quota && current(quota) ? quota : null
+  const { session, week } = account
+  return limitingQuota({ ...account, session: session && current(session) ? session : null, week: week && current(week) ? week : null })
 }
 
 export function hasQuota(account: ProxyAccount, now: number) {
