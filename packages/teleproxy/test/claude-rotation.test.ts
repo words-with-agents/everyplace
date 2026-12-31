@@ -4,6 +4,7 @@ import { once } from "node:events"
 import fs, { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, watch, writeFileSync } from "node:fs"
 import fsp from "node:fs/promises"
 import { createServer } from "node:http"
+import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -1490,4 +1491,33 @@ test("planSelection batches model cooldowns and fallback rules accurately for su
   selectClaude(dir, router, { event: "limited", registration: betaReg, model: "claude-opus-5-5" })
   const haikuPicked = selectClaude(dir, router, { model: "claude-haiku-5-5", client: "sdk" })
   assert.equal(haikuPicked.subagentModel, "claude-haiku-5-5")
+})
+
+test("a full disk during sign-in leaves no half of the account settings for the next try to keep", t => {
+  const dir = mkdtempSync(join(tmpdir(), "claude-login-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const pool = join(dir, "pool")
+  const bin = join(dir, "bin")
+  mkdirSync(bin)
+  writeFileSync(join(bin, "claude"), "#!/bin/sh\n", { mode: 0o700 })
+  t.mock.method(console, "log", () => {})
+  const terminal = [process.stdin.isTTY, process.stdout.isTTY]
+  process.stdin.isTTY = process.stdout.isTTY = true
+  t.after(() => { [process.stdin.isTTY, process.stdout.isTTY] = terminal })
+  const login = () => claudeCommand(["login", "claude", "work"], pool, { HOME: dir, PATH: bin })
+  const write = fs.writeFileSync
+  const failure = t.mock.method(fs, "writeFileSync", (file: fs.PathOrFileDescriptor, data: string, options?: fs.WriteFileOptions) => {
+    write(file, data.slice(0, 10), options)
+    throw Object.assign(new Error("Disk full"), { code: "ENOSPC" })
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    failure.mock.restore()
+    syncBuiltinESMExports()
+  })
+  assert.throws(login, { code: "ENOSPC" })
+  failure.mock.restore()
+  syncBuiltinESMExports()
+  assert.equal(login(), 0)
+  assert.equal(JSON.parse(readFileSync(join(pool, "claude", "work", "settings.json"), "utf8")).forceLoginMethod, "claudeai")
 })
