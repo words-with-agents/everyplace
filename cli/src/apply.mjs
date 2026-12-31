@@ -1,8 +1,7 @@
-import { randomUUID } from "node:crypto"
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync } from "node:fs"
 import { dirname, join, posix, relative, sep } from "node:path"
 import { AGENTS, removeGlobalInstructions, writeGlobalInstructions } from "./agent-files.mjs"
-import { adoptableTarget, fileStamp, regularFile, readCachedManifest, rememberVerifiedFile, skillDestinations, hash, inspectPath, manifestFile, lexists, readLink, safeLstat, SKILL_NAME, stampOf, verifiedFileMatch, flushParent, writeDurableFile, writeFile } from "./files.mjs"
+import { adoptableTarget, fileStamp, regularFile, readCachedManifest, rememberVerifiedFile, skillDestinations, hash, inspectPath, manifestFile, lexists, noteWrites, readLink, safeLstat, SKILL_NAME, stampOf, temporaryPath, unfinishedWrites, verifiedFileMatch, flushParent, writeDurableFile, writeFile } from "./files.mjs"
 import { releaseFiles } from "./skill-files.mjs"
 import { attachmentDigest, isDependencyDirectory, isTrackedDependency, SidecarChangedError, sidecarFiles } from "./sidecars.mjs"
 
@@ -252,7 +251,13 @@ export function plan(items, enabled = () => true) {
  * folders (another manager's) is replaced and recorded in `adoptedFile`. `env` holds the variables
  * that move agents' folders, such as `CLAUDE_CONFIG_DIR`; without it every agent is in its default folder.
  */
-export function apply({ items, skillsOnly, store, home, env = {}, project, sidecars, sidecarWatch, adopt = [], adoptedFile }) {
+/** The caller holds the store lock, so a temporary file from before is one that a power cut left. */
+export function apply(options) {
+  const journal = unfinishedWrites(dirname(options.store))
+  return noteWrites(journal, () => applyItems(options))
+}
+
+function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecars, sidecarWatch, adopt = [], adoptedFile }) {
   const manifestPath = manifestFile(store)
   const cachedManifest = readCachedManifest(store)
   const rawManifest = cachedManifest ? cachedManifest.raw : null
@@ -393,23 +398,6 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
   const checkpoint = { ...manifest.global }
   const remaining = { ...manifest.globalPending }
   let savedManifest = rawManifest
-  const intend = (file, block, ours) => {
-    checkpoint[file] = ours
-    globalPending[file] = block
-    savedManifest = JSON.stringify({ ...manifest, global: checkpoint, globalPending }, null, 2) + "\n"
-    writeDurableFile(manifestPath, savedManifest)
-  }
-  const settled = (file, outcome) => {
-    delete remaining[file]
-    // After a first install, absence means the person removed the block.
-    if (outcome.wrote && outcome.next && !checkpoint[file]) {
-      checkpoint[file] = outcome.next
-      delete globalPending[file]
-      savedManifest = JSON.stringify({ ...manifest, global: checkpoint, globalPending }, null, 2) + "\n"
-      writeDurableFile(manifestPath, savedManifest)
-    }
-  }
-  const nextGlobal = writeGlobalInstructions({ texts, home, env, previous: manifest.global, intended: manifest.globalPending, intend, settled, report })
   if (project) {
     // Only the local watcher chooses a project. No path or command comes from the website.
     const servers = agent => items.filter(item => item.kind === "connection" && !item.disabledAgents?.includes(agent)).map(({ id, body }) => ({
@@ -750,6 +738,22 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
       if (fileStamp(skillsRoot).stamp !== skillsRootInfo.stamp) storeSkillDirsCache.delete(skillsRoot)
     }
   }
+  // Linking a skill can create an agent directory that was missing at the start of recovery.
+  const intend = (file, block, ours) => {
+    checkpoint[file] = ours
+    globalPending[file] = block
+    saveInstructions()
+  }
+  const settled = (file, outcome) => {
+    delete remaining[file]
+    // After a first install, absence means the person removed the block.
+    if (outcome.wrote && outcome.next && !checkpoint[file]) {
+      checkpoint[file] = outcome.next
+      delete globalPending[file]
+      saveInstructions()
+    }
+  }
+  const nextGlobal = writeGlobalInstructions({ texts, home, env, previous: manifest.global, intended: manifest.globalPending, intend, settled, report })
   const canSkipManifestSerialize = linksUnchanged
     && rawManifest !== null
     && report.written.length === 0
@@ -780,7 +784,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
     const current = readLink(link)
     if (current === nextLinks[link]) continue // Two agents can share a skills directory.
     if (current !== old) throw new Error(`Skill link changed during adoption: ${link}`)
-    const staged = join(dirname(link), `.everyplace-${randomUUID()}`)
+    const staged = temporaryPath(dirname(link))
     symlinkSync(nextLinks[link], staged, "dir")
     try { renameSync(staged, link) } finally { rmSync(staged, { force: true }) }
   }
@@ -872,7 +876,7 @@ export function detach(store) {
   const { links, global, globalPending } = JSON.parse(manifest)
   removeLinks(links, {}, [])
   linkDirCache.clear()
-  removeGlobalInstructions(global, globalPending)
+  noteWrites(unfinishedWrites(dirname(store)), () => removeGlobalInstructions(global, globalPending))
 }
 
 function removeLinks(links, nextLinks, removed) {

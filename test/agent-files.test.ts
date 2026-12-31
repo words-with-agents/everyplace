@@ -563,3 +563,10 @@ test("removing a completed first install before recovery opts out", (t) => {
   assert.equal(sync("Replacement").held[0].path, claude)
   assert.equal(existsSync(claude), false)
 })
+
+test("recovery writes instructions when a skill link creates the agent directory", (t) => {
+  const { home, store, claude } = setup(t)
+  rmSync(join(home, ".claude"), { recursive: true })
+  apply({ home, store, items: [instruction("Run tests."), { kind: "skill", name: "backup", body: "Save files." }] })
+  assert.match(readFileSync(claude, "utf8"), /Run tests\./)
+})
