@@ -618,9 +618,11 @@ function hasPrefix(buf, start, end, prefix) {
   return true
 }
 
-function indexOfInRange(buf, start, end, needle) {
-  const idx = buf.indexOf(needle, start)
-  return idx >= 0 && idx + needle.length <= end ? idx : -1
+// Search only the line. A chunk can hold thousands of them, and most do not contain the needle.
+export function indexOfInRange(buf, start, end, needle) {
+  if (end <= start) return -1
+  const idx = buf.subarray(start, end).indexOf(needle)
+  return idx < 0 ? -1 : start + idx
 }
 
 function equalsAscii(buf, start, end, bytes) {
@@ -686,7 +688,7 @@ function hasNoActiveParentToolUseId(buf, start, end) {
   return true
 }
 
-function fastAssistantModel(buf, start, end) {
+export function fastAssistantModel(buf, start, end) {
   if (end - start < ASSISTANT_PREFIX.length + 2 || buf[end - 1] !== 0x7d) return undefined
   if (!hasPrefix(buf, start, end, ASSISTANT_PREFIX)) return undefined
   if (indexOfInRange(buf, start, end, RATE_LIMIT_BYTES) >= 0) return undefined
@@ -749,7 +751,7 @@ function scanRemainingFlatObject(buf, pos, end) {
   return -1
 }
 
-function fastStdinUser(buf, start, end) {
+export function fastStdinUser(buf, start, end) {
   if (end - start < USER_PREFIX.length + 2 || buf[end - 1] !== 0x7d) return false
   if (!hasPrefix(buf, start, end, USER_PREFIX)) return false
   if (!hasNoActiveParentToolUseId(buf, start, end)) return false

@@ -675,3 +675,100 @@ test("chatReply() Node stream fast path releases busy slot on early disconnect/u
   assert.match(await webChatRes.text(), /data: \[DONE\]\n\n$/)
   assert.equal(webPool.accounts[0].busy, 0)
 })
+
+function chatSource(chunks: Buffer[], end: "eof" | "hang" = "eof") {
+  let i = 0
+  return new Readable({
+    read() {
+      if (i < chunks.length) this.push(chunks[i++])
+      else if (end === "eof") this.push(null)
+    },
+  })
+}
+
+const bufferedChat = (src: Readable) =>
+  chatReply(createNodeStreamResponse(src, { status: 200, headers: { "content-type": "text/event-stream" } }), false, false)
+
+function splitEvery(bytes: Buffer, size: number): Buffer[] {
+  const chunks: Buffer[] = []
+  for (let i = 0; i < bytes.length; i += size) chunks.push(Buffer.from(bytes.subarray(i, i + size)))
+  return chunks
+}
+
+const chatCompleted = (text: string) => `data: ${JSON.stringify({
+  type: "response.completed",
+  response: {
+    id: "resp_1", created_at: 1, model: "gpt-5", status: "completed",
+    output: [{ type: "message", content: [{ type: "output_text", text }] }],
+    usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+  },
+})}`
+
+test("buffered chatReply keeps every byte of an unfinished event at any split", async () => {
+  const text = "café 🚀 日本語"
+  for (const eol of ["\n", "\r\n", "\r"]) {
+    const gap = eol + eol
+    const sse = Buffer.from([
+      `data: {"type":"response.output_text.delta","delta":"${text}"}`,
+      ": ping",
+      `data: {"type":"response.output_text.delta","delta":"${text.repeat(20)}"}`,
+      chatCompleted(text),
+    ].join(gap) + gap)
+    for (const size of [1, 2, 3, 5, 7, 64, 1000, sse.length]) {
+      const chunks = splitEvery(sse, size)
+      const originals = chunks.map(chunk => Buffer.from(chunk))
+      const reply = await (await bufferedChat(chatSource(chunks))).json()
+      assert.equal(reply.choices[0].message.content, text, `${JSON.stringify(eol)} in ${size}-byte chunks`)
+      assert.deepEqual(chunks, originals, "source chunks are never written to")
+    }
+  }
+})
+
+test("buffered chatReply decodes what it kept, so damage to an unfinished event is still reported", async () => {
+  const filler = Buffer.from(`data: {"type":"response.output_text.delta","delta":"${"é".repeat(500)}`)
+  const chunks = splitEvery(filler, 7)
+  // The end marker arrives while the event is open, so the kept bytes go through the decoder.
+  const joined = Buffer.concat([filler, Buffer.from(`"}\n\n${chatCompleted("ok")}\n\n`)])
+  assert.equal((await (await bufferedChat(chatSource(splitEvery(joined, 7)))).json()).choices[0].message.content, "ok")
+
+  await assert.rejects(bufferedChat(chatSource(chunks)), /ended in the middle of an event/)
+  await assert.rejects(bufferedChat(chatSource([...chunks, Buffer.from([0xff]), Buffer.from("x")])), /not valid/)
+
+  const complete = splitEvery(Buffer.concat([filler, Buffer.from('"}\n\n')]), 7)
+  await assert.rejects(bufferedChat(chatSource(complete)), /before its final event/)
+
+  const dropped = chatSource(chunks, "hang")
+  const pending = bufferedChat(dropped)
+  setImmediate(() => dropped.destroy())
+  await assert.rejects(pending, /Premature close/)
+
+  const failed = chatSource(chunks, "hang")
+  const failing = bufferedChat(failed)
+  setImmediate(() => failed.destroy(new Error("upstream boom")))
+  await assert.rejects(failing, /upstream boom/)
+})
+
+test("buffered chatReply copies a large fragmented event a bounded number of times", async t => {
+  let copied = 0
+  const concat = Buffer.concat
+  const copy = Buffer.prototype.copy
+  t.mock.method(Buffer, "concat", (...args: Parameters<typeof concat>) => {
+    const joined = concat(...args)
+    copied += joined.length
+    return joined
+  })
+  t.mock.method(Buffer.prototype, "copy", function (this: Buffer, ...args: Parameters<typeof copy>) {
+    const bytes = copy.apply(this, args)
+    copied += bytes
+    return bytes
+  })
+  for (const [bytes, size] of [[1024 * 1024, 1024], [4 * 1024 * 1024, 4096]]) {
+    const large = `data: {"type":"response.output_text.delta","delta":"${"x".repeat(bytes)}"}\n\n`
+    // The second event starts from nothing: storage from the first one is gone.
+    const chunks = [...splitEvery(Buffer.from(large), size), ...splitEvery(Buffer.from(large + chatCompleted("done") + "\n\n"), size)]
+    copied = 0
+    const reply = await (await bufferedChat(chatSource(chunks))).json()
+    assert.equal(reply.choices[0].message.content, "done")
+    assert.ok(copied < 2 * 4 * bytes, `copied ${copied} bytes for two events of ${bytes}`)
+  }
+})

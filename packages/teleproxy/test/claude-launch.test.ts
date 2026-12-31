@@ -10,7 +10,7 @@ import { join } from "node:path"
 import { createInterface } from "node:readline"
 import test, { type TestContext } from "node:test"
 import { promisify } from "node:util"
-import { hash, rateLimitScope, route, runPoolClaude, supportsHandoff } from "../src/claude-launch.mjs"
+import { fastAssistantModel, fastStdinUser, hash, indexOfInRange, rateLimitScope, route, runPoolClaude, supportsHandoff } from "../src/claude-launch.mjs"
 
 function fixture(t: TestContext, prefix = "claude-launch-") {
   const dir = mkdtempSync(join(tmpdir(), prefix))
@@ -1615,4 +1615,51 @@ test("sdkSession assistant and stdin user raw-byte fast paths skip giant JSON.pa
   ], { waitForInitReply: true })
   assert.equal(tailRole.code, 0)
   assert.equal(tailRole.handoffs, 1)
+})
+
+test("indexOfInRange finds only matches that fit inside the range", () => {
+  const needle = Buffer.from("needle")
+  const buf = Buffer.from("needle--needle--needle")
+  assert.equal(indexOfInRange(buf, 0, buf.length, needle), 0)
+  assert.equal(indexOfInRange(buf, 8, buf.length, needle), 8, "match at start")
+  assert.equal(indexOfInRange(buf, 1, 14, needle), 8, "match ends exactly at end")
+  assert.equal(indexOfInRange(buf, 1, 13, needle), -1, "match crosses end")
+  assert.equal(indexOfInRange(buf, 1, 7, needle), -1, "match is past end")
+  assert.equal(indexOfInRange(buf, 9, 100, needle), 16, "end is past the buffer")
+  assert.equal(indexOfInRange(buf, 8, 8, needle), -1, "empty range")
+  assert.equal(indexOfInRange(buf, 14, 8, needle), -1, "start is past end")
+  assert.equal(indexOfInRange(buf.subarray(8), 0, 6, needle), 0, "offsets are relative to a sliced buffer")
+})
+
+test("relay line checks read each line of a chunk on its own and never search past it", t => {
+  const assistant = (extra = {}) => JSON.stringify({ type: "assistant", message: { model: "claude-opus-5-6", content: [{ type: "text", text: "héllo 🚀" }] }, parent_tool_use_id: null, ...extra })
+  const user = (extra = {}) => JSON.stringify({ type: "user", message: { role: "user", content: "日本語" }, parent_tool_use_id: null, ...extra })
+  const cases: [string, string | undefined, boolean][] = [
+    [assistant(), "claude-opus-5-6", false],
+    [user(), undefined, true],
+    [assistant({ parent_tool_use_id: "toolu_1" }), undefined, false],
+    [user({ parent_tool_use_id: "toolu_1" }), undefined, false],
+    // Each of these must not change the answer for the line before it.
+    [assistant(), "claude-opus-5-6", false],
+    [assistant({ error: "rate_limit" }), undefined, false],
+    [user(), undefined, true],
+    ["", undefined, false],
+    [assistant(), "claude-opus-5-6", false],
+  ]
+  const chunk = Buffer.from(cases.map(([line]) => line + "\n").join(""))
+  let searched = 0
+  const indexOf = Buffer.prototype.indexOf
+  t.mock.method(Buffer.prototype, "indexOf", function (this: Buffer, ...args: Parameters<typeof indexOf>) {
+    searched = Math.max(searched, this.length - (typeof args[1] === "number" ? args[1] : 0))
+    return indexOf.apply(this, args)
+  })
+  let start = 0
+  for (const [line, model, prompt] of cases) {
+    const end = start + Buffer.byteLength(line)
+    searched = 0
+    assert.equal(fastAssistantModel(chunk, start, end), model, line)
+    assert.equal(fastStdinUser(chunk, start, end), prompt, line)
+    assert.ok(searched <= end - start, `searched ${searched} bytes for a line of ${end - start}`)
+    start = end + 1
+  }
 })
