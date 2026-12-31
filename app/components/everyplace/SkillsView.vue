@@ -29,7 +29,9 @@ const props = defineProps<{ workspace: WorkspaceDetail; adding: boolean; itemId?
 const emit = defineEmits<{ refresh: []; go: [view: "skills" | "add-skill"]; created: [itemId: string]; hydrated: [itemId: string, version: number, files: Record<string, string> | undefined, body: string] }>()
 const intro = { icon: "i-mingcute-book-6-line", text: "Write a skill or import one from GitHub, npm or a skill index." }
 
-const hydratedItems = shallowRef(new Map<string, { body: string; files?: Record<string, string> }>())
+type HydratedItem = Pick<Item, "body" | "files">
+type Skill = Item & { description: string; design: boolean; group: ReturnType<typeof skillSource> }
+const hydratedItems = shallowRef(new Map<string, HydratedItem>())
 const loadingItemKey = ref<string | null>(null)
 const loadItemError = ref<string | null>(null)
 const inFlightItems = new Map<string, Promise<void>>()
@@ -49,23 +51,29 @@ watch(items, current => {
   const keys = new Set(current.map(itemCacheKey))
   hydratedItems.value = new Map([...hydratedItems.value].filter(([key]) => keys.has(key)))
 })
+// A poll replaces only the items that changed, so the others keep their skill and row objects.
+const enriched = new WeakMap<Item, { cached?: HydratedItem; skill: Skill }>()
+function enrich(item: Item, cached?: HydratedItem): Skill {
+  const known = enriched.get(item)
+  if (known && known.cached === cached) return known.skill
+  const files = item.files ?? cached?.files
+  const hasBody = !item.bodyDeferred || cached !== undefined
+  const body = !item.bodyDeferred ? item.body : (cached?.body ?? item.body)
+  const skill = {
+    ...item,
+    body,
+    ...(hasBody ? { bodyDeferred: false } : {}),
+    ...(files !== undefined && { files }),
+    description: skillFields(body).description,
+    design: hasDesignFile(files ? { files } : item),
+    group: skillSource(item),
+  }
+  enriched.set(item, { cached, skill })
+  return skill
+}
 const skills = computed(() => items.value
   .filter(item => item.kind === "skill")
-  .map(item => {
-    const cached = hydratedItems.value.get(itemCacheKey(item))
-    const files = item.files ?? cached?.files
-    const hasBody = !item.bodyDeferred || cached !== undefined
-    const body = !item.bodyDeferred ? item.body : (cached?.body ?? item.body)
-    return {
-      ...item,
-      body,
-      ...(hasBody ? { bodyDeferred: false } : {}),
-      ...(files !== undefined && { files }),
-      description: skillFields(body).description,
-      design: hasDesignFile(files ? { files } : item),
-      group: skillSource(item),
-    }
-  })
+  .map(item => enrich(item, hydratedItems.value.get(itemCacheKey(item))))
   .sort((a, b) => collator.compare(a.name, b.name)))
 const selection = ref<string | null>()
 const selectedId = computed(() => selection.value === undefined ? props.itemId : selection.value)
@@ -221,17 +229,18 @@ function sortBy(key: SortKey) {
   descending.value = key === sort.value ? !descending.value : key !== "name"
   sort.value = key
 }
+const buildRow = (skill: Skill, calls?: number, errors?: number) => ({ skill, items: [skill], calls, errors, tokens: estimateTokens(itemBodyLength(skill)) })
+const skillRows = new WeakMap<Skill, ReturnType<typeof buildRow>>()
+function skillRow(skill: Skill, calls?: number, errors?: number) {
+  let row = skillRows.get(skill)
+  if (!row || row.calls !== calls || row.errors !== errors) skillRows.set(skill, row = buildRow(skill, calls, errors))
+  return row
+}
 const rows = computed(() => {
   const hasRows = data.value?.hasRows ?? false
   const list = skills.value.map(skill => {
     const entry = usage.value.get(skill.name)
-    return {
-      skill,
-      items: [skill],
-      calls: entry?.calls ?? (hasRows ? 0 : undefined),
-      errors: entry?.errors ?? (hasRows ? 0 : undefined),
-      tokens: estimateTokens(itemBodyLength(skill)),
-    }
+    return skillRow(skill, entry?.calls ?? (hasRows ? 0 : undefined), entry?.errors ?? (hasRows ? 0 : undefined))
   }).filter(row => {
     if (filter.value === "designs") return row.skill.design
     if (summaryEmpty.value || filter.value === "all") return true
