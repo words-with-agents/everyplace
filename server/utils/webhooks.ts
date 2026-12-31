@@ -592,7 +592,8 @@ export const DeliveryReport = v.strictObject({
   status: v.picklist(["started", "finished", "failed"]),
   runner: v.optional(v.picklist(["t3", "claude", "codex"])),
   sessionId: v.optional(v.pipe(v.string(), v.maxLength(200))),
-  detail: v.optional(v.pipe(v.string(), v.maxLength(500))),
+  // Cut, never refused: a CLI's reason can quote a long project path, and a refused report loses the outcome.
+  detail: v.optional(v.pipe(v.string(), v.transform(text => text.slice(0, 500)))),
 })
 export const DeviceHooksBody = v.variant("action", [DeliveryClaim, DeliveryReport])
 
