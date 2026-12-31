@@ -484,6 +484,18 @@ export function t3ProjectNames(dir) {
   return titles.filter(title => counts.get(title) === 1)
 }
 
+/**
+ * A cheap signature of what `t3ProjectNames` reads: the newest thread and the open projects. While it stays
+ * the same, saved names are still good. T3 writes to its database all the time, mostly to other tables.
+ */
+export function t3ProjectNamesKey(dir) {
+  const [row] = readT3(dir, `
+    SELECT (SELECT max(rowid) FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL) AS newest,
+      (SELECT json_group_array(json_array(project_id, title)) FROM projection_projects
+        WHERE deleted_at IS NULL AND archived_at IS NULL) AS projects`)
+  return `${row.newest}:${row.projects}`
+}
+
 /** Every native session id a T3 provider thread runs. */
 export function t3NativeIds(dir) {
   return readT3(dir, NATIVE_IDS).map(row => row.id)
