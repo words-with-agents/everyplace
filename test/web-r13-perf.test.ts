@@ -395,7 +395,7 @@ test("HomeView pauses 60s poll when hidden or !teleproxy, refreshes when stale, 
     if (name === "../../utils/computer") return computer
     if (name === "../../utils/computer-sessions") return computerSessions
     if (name === "../../utils/quota-window") return quotaWindow
-    if (name === "../../../shared/teleproxy") return teleproxyShared
+    if (name === "../../../shared/teleproxy" || name === "../../../shared/teleproxy-quota") return teleproxyShared
     return stub
   }
 
@@ -529,7 +529,7 @@ test("TeleproxyView pauses dynamic 30s/3s poll when hidden or !primary and stabi
       }
     }
     if (name === "../../../shared/account-selection") return accountSelection
-    if (name === "../../../shared/teleproxy") return teleproxyShared
+    if (name === "../../../shared/teleproxy" || name === "../../../shared/teleproxy-quota") return teleproxyShared
     if (name === "../../../shared/usage-view") return usageView
     if (name === "../../utils/quota-window") return quotaWindow
     return stub

@@ -13,7 +13,7 @@ import { workspaceView, type View } from "../../shared/workspace-routes"
 import { resolvePromptItemId } from "../utils/action-prompt"
 import { hasNewRelease, latestRelease } from "../utils/releases"
 import { linkedTargetId, navigateWorkspace, openOrganizationRoute, openWorkspaceItem, replaceWithCreatedSkill, workspaceDestination } from "../utils/workspace-navigation"
-import type { CatalogApp } from "../utils/connection-catalog"
+import type { CatalogApp, CatalogSnapshot } from "../utils/connection-catalog"
 import type { ConnectionInventoryApp, ConnectionRow } from "../utils/connection-migration"
 import "./everyplace/workspace.css"
 import type { PaletteTarget } from "./everyplace/CommandPalette.vue"
@@ -477,7 +477,7 @@ function loadCatalog() {
   catalogFetch = (async () => {
     try {
       const mod = await loadCatalogModule()
-      const snapshot = await $fetch<CatalogApp[]>(`/executor-catalog.json?v=${mod.logoSpriteVersion}`)
+      const snapshot = await $fetch<CatalogSnapshot>(`/executor-catalog.v2.json?v=${mod.logoSpriteVersion}`)
       catalog.value = mod.connectionCatalog(snapshot)
       catalogStatus.value = "success"
     } catch {

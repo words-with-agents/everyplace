@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { measuredQuota, remainingTime, type ProxyAccount } from "../../../shared/teleproxy"
+import { measuredQuota, remainingTime, type ProxyAccount } from "../../../shared/teleproxy-quota"
 import type { Machine } from "../../../shared/workspace"
 import { actionsOf, mergeActions, type ActionsAnswer } from "../../utils/link-sessions"
 import ActionChart from "./ActionChart.vue"

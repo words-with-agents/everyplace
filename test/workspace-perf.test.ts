@@ -88,7 +88,7 @@ test("Workspace, HomeView, ItemEditor, InlineEdit, and Settings keep heavy modul
   assert.ok(settingsSource.includes("<UiInlineEdit"))
 })
 
-test("Workspace.vue gates /executor-catalog.json fetch to connections/plugins views and CommandPalette load-catalog", async (t) => {
+test("Workspace.vue gates /executor-catalog.v2.json fetch to connections/plugins views and CommandPalette load-catalog", async (t) => {
   const origDoc = Object.getOwnPropertyDescriptor(globalThis, "document")
   const origHtmlEl = Object.getOwnPropertyDescriptor(globalThis, "HTMLElement")
   Object.defineProperty(globalThis, "document", {
@@ -200,7 +200,7 @@ test("Workspace.vue gates /executor-catalog.json fetch to connections/plugins vi
       })
     },
     $fetch: async (url: string) => {
-      if (url === `/executor-catalog.json?v=${connectionCatalog.logoSpriteVersion}`) {
+      if (url === `/executor-catalog.v2.json?v=${connectionCatalog.logoSpriteVersion}`) {
         catalogLoads++
         if (failNextCatalog) {
           failNextCatalog = false
@@ -240,18 +240,18 @@ test("Workspace.vue gates /executor-catalog.json fetch to connections/plugins vi
   await vue.nextTick()
 
   // Even with inventory.length > 0 and connections.length > 0, non-connection views must NOT fetch catalog.
-  assert.equal(catalogLoads, 0, "/dashboard must not eagerly fetch /executor-catalog.json")
+  assert.equal(catalogLoads, 0, "/dashboard must not eagerly fetch /executor-catalog.v2.json")
   for (const path of ["/skills", "/computers", "/teleproxy", "/usage", "/doctor"]) {
     route.path = path
     await vue.nextTick()
-    assert.equal(catalogLoads, 0, `${path} must not eagerly fetch /executor-catalog.json`)
+    assert.equal(catalogLoads, 0, `${path} must not eagerly fetch /executor-catalog.v2.json`)
   }
 
   // Switching to /connections loads catalog immediately.
   route.path = "/connections"
   await new Promise(resolve => setImmediate(resolve))
   await vue.nextTick()
-  assert.equal(catalogLoads, 1, "/connections should fetch /executor-catalog.json")
+  assert.equal(catalogLoads, 1, "/connections should fetch /executor-catalog.v2.json")
 
   // Switching to /plugins reuses the loaded catalog; CommandPalette @load-catalog can explicitly reload it.
   route.path = "/dashboard"
@@ -303,6 +303,7 @@ test("HomeView.vue polls teleproxy every 60s when visible, refreshes on stale vi
     "../../utils/computer-sessions": computerSessions,
     "../../utils/quota-window": quotaWindow,
     "../../../shared/teleproxy": teleproxyShared,
+    "../../../shared/teleproxy-quota": teleproxyShared,
   }
   const stub = { render: () => null }
   const load = (name: string) => modules[name] ?? (name.endsWith(".vue") ? stub : {})

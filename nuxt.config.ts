@@ -173,6 +173,7 @@ export default defineNuxtConfig({
     "/table/familjen-grotesk.woff2": { headers: { "cache-control": "public, max-age=31536000, immutable" } },
     "/guide/**": { headers: { "cache-control": "public, max-age=86400, stale-while-revalidate=604800" } },
     "/executor-catalog.json": { headers: { "cache-control": "public, max-age=3600, stale-while-revalidate=86400" } },
+    "/executor-catalog.v2.json": { headers: { "cache-control": "public, max-age=3600, stale-while-revalidate=86400" } },
     "/guides/migrate-from-executor/**": { headers: { "cache-control": "public, max-age=3600, stale-while-revalidate=86400" } },
     "/everyplace-cli/**": { headers: { "cache-control": "public, max-age=3600, stale-while-revalidate=86400" } },
     ...Object.fromEntries(workspacePaths.map(path => [path, { headers: { "cache-control": "private, no-store", "x-frame-options": "DENY" } }])),

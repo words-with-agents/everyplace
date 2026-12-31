@@ -2,7 +2,7 @@
 import LoadError from "./LoadError.vue"
 import { formatTimeAgo, useDocumentVisibility, useIntervalFn } from "@vueuse/core"
 import { computersUsingAlias } from "../../../shared/account-selection"
-import { limitingQuota, quotaStale, remainingTime, savedResets, type ProxyAccount } from "../../../shared/teleproxy"
+import { limitingQuota, quotaStale, remainingTime, savedResets, type ProxyAccount } from "../../../shared/teleproxy-quota"
 import { formatPercent } from "../../../shared/usage-view"
 import type { WorkspaceDetail } from "../../../shared/workspace"
 import { accountStates } from "../../utils/quota-window"
