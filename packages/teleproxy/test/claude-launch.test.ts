@@ -1362,8 +1362,13 @@ test("printClaude non-live skips >64 KB oversized lines without decoding and sti
   `, { mode: 0o700 })
 
   const env = { HOME: dir, PATH: `${bin}:${process.env.PATH ?? ""}` }
-  const code = await runPoolClaude(dir, ["-p", "--output-format", "stream-json", "--model", "claude-opus-5-5", "hi"], env)
-  assert.equal(code, 0)
+  // Capture the output. GitHub's runner needs over a minute to log a 300 KB line.
+  const moduleUrl = new URL("../src/claude-launch.mjs", import.meta.url).href
+  const { stdout } = await promisify(execFile)(process.execPath, ["--input-type=module", "-e", `
+    import { runPoolClaude } from ${JSON.stringify(moduleUrl)}
+    process.exitCode = await runPoolClaude(${JSON.stringify(dir)}, ["-p", "--output-format", "stream-json", "--model", "claude-opus-5-5", "hi"], process.env)
+  `], { env, timeout: 30_000, maxBuffer: 2 * 1024 * 1024 })
+  assert.ok(stdout.includes('{"type":"assistant","blob":"' + "x".repeat(5 * 65_536) + '"}\n'))
   const limited = events.filter(e => e.event === "limited")
   assert.deepEqual(limited, [
     { event: "limited", registration, reset, model: "claude-sonnet-5-5" },
