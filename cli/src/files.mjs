@@ -50,9 +50,12 @@ export function manifestFile(store) {
 
 /**
  * The first `max` characters of a text, as a string of their own. V8 keeps the whole text alive while
- * a slice of it is in use. Unlike a UTF-8 round trip, a clone preserves a surrogate pair cut in half.
+ * a slice of it is in use. Unlike a UTF-8 round trip, a UTF-16 copy preserves a surrogate pair cut in half.
  */
-export const ownPrefix = (text, max) => (text.length > max ? structuredClone(text.slice(0, max)) : text)
+export function ownPrefix(text, max) {
+  if (text.length <= max) return text
+  return Buffer.from(text.slice(0, max), "utf16le").toString("utf16le")
+}
 
 export const hash = (text) => createHash("sha256").update(text).digest("hex")
 export const pairingKey = config => hash(JSON.stringify([config.server, config.workspaceId, config.machineId, config.token]))
