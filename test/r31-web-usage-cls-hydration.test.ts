@@ -91,6 +91,7 @@ test("the editor keeps its place while a body loads, and shows its footer and hi
     assert.deepEqual(await editor(deferred(3001), { loading: true }), { hidden: [true, true], tall: true, short: false })
     assert.deepEqual(await editor(deferred(3000), { loading: true }), { hidden: [true, true], tall: false, short: true })
     assert.deepEqual(await editor(item({ kind, body: "x".repeat(3001) })), { hidden: [false, false], tall: true, short: false }, "the height holds once the body is in")
+    assert.deepEqual(await editor(item({ kind, body: "x".repeat(2999) + "😀" })), { hidden: [false, false], tall: false, short: true }, "3,000 Unicode code points still fit after loading")
     assert.deepEqual(await editor(item({ kind, body: "short" })), { hidden: [false, false], tall: false, short: true })
     assert.deepEqual((await editor(deferred(3001), { error: "Offline" })).hidden, [false, false], "a failed load still offers the footer")
   }

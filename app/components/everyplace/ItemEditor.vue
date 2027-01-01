@@ -37,7 +37,18 @@ const isNew = computed(() => !props.item.id)
 const bodyUnavailable = computed(() => Boolean(base.value.bodyDeferred) && !isNew.value)
 const bodyWaiting = computed(() => Boolean(bodyUnavailable.value && (props.loading || !props.error)))
 const draft = ref(props.item.bodyDeferred ? "" : props.item.body)
-const longBody = computed(() => (bodyUnavailable.value ? base.value.bodyLength ?? 0 : draft.value.length) > 3000)
+const longBody = computed(() => {
+  const limit = 3000
+  if (bodyUnavailable.value) return (base.value.bodyLength ?? 0) > limit
+  // SQLite length() counts Unicode code points. Stop as soon as the height is known.
+  if (draft.value.length <= limit) return false
+  let count = 0
+  for (const character of draft.value) {
+    if (character === "\0") break
+    if (++count > limit) return true
+  }
+  return false
+})
 const name = ref(props.item.name)
 const typedName = ref<string>()
 const pendingDescription = ref<string | null>(null)
