@@ -780,7 +780,11 @@ describe("multi-turn", () => {
     assert.equal((final(events).delta as Payload).stop_reason, "tool_use")
   })
 
-  for (const type of ["message", "reasoning"]) {
+  for (const [type, deltaType] of [
+    ["message", "response.output_text.delta"],
+    ["reasoning", "response.reasoning_summary_text.delta"],
+    ["function_call", "response.function_call_arguments.delta"],
+  ] as const) {
     test(`does not keep the text of finished ${type} items until the stream ends`, async () => {
       setFlagsFromString("--expose-gc")
       const gc = runInNewContext("gc") as () => void
@@ -799,9 +803,10 @@ describe("multi-turn", () => {
           yield { type: "response.created", response: { id: "r", model: "g" } }
           const before = await heap()
           for (let index = 0; index < items; index++) {
-            yield { type: "response.output_item.added", output_index: index, item: { type, encrypted_content: `${index}`.padEnd(8192, "s") } }
+            const item = type === "function_call" ? { type, name: "Read", call_id: `call_${index}` } : { type, encrypted_content: `${index}`.padEnd(8192, "s") }
+            yield { type: "response.output_item.added", output_index: index, item }
             for (let i = 0; i < deltas; i++) {
-              yield { type: type === "message" ? "response.output_text.delta" : "response.reasoning_summary_text.delta", output_index: index, delta: `${index}-${i} `.padEnd(16, "x") }
+              yield { type: deltaType, output_index: index, delta: `${index}-${i} `.padEnd(16, "x") }
             }
             yield { type: "response.output_item.done", output_index: index, item: { type } }
           }
@@ -811,7 +816,7 @@ describe("multi-turn", () => {
         let length = 0
         for await (const event of stream(events())) {
           const delta = event.delta as Payload | undefined
-          length += String(delta?.text ?? delta?.thinking ?? "").length
+          length += String(delta?.text ?? delta?.thinking ?? delta?.partial_json ?? "").length
         }
         assert.equal(length, items * deltas * 16)
         return bytes
