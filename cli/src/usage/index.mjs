@@ -727,6 +727,7 @@ function prepareHandle(db) {
       AND NOT EXISTS (SELECT 1 FROM model_attribution WHERE id = events.id) RETURNING ts`),
     getCursor: db.prepare("SELECT cursor FROM files WHERE id = ?"),
     putCursor: db.prepare("INSERT OR REPLACE INTO files (id, cursor, mtime) VALUES (?, ?, ?)"),
+    getSession: db.prepare("SELECT e.end_ts, s.project FROM events e LEFT JOIN session_state s ON s.id = e.id WHERE e.id = ?"),
     readMoved: null,
     clearMoved: null,
   }
@@ -1026,6 +1027,8 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
     if (sanitized?.length !== records.length) throw new Error("Usage batch was not delivered.")
     begin()
     for (const record of sanitized) {
+      const mayAttribute = dailyCacheValid && record.kind === "session" && record.project
+      const stored = mayAttribute ? stmts.getSession.get(record.id) : undefined
       const at = write({
         ...record,
         name: record.name == null ? record.name : label(record.name),
@@ -1034,8 +1037,10 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
       if (at != null && at >= 0) {
         const startDay = Math.floor(at / DAY)
         allDirtyDayNums.add(startDay)
-        if (record.kind === "session" && record.project && record.endTs != null && record.endTs > at) {
-          const endDay = Math.floor(record.endTs / DAY)
+        // Only a session's first project sticks, and it moves the costs of every day already stored.
+        // `at` is the earliest start, but the stored session can end after this record.
+        if (mayAttribute && !stored?.project) {
+          const endDay = Math.floor(Math.max(record.endTs ?? at, stored?.end_ts ?? at) / DAY)
           if (endDay - startDay <= 14) {
             for (let d = startDay + 1; d <= endDay; d++) allDirtyDayNums.add(d)
           } else {
