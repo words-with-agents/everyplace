@@ -149,6 +149,9 @@ test("T3 changes replace a whole run on its first UTC day, deletions retract and
   db.exec(`UPDATE ${threads} SET deleted_at='${timestamp}' WHERE thread_id='private-thread'`)
   db.close()
   assert.deepEqual((await scan()).rows, [])
+  const store = new DatabaseSync(join(home, "data", "workflows", "local", "workflows.db"), { readOnly: true })
+  t.after(() => store.close())
+  for (const table of ["runs", "unrelated"]) assert.deepEqual(store.prepare(`SELECT * FROM ${table}`).all(), [])
 })
 
 test("Codex reads only the selected directory and tool, keeping run boundaries", async t => {
@@ -848,19 +851,34 @@ for (const source of ["claude", "codex"] as const) {
     : { type: "turn_context", payload: { cwd } }
   const start = (cwd: string) => source === "claude" ? enter(cwd) : { type: "session_meta", payload: { id: sessionId, cwd } }
 
-  /** A transcript over 1 MiB outside the selected project, and a scan that reports the transcript bytes it read. */
-  const unrelated = (t: TestContext) => {
+  const turn = (id: string, at = timestamp, session = sessionId) => source === "claude"
+    ? [{ type: "user", uuid: id, timestamp: at, sessionId: session, cwd: project, message: { content: "publish it" } }]
+    : [
+        { ...event({ type: "task_started", turn_id: id, started_at: 1 }), timestamp: at },
+        { ...event({ type: "user_message", message: "publish it" }), timestamp: at },
+      ]
+
+  /** A transcript over 1 MiB, by default outside the selected project, and a scan that reports the transcript bytes it read. */
+  const unrelated = (t: TestContext, lines: object[] = [start("/private-other"), publish("first")]) => {
     const { home, data, checkFiles } = fixture(t)
     const dir = join(home, source === "claude" ? ".claude/projects" : ".codex/sessions")
     mkdirSync(dir, { recursive: true })
     const file = join(dir, "rollout-private.jsonl")
-    writeFileSync(file, messages(start("/private-other"), publish("first")) + padding)
+    writeFileSync(file, messages(...lines) + padding)
     const values = { "workflow-source": [source], "workflow-project": [project], "workflow-tool": ["drop.publish"] }
     const refresh = (folder: string, extra = {}) =>
       workflowClient({ home, data: folder }, null, { ...values, ...extra }, () => {}).refresh()
     let fresh = 0
+    const query = (sql: string, folder = data) => {
+      const db = new DatabaseSync(join(folder, "workflows", "local", "workflows.db"))
+      try {
+        return db.prepare(sql).all()
+      } finally {
+        db.close()
+      }
+    }
     return {
-      data, file, checkFiles,
+      data, file, query, checkFiles,
       async scan(extra = {}) {
         let bytes = 0
         const readSync = fs.readSync
@@ -879,13 +897,14 @@ for (const source of ["claude", "codex"] as const) {
       },
       /** What a store with no cursor reports, or the error it throws. */
       full: (extra = {}) => refresh(join(data, `fresh-${fresh++}`), extra),
-      query: (sql: string) => {
-        const db = new DatabaseSync(join(data, "workflows", "local", "workflows.db"))
-        try {
-          return db.prepare(sql).all()
-        } finally {
-          db.close()
-        }
+      /** The saved runs in report order. Their hashed keys differ between stores, so each store numbers its own. */
+      runs: (folder = data) => {
+        const keys = new Map<string, number>()
+        const number = (key: string) => keys.get(key) ?? keys.set(key, keys.size).get(key)
+        return query("SELECT day, evidence FROM runs ORDER BY rowid", folder).map(row => {
+          const run = JSON.parse(String(row.evidence))
+          return { ...run, key: number(run.key), attempts: run.attempts.map((step: { key: string }) => ({ ...step, key: number(step.key) })) }
+        })
       },
     }
   }
@@ -911,8 +930,9 @@ for (const source of ["claude", "codex"] as const) {
     checkFiles()
   })
 
-  test(`${source}: an unrelated transcript that enters the project is read whole and drops its cursor`, async t => {
+  test(`${source}: an unrelated transcript that enters the project is read whole and then resumes as an active one`, async t => {
     const { file, scan, full, query } = unrelated(t)
+    const versions = () => query("SELECT cursor FROM unrelated").map(row => JSON.parse(String(row.cursor)).v)
     // Codex opens the turn before it enters the project, so the run needs a line from before the cursor.
     if (source === "codex") appendFileSync(file, messages(event({ type: "task_started", turn_id: "private-turn", started_at: 1 })))
     await scan()
@@ -924,11 +944,11 @@ for (const source of ["claude", "codex"] as const) {
     assert.equal(report.rows[0].attempts, 1)
     assert.equal(report.coverage.unattributed, 0)
     assert.deepEqual(counts(report), counts(await full()))
-    assert.deepEqual(query("SELECT * FROM unrelated"), [])
+    assert.deepEqual(versions(), [2])
     // It stays related after it leaves the project again.
     appendFileSync(file, messages(enter("/private-other"), publish("outside")))
     assert.deepEqual(counts((await scan()).report), counts(await full()))
-    assert.deepEqual(query("SELECT * FROM unrelated"), [])
+    assert.deepEqual(versions(), [2])
   })
 
   for (const [name, tail] of Object.entries({
@@ -940,17 +960,21 @@ for (const source of ["claude", "codex"] as const) {
     "an unfinished line": '{"type":"user"',
     ...(source === "claude" && { "an invalid session": messages({ type: "user", sessionId: 7 }, event({ type: "task_started" })) }),
   })) {
-    test(`${source}: ${name} after the cursor fails like a full read and keeps the cursor`, async t => {
-      const { file, scan, full, query } = unrelated(t)
-      await scan()
-      const before = query("SELECT * FROM unrelated")
-      appendFileSync(file, tail)
-      const message = async (run: Promise<unknown>) => run.then(() => assert.fail("expected an error"), (error: Error) => error.message)
-      const expected = await message(full())
-      assert.match(expected, /Could not parse a workflow source|transcript is incomplete/)
-      assert.equal(await message(scan()), expected)
-      assert.deepEqual(query("SELECT * FROM unrelated"), before)
-    })
+    for (const inside of [false, true]) {
+      test(`${source}: ${name} after the cursor of ${inside ? "an active" : "an unrelated"} transcript fails like a full read and keeps the cursor`, async t => {
+        const { file, scan, full, query } = unrelated(t, inside ? [start(project), ...turn("private-1"), publish("first")] : undefined)
+        await scan()
+        const state = () => [query("SELECT * FROM unrelated"), query("SELECT * FROM inputs"), query("SELECT rowid, * FROM runs"), query("SELECT * FROM days")]
+        const before = state()
+        assert.equal(before[0]!.length, 1)
+        appendFileSync(file, tail)
+        const message = async (run: Promise<unknown>) => run.then(() => assert.fail("expected an error"), (error: Error) => error.message)
+        const expected = await message(full())
+        assert.match(expected, /Could not parse a workflow source|transcript is incomplete/)
+        assert.equal(await message(scan()), expected)
+        assert.deepEqual(state(), before)
+      })
+    }
   }
 
   test(`${source}: a truncated or rewritten transcript ignores its cursor`, async t => {
@@ -989,7 +1013,8 @@ for (const source of ["claude", "codex"] as const) {
     const { report } = await scan(wider)
     assert.equal(report.rows.reduce((n: number, row: { attempts: number }) => n + row.attempts, 0), 3)
     assert.deepEqual(counts(report), counts(await full(wider)))
-    assert.deepEqual(query("SELECT * FROM unrelated"), [])
+    // The Claude turn is open since the first line, so there is nothing to skip next time.
+    assert.deepEqual(query("SELECT cursor FROM unrelated").map(row => JSON.parse(String(row.cursor)).v), source === "claude" ? [] : [2])
   })
 
   test(`${source}: an unrelated cursor goes with its transcript, an orphaned input and --clear-workflows`, async t => {
@@ -1021,5 +1046,152 @@ for (const source of ["claude", "codex"] as const) {
     assert.deepEqual(query("SELECT name FROM sqlite_master WHERE name IN ('unrelated', 'inputs')"), [])
     assert.ok((await scan()).bytes > 1 << 20)
     assert.equal(query("SELECT 1 FROM unrelated").length, 1)
+  })
+
+  /** A scan of an active transcript and its saved runs must match what an empty store gets from the whole file. */
+  const head = source === "codex" ? [start(project)] : [] // a Claude prompt names its session and directory itself
+  const active = (t: TestContext) => {
+    const store = unrelated(t, [...head, ...turn("private-1"), publish("first"), ...turn("private-2"), publish("second")])
+    let checks = 0
+    return {
+      ...store,
+      cursor: () => store.query("SELECT cursor FROM unrelated").map(row => JSON.parse(String(row.cursor)))[0],
+      async check() {
+        const result = await store.scan()
+        assert.deepEqual(counts(result.report), counts(await store.full()))
+        assert.deepEqual(store.runs(), store.runs(join(store.data, `fresh-${checks++}`)))
+        store.checkFiles()
+        return result
+      },
+    }
+  }
+
+  test(`${source}: an active transcript resumes at its open turn and matches a full read`, async t => {
+    const { file, check, cursor, runs } = active(t)
+    assert.ok((await check()).bytes > 1 << 20)
+    assert.equal(cursor().v, 2)
+    appendFileSync(file, messages(...turn("private-3"), publish("third")))
+    await check()
+    for (const added of [
+      [publish("third-again")],
+      [publish("third-more"), ...turn("private-4")],
+      [publish("fourth")],
+      [enter("/private-other"), publish("outside")],
+      [enter(project), ...turn("private-5"), ...turn("private-6"), publish("sixth")],
+      [event({ type: "task_complete" })],
+      [publish("unattributed")],
+    ]) {
+      const { offset } = cursor()
+      appendFileSync(file, messages(...added))
+      const { bytes } = await check()
+      // Beyond the open turn it reads four hashes of 1 KiB and the line that names the session.
+      assert.ok(bytes <= statSync(file).size - offset + 4096 + 512, `read ${bytes} bytes`)
+      assert.equal(cursor().v, 2)
+    }
+    assert.ok(runs().length >= 6)
+  })
+
+  test(`${source}: a late result replaces the run of the open turn after a resume`, async t => {
+    const call = source === "claude" ? publish("pending")
+      : { type: "response_item", payload: { type: "function_call", call_id: "pending", namespace: "mcp__drop", name: "publish" } }
+    const result = source === "claude"
+      ? { type: "user", sessionId, message: { content: [{ type: "tool_result", tool_use_id: "pending", is_error: true, content: "private-error" }] } }
+      : event({ type: "mcp_tool_call_end", call_id: "pending", invocation: { server: "drop", tool: "publish" }, result: { Err: "private-error" } })
+    const { file, check, runs } = active(t)
+    appendFileSync(file, messages(...turn("private-3"), call))
+    await check()
+    assert.deepEqual(runs().map(run => run.attempts[0].status).slice(2), ["unknown"])
+    appendFileSync(file, messages(result))
+    assert.ok((await check()).bytes < 1 << 20)
+    assert.deepEqual(runs().map(run => run.attempts[0].status).slice(2), ["failure"])
+  })
+
+  test(`${source}: a run key that repeats in a file keeps no cursor`, async t => {
+    const { file, check, cursor } = active(t)
+    await check()
+    appendFileSync(file, messages(...turn("private-1"), publish("repeated"), ...turn("private-3")))
+    await check()
+    assert.equal(cursor(), undefined)
+    appendFileSync(file, messages(publish("more")))
+    assert.ok((await check()).bytes > 1 << 20)
+    assert.equal(cursor(), undefined)
+  })
+
+  test(`${source}: a run dated in the future keeps no cursor, so a later read still records it`, async t => {
+    const { file, check, cursor, runs } = active(t)
+    await check()
+    appendFileSync(file, messages(...turn("private-future", new Date(Date.now() + 600_000).toISOString()), publish("future"), ...turn("private-next"), publish("next")))
+    await check()
+    assert.equal(runs().length, 3)
+    assert.equal(cursor(), undefined)
+    const now = Date.now()
+    t.mock.method(Date, "now", () => now + 400_000)
+    appendFileSync(file, messages(publish("later")))
+    assert.ok((await check()).bytes > 1 << 20)
+    assert.equal(runs().length, 4)
+    assert.equal(cursor().v, 2)
+  })
+
+  test(`${source}: two copies of a run report the copy of the transcript read last`, async t => {
+    const { file, scan, query } = active(t)
+    // The copies differ in a closed turn, so only the order of the kept runs decides the report.
+    const copy = file.replace("private.jsonl", "private-copy.jsonl")
+    writeFileSync(copy, messages(...head, ...turn("private-1"), publish("first"), publish("extra"), ...turn("private-2"), publish("second")) + padding)
+    await scan()
+    for (const [path, attempts] of [[file, 2], [copy, 3], [file, 2], [copy, 3]] as const) {
+      const before = query("SELECT id FROM runs ORDER BY rowid").map(row => row.id)
+      appendFileSync(path, " \n")
+      const { report, bytes } = await scan()
+      assert.ok(bytes > 1 << 20 && bytes < 2 << 20, `read ${bytes} bytes`) // one open turn, not both files
+      assert.equal(report.rows.reduce((sum: number, row: { attempts: number }) => sum + row.attempts, 0), attempts)
+      assert.deepEqual(query("SELECT id FROM runs ORDER BY rowid").map(row => row.id), before)
+    }
+  })
+
+  test(`${source}: a truncated or rewritten active transcript is read whole`, async t => {
+    const { file, check, cursor } = active(t)
+    await check()
+    const before = readFileSync(file, "utf8")
+    writeFileSync(file, messages(...head, ...turn("private-9"), publish("rewritten")) + padding.repeat(2))
+    assert.ok((await check()).bytes > 2 << 20)
+    writeFileSync(file, before)
+    await check()
+    assert.equal(cursor().v, 2)
+    writeFileSync(file, before.slice(0, before.indexOf(messages(...turn("private-2")))))
+    await check()
+    assert.equal(cursor(), undefined)
+  })
+
+  test(`${source}: another session inside an active transcript matches a full read`, async t => {
+    const { file, check, cursor } = active(t)
+    appendFileSync(file, messages(...turn("private-3")))
+    await check()
+    const foreign = source === "claude"
+      ? { type: "user", uuid: "foreign", sessionId: "private-foreign", cwd: "/private-other", message: { content: "publish it" } }
+      : { type: "session_meta", payload: { id: "private-foreign", cwd: "/private-other" } }
+    for (const added of [[foreign], [publish("after")], [...turn("private-4", timestamp, "private-foreign"), publish("fourth")], [...turn("private-5"), publish("fifth")]]) {
+      appendFileSync(file, messages(...added))
+      assert.ok((await check()).bytes < 1 << 20)
+      assert.equal(cursor().v, 2)
+    }
+  })
+
+  test(`${source}: an active cursor that another CLI version left or wrote is not trusted`, async t => {
+    const { file, check, cursor, query } = active(t)
+    await check()
+    for (const change of [
+      // A CLI from before these cursors records the file again or drops its runs, and leaves the cursor.
+      ["UPDATE inputs SET stamp = 'older'", "DELETE FROM runs"],
+      ["DELETE FROM inputs", "DELETE FROM runs"],
+      // A CLI that knows only version 1 reads the file whole and drops the cursor.
+      ["DELETE FROM unrelated"],
+      // An unknown version is read whole, as that CLI does with version 2.
+      ["UPDATE unrelated SET cursor = json_set(cursor, '$.v', 3)"],
+    ]) {
+      for (const sql of change) query(sql)
+      appendFileSync(file, messages(publish("more")))
+      assert.ok((await check()).bytes > 1 << 20)
+      assert.equal(cursor().v, 2)
+    }
   })
 }
