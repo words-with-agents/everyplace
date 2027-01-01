@@ -10,7 +10,7 @@ import { everyplaceItems as items } from "../server/databases/default/everyplace
 import { agentLibrary, setAgentAccess } from "../server/utils/agent-library.ts"
 import { organizationRequest } from "../server/utils/organizations.ts"
 import { SkillActionBody } from "../server/utils/skill-actions.ts"
-import { folderSkill, releaseMcp } from "../server/utils/skill-catalog.ts"
+import { folderSkill, peekReleaseMcpPlan, releaseMcp } from "../server/utils/skill-catalog.ts"
 import { DESIGN_SHEET } from "../shared/design-sheet.ts"
 import { MAX_ITEMS_BATCH_REQUEST_BYTES } from "../shared/items-batch.ts"
 import { measuredD1, testAuth } from "./helpers.ts"
@@ -128,7 +128,10 @@ const app = new H3()
     assertBodySize(event, 512)
     return { got: await readBody(event) }
   })
-  .post("/api/mcp", event => releaseMcp({ ...folder("review", { "refs/a.md": "one" }), version: 1 })(event))
+  .post("/api/mcp", async event => {
+    assert.equal((await peekReleaseMcpPlan(event.req)).kind, "list")
+    return releaseMcp({ ...folder("review", { "refs/a.md": "one" }), version: 1 })(event)
+  })
   .post("/elsewhere", async event => (await event.req.text()).length)
 
 const post = (path: string, body: BodyInit, headers: Record<string, string> = {}) =>
@@ -157,6 +160,8 @@ test("an API request over 5 MB gets 413, by its declared length or once its chun
   const source = chunked(limit * 4)
   assert.equal((await post("/api/skills", source.body)).status, 413)
   assert.ok(source.sent < limit + 4 * 65_536, `read ${source.sent} bytes`)
+  for (const path of ["/api/auth/sign-in/email", "/api/mcp", "/api/services"])
+    assert.equal((await post(path, chunked(limit + 1).body)).status, 413, path)
   // Only the API has this limit.
   assert.equal(await (await declared("/elsewhere", " ".repeat(limit + 1))).json(), limit + 1)
 })
@@ -187,7 +192,10 @@ test("requests within 5 MB, smaller route limits, sign-in and MCP work as before
   const session = await app.request("https://everyplace.test/api/auth/get-session", { headers: { cookie } })
   assert.equal((await session.json()).user.email, account.email)
 
-  const listed = await post("/api/mcp", JSON.stringify({ jsonrpc: "2.0", id: 1, method: "resources/list" }), { accept: "application/json, text/event-stream" })
+  const rpc = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "resources/list" })
+  const headers = { accept: "application/json, text/event-stream" }
+  const listed = await post("/api/mcp", new Blob([rpc]).stream(), headers)
+  assert.equal((await post("/api/mcp", rpc, { ...headers, "content-length": String(rpc.length) })).status, 200)
   assert.equal(listed.status, 200)
   assert.match(await listed.text(), /skill:\/\/review\/refs\/a\.md/)
 })
