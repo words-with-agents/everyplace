@@ -9,8 +9,8 @@ import { aggregateUsage } from "./model-library.mjs"
 import { isLocked, readNew, scanStat } from "./read.mjs"
 import { skippedText } from "./text.mjs"
 import {
-  clearDailyCacheOk, costAttribution, dailyCacheReady, dailyModelCostsQuery, dailySummaryFromQuery, dailySummaryQuery,
-  dailyTokensFromQuery, dailyTokensQuery, DAY, EVENT_KEEP_MS, groupedModelCostsQuery, hasher,
+  clearDailyCacheOk, costAttribution, dailyCacheReady, dailyModelCostsQuery, dailySourceCostsQuery, dailySummaryFromQuery, dailySummaryQuery,
+  dailyTokensCoverCostsQuery, dailyTokensFromQuery, dailyTokensQuery, DAY, EVENT_KEEP_MS, groupedModelCostsQuery, hasher,
   isDailyCacheOk, open, rebuildDailyCacheInTx, recentQuery, refreshDailyDays, setDailyCacheOk, skillSamplesQuery,
   summaryQuery, tokensQuery, utcDayRange, writer,
 } from "./store.mjs"
@@ -1561,6 +1561,11 @@ export async function usageCosts(where, { groupBy = "actor", from, to, skipColle
     if (dailyDim && range && range.endDay !== null && dailyCacheReady(db)) {
       const rows = db.prepare(dailyModelCostsQuery(dailyDim)).iterate(range.startDay, range.endDay)
       return aggregateGroupedCosts(rows, { groupBy, emptyToNull: true })
+    }
+    if (groupBy === "source" && range && range.endDay !== null && dailyCacheReady(db)
+      && db.prepare(dailyTokensCoverCostsQuery).get(range.startDay, range.endDay).covered) {
+      const rows = db.prepare(dailySourceCostsQuery).iterate(range.startDay, range.endDay)
+      return aggregateGroupedCosts(rows, { groupBy })
     }
     const links = groupBy === "pr" ? pullRequests(where, hasher(db)) : null
     const spec = EVENT_COST_SPEC.get(groupBy) ?? { dimExpr: "NULL", needAttr: false, needSession: false }

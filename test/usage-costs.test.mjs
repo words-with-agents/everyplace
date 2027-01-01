@@ -8,6 +8,7 @@ import { test } from "node:test"
 import { message } from "../cli/src/recovery.mjs"
 import { main } from "../cli/src/main.mjs"
 import { collect, sharedSummary, usageCosts } from "../cli/src/usage/index.mjs"
+import { clearDailyCacheOk, dailyCacheReady, DAY, open, rebuildDailyCache, writer } from "../cli/src/usage/store.mjs"
 
 const jsonl = rows => rows.map(row => JSON.stringify(row)).join("\n") + "\n"
 
@@ -155,4 +156,87 @@ test("replaying a legacy usage store removes copied calls and matches a fresh sc
   const fresh = await usageCosts({ home, data: join(home, "fresh") })
   assert.equal(fresh[0].calls, 2)
   assert.deepEqual(await usageCosts(where), fresh)
+})
+
+test("costs by source come from the daily totals and match the events, which answer when the totals cannot", async t => {
+  const home = mkdtempSync(join(tmpdir(), "usage-costs-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const data = join(home, "data")
+  const today = Math.floor(Date.now() / DAY) * DAY
+  const where = { home, data, now: today + 1 }
+  const change = fn => {
+    const db = open(data)
+    try {
+      fn(db)
+    } finally {
+      db.close()
+    }
+  }
+  const model = (id, source, name, day, rest) => ({
+    id, source, name, kind: "model", session: "s", ts: today - day * DAY + 5000, tokens: { input: 1000, cacheRead: 300, cacheWrite: 20, output: 50 }, ...rest,
+  })
+  change(db => {
+    const write = writer(db)
+    write(model("a", "claude", "claude-sonnet-4-5", 0))
+    write(model("b", "claude", "claude-opus-4-5", 1))
+    write(model("c", "codex", "gpt-5.5", 1, { tokens: undefined }))
+    write(model("d", "codex", "future-unpriced-model", 2))
+    write(model("e", "codex", "gpt-5.5", 3))
+    write(model("no-time", "codex", "gpt-5.5", 0, { ts: null }))
+    write({ id: "tool", source: "claude", kind: "tool", name: "Bash", session: "s", ts: today })
+    rebuildDailyCache(db)
+  })
+
+  const day = n => new Date(today - n * DAY).toISOString().slice(0, 10)
+  /** The rows, and whether a statement that reads events ran. */
+  const costs = async range => {
+    let events = false
+    const prepare = DatabaseSync.prototype.prepare
+    DatabaseSync.prototype.prepare = function (sql) {
+      events ||= /\bFROM events\b/.test(sql)
+      return prepare.call(this, sql)
+    }
+    try {
+      return { rows: await usageCosts(where, { groupBy: "source", skipCollect: true, ...range }), events }
+    } finally {
+      DatabaseSync.prototype.prepare = prepare
+    }
+  }
+  const check = async (range, events) => {
+    const actual = await costs(range)
+    assert.equal(actual.events, events, `${JSON.stringify(range)} reads events`)
+    change(clearDailyCacheOk)
+    const expected = await costs(range)
+    change(db => rebuildDailyCache(db))
+    assert.equal(expected.events, true)
+    assert.deepStrictEqual(actual.rows, expected.rows)
+    return actual.rows
+  }
+
+  const rows = await check({ from: day(3), to: day(0) }, false)
+  assert.deepEqual(rows.map(row => [row.key, row.calls]).sort(), [["claude", 2], ["codex", 3]])
+  assert.ok(rows.every(row => row.measuredUsd === null || row.measuredUsd === 0))
+  await check({}, false)
+  await check({ from: day(1), to: day(1) }, false)
+  assert.deepEqual(await check({ from: day(20), to: day(10) }, false), [])
+  // The totals start in 1970.
+  await check({ from: "1969-12-31", to: day(0) }, true)
+
+  // A measured cost or a call without a model sends only the ranges that include it to the events.
+  change(db => {
+    writer(db)(model("measured", "claude", "claude-opus-4-5", 2, { costUsd: 0.5 }))
+    rebuildDailyCache(db)
+    assert.ok(dailyCacheReady(db))
+  })
+  const measured = await check({ from: day(2), to: day(0) }, true)
+  assert.equal(measured.find(row => row.key === "claude").measuredUsd, 0.5)
+  await check({ from: day(1), to: day(0) }, false)
+
+  change(db => {
+    writer(db)(model("unnamed", "codex", null, 1))
+    rebuildDailyCache(db)
+  })
+  const unnamed = await check({ from: day(1), to: day(0) }, true)
+  assert.equal(unnamed.find(row => row.key === "codex").calls, 2)
+  await check({ from: day(0), to: day(0) }, false)
 })
