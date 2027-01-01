@@ -952,6 +952,18 @@ test("a full page of refused replays leaves newer wakes reachable before retryin
   assert.equal(app.reads.length, 2)
 })
 
+test("a full page of malformed events with refused acknowledgements leaves newer wakes reachable", async (t) => {
+  const events = Array.from({ length: 20 }, (_, i) => ({ ...queued(`bad-${i}`, "claude:bad", i + 1), kind: "invalid" }))
+  const { dir } = leftover(t, "https://app.test", {})
+  const app = refusing(t, 503, events.map((event) => event.id), [...events, queued("good", "claude:good", 21)])
+  const { host, sent } = fakeHost(["claude:good"])
+  run(t, dir, host, { backoffMs: 60_000 })
+  await until(() => app.of("good").length === 1)
+  assert.deepEqual(sent, ["good"])
+  assert.equal(app.of("bad-0")[0].status, "failed")
+  assert.equal(app.acks.length, 21)
+})
+
 test("more refused acknowledgements than are sent side by side don't starve the ones behind them", async (t) => {
   const bad = Array.from({ length: 8 }, (_, i) => `bad-${i}`)
   const good = Array.from({ length: 8 }, (_, i) => `good-${i}`)
@@ -1186,7 +1198,7 @@ test("a reconnect leaves a zero-wait read after a refusal intact", async (t) => 
   assert.equal(aborted, false)
 })
 
-for (const status of [403, 429]) {
+for (const status of [403, 429, "offline"] as const) {
   test(`an ended turn answered ${status} during a poll still ${status === 403 ? "stops the reader" : "backs off across a room reconnect"}`, async (t) => {
     const turns = [{ id: "a", session: "claude:a", pid: 1 }]
     if (status === 403) turns.push({ id: "b", session: "claude:b", pid: 2 })
@@ -1217,9 +1229,10 @@ for (const status of [403, 429]) {
     await until(() => reads === 2)
     ended.resolve(true)
     await until(() => ends === turns.length)
-    if (status === 429) changed!(roomStatus = "connected")
-    answer.resolve(new Response(null, { status }))
-    await until(() => status === 403 ? connect.status()[0].stopped === "not_admin" : connect.status()[0].error?.includes("429"))
+    if (status !== 403) changed!(roomStatus = "connected")
+    if (status === "offline") answer.reject(new TypeError("offline"))
+    else answer.resolve(new Response(null, { status }))
+    await until(() => status === 403 ? connect.status()[0].stopped === "not_admin" : connect.status()[0].error?.includes(status === "offline" ? "network error" : "429"))
     assert.equal(ends, turns.length)
     assert.equal(reads, 2)
   })

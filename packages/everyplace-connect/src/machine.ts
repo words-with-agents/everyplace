@@ -990,11 +990,15 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       // Older apps reject the entire read if a project contains a slash, but ignore unknown parameters.
       for (const project of projectNames((await host.projects?.()) ?? [])) query.append(project.includes("/") ? "repo" : "project", project)
     }
+    let endError: Error | undefined
     if (pollLong) {
       // Transient failures retry next turn. Loss of permission stops even an open poll.
       tellEnds = () => {
         telling = telling.then(flushEnds).catch((error) => {
-          if (!error?.halt) return
+          if (!error?.halt) {
+            endError ??= error
+            return
+          }
           endHalt = error
           poll?.abort()
         })
@@ -1011,6 +1015,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       poll = undefined
       if (!res) {
         await telling
+        if (endError) throw endError
         if (refused) throw refused
         return undefined
       }
@@ -1039,9 +1044,10 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       const sessions = new Map<unknown, ParsedItem[]>()
       for (const raw of page.events) {
         const parsed = v.safeParse(FeedEventSchema, raw)
-        if (parsed.success) {
-          if (seen.has(parsed.output.id)) continue
-          seen.add(parsed.output.id)
+        const id = parsed.success ? parsed.output.id : (raw as { id?: unknown } | null)?.id
+        if (typeof id === "string") {
+          if (seen.has(id)) continue
+          seen.add(id)
         }
         const key = parsed.success ? (parsed.output.session ?? parsed.output.dropId) : raw
         const item: ParsedItem = parsed.success ? { ok: true, event: parsed.output } : { ok: false, raw }
@@ -1085,6 +1091,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       page = await readPage(poll)
     }
     await telling
+    if (endError) throw endError
     if (refused) throw refused
     backoff = 0
     return 0
