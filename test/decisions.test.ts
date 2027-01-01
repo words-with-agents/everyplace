@@ -1,11 +1,14 @@
 import assert from "node:assert/strict"
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import fs, { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough, Readable } from "node:stream"
 import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
+// @ts-expect-error plain JavaScript package
+import { decisionReport } from "../cli/src/usage/decisions.mjs"
 
 const id = (n: number) => n.toString(16).padStart(64, "0")
 const at = Date.now() - 10_000
@@ -49,7 +52,7 @@ function fixture(t: TestContext) {
     const { error, result } = JSON.parse(text)
     return error ?? (result.isError ? result.structuredContent.failure : JSON.parse(result.content[0].text))
   }
-  return { pair, server, report, mcp, append, file }
+  return { data, pair, server, report, mcp, append, file }
 }
 
 test("decisions count stages once per round and match delayed responses by receipt", async t => {
@@ -147,4 +150,60 @@ test("incremental decision cache resets on truncation, same-inode replacement, r
   // File removal returns empty counts.
   rmSync(file)
   assert.deepEqual(await report(), empty)
+})
+
+test("a report kept up to date by appends matches one read from scratch", t => {
+  const { data, append, file } = fixture(t)
+  const copy = fixture(t)
+  const fresh = () => {
+    rmSync(copy.file, { force: true })
+    decisionReport(copy.data, "studio") // forgets the earlier read
+    writeFileSync(copy.file, readFileSync(file))
+    return decisionReport(copy.data, "studio")
+  }
+  const check = (label: string) => {
+    const expected = fresh()
+    assert.deepEqual(decisionReport(data, "studio"), expected, label)
+    return expected
+  }
+  append()
+  assert.deepEqual(check("empty file"), empty)
+
+  const stages = ["delivered", "answered", "resumed", "rescued", "superseded", "resolved", "duplicate", "missing_context"]
+  let seed = 7
+  const random = (below: number) => {
+    seed = (seed * 1103515245 + 12345) % 2 ** 31
+    return Math.floor(seed / 65536) % below
+  }
+  for (let step = 0; step < 600; step++) {
+    const stage = stages[random(stages.length)]!
+    const receipt = stage === "answered" || stage === "resumed" || (stage === "superseded" && random(2)) ? random(4) : undefined
+    // Few decisions and events, so rounds overlap and events repeat.
+    append(row(random(8), random(400), stage, receipt))
+    if (step % 11 === 0) appendFileSync(file, "not json\nnull\n{}\n")
+    if (step % 150 === 149) writeFileSync(file, JSON.stringify(row(1, step, "delivered")) + "\n")
+    check(`step ${step}`)
+  }
+  writeFileSync(file, "")
+  assert.deepEqual(check("cleared file"), empty)
+})
+
+test("a read that fails after counting new decisions does not lose or repeat them", t => {
+  const { data, append } = fixture(t)
+  append(row(1, 1, "delivered"))
+  decisionReport(data, "studio")
+  append(row(2, 2, "delivered"), row(1, 3, "answered", 41))
+  const { closeSync } = fs
+  const close = t.mock.method(fs, "closeSync", (fd: number) => {
+    closeSync(fd)
+    throw new Error("disk error")
+  })
+  syncBuiltinESMExports()
+  try {
+    assert.throws(() => decisionReport(data, "studio"), /disk error/)
+  } finally {
+    close.mock.restore()
+    syncBuiltinESMExports()
+  }
+  assert.deepEqual(decisionReport(data, "studio"), { ...empty, delivered: 2, answered: 1, awaitingAnswer: 1, awaitingResumption: 1 })
 })
