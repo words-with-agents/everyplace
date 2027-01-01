@@ -662,6 +662,10 @@ async function runConcurrent<T>(
   const outcomes = await Promise.allSettled(
     Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, run),
   )
+  throwFailure(outcomes)
+}
+
+function throwFailure(outcomes: PromiseSettledResult<unknown>[]) {
   const failures = outcomes.filter((outcome) => outcome.status === "rejected")
   const rejection = failures.find((failure) => failure.reason?.halt) ?? failures[0]
   if (rejection) throw rejection.reason
@@ -928,12 +932,12 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
     syncRoom()
     // An acknowledgement the app refuses holds up neither the others nor the read. The turn fails at its end, so the retry backs off.
     let refused: AckRefused | undefined
+    const rememberRefusal = (error: unknown) => {
+      if (!(error instanceof AckRefused)) throw error
+      refused ??= error
+    }
     const flush = async <T>(items: readonly T[], worker: (item: T) => Promise<void>) => {
-      const attempt = (item: T) =>
-        worker(item).catch((error) => {
-          if (!(error instanceof AckRefused)) throw error
-          refused ??= error
-        })
+      const attempt = (item: T) => worker(item).catch(rememberRefusal)
       try {
         await runConcurrent(items, CONNECT_CONCURRENCY, attempt, () => signal.aborted)
       } finally {
@@ -953,7 +957,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
         continue
       }
       pendingStarts.delete(key)
-      await handle(pending.event, send, signIn, settings, pending.result)
+      await handle(pending.event, send, signIn, settings, pending.result).catch(rememberRefusal)
     }
     await flush(ready(), (entry) => drain(entry, send, signIn))
     // The app accepts an end only after it has recorded the wake, even if the turn finished during a failed save.
@@ -1063,14 +1067,13 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
             checkConnection()
             const latest = readSettings()
             if (signal.aborted || !latest?.enabled) return false
-            if (item.ok) await handle(item.event, send, signIn, latest)
-            else await refuse(item.raw, send)
+            if (item.ok) await handle(item.event, send, signIn, latest).catch(rememberRefusal)
+            else await refuse(item.raw, send).catch(rememberRefusal)
           }
           return true
         }),
       )
-      const failure = outcomes.find((outcome) => outcome.status === "rejected")
-      if (failure) throw failure.reason
+      throwFailure(outcomes)
       if (outcomes.some((outcome) => outcome.status === "fulfilled" && !outcome.value)) return idleMs
       const advanced = page.cursor > cursor
       cursor = Math.max(cursor, page.cursor)

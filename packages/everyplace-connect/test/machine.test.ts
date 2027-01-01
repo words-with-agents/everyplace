@@ -1180,3 +1180,26 @@ for (const status of [403, 429]) {
     assert.equal(reads, 2)
   })
 }
+
+test("a refused wake acknowledgement leaves the rest of its session in order on the same page", async (t) => {
+  const { dir } = leftover(t, "https://app.test", {})
+  const app = refusing(t, 429, ["first"], [queued("first", "claude:abc", 1), queued("second", "claude:abc", 2)])
+  const { host, sent } = fakeHost()
+  const connect = run(t, dir, host, { backoffMs: 60_000 })
+  await until(() => connect.status()[0].error?.includes("429"))
+  assert.deepEqual(sent, ["first"])
+  assert.deepEqual(app.of("second").map((ack) => ack.status), ["queued"])
+})
+
+test("a network error in one session can't hide a concurrent permission failure on the page", async (t) => {
+  const { dir } = leftover(t, "https://app.test", {})
+  const events = [queued("first", "claude:a", 1), queued("second", "claude:b", 2)]
+  t.mock.method(globalThis, "fetch", async (input: URL, init: RequestInit) => {
+    if (input.pathname === FEED_PATH) return Response.json({ events, cursor: 2 })
+    if (input.pathname !== `${FEED_PATH}/ack`) return new Response(null, { status: 204 })
+    if (JSON.parse(String(init.body)).id === "first") throw new TypeError("offline")
+    return new Response(null, { status: 403 })
+  })
+  const connect = run(t, dir, fakeHost(["claude:a", "claude:b"]).host, { backoffMs: 60_000 })
+  await until(() => connect.status()[0].stopped === "not_admin")
+})
