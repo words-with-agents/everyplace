@@ -272,7 +272,7 @@ const refusals: [what: string, file: string, props: object, modules: object, act
   ["script or instruction read", "ItemsView.vue", { kind: "instruction", workspace: profile }, {}, page => { page.selectedId!.value = "i"; return page.ensureBody!(deferred as never) }, page => page.loadItemError!.value],
   ["skill read", "SkillsView.vue", { workspace: { ...profile, items: [{ ...deferred, kind: "skill" }] }, adding: false }, skillModules, page => { page.selection!.value = "i"; return page.ensureItem!(deferred as never) }, page => page.loadItemError!.value],
   ["item removal", "ItemEditor.vue", { workspace: profile, item: deferred }, {}, page => page.remove!()],
-  ["read confirmation", "ConnectionsView.vue", { workspace: profile, inventory: [], rows: [], catalogStatus: "idle" }, { "~/utils/connection-migration": connectionMigration }, page => { page.verification!.value = { workspaceId: "ws", report: {} }; return page.confirmRead!() }],
+  ["read confirmation", "ConnectionsView.vue", { workspace: profile, catalogStatus: "idle" }, { "~/utils/connection-migration": connectionMigration }, page => { page.verification!.value = { workspaceId: "ws", report: {} }; return page.confirmRead!() }],
   ["chat setup read", "ChatSetup.vue", { workspace: profile, item: deferred }, { "~~/shared/chat": { chats: {}, chatPrompt() {}, claudeConnector: "" } }, page => { page.selected!.value = ["i"]; page.destination!.value = "claude"; return page.hydrateSelected!() }, page => page.loadError!.value],
 ]
 for (const [what, file, props, modules, act, shown] of refusals)
