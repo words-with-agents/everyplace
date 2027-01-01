@@ -744,7 +744,12 @@ test("an event added while a read claims from the store wakes it at once", async
       return found
     },
   }
-  const app = createConnectApp({ store: late, authenticate: () => "ada" })
+  const { channel } = fakeChannel()
+  const app = createConnectApp({
+    store: late,
+    authenticate: () => "ada",
+    channel: { ...channel, connections() { throw new Error("unexpected connection check") } },
+  })
   let status = 0
   const pending = read(app, { wait: 1 }).then((result) => (status = result.status))
   await flush()
@@ -752,6 +757,24 @@ test("an event added while a read claims from the store wakes it at once", async
   await advance(1000)
   await pending
   assert.equal(early, 200)
+})
+
+test("aborting while a claim is pending makes the notice immediately available again", async () => {
+  const controller = new AbortController()
+  const store = memoryStore()
+  const late: ConnectStore = {
+    ...store,
+    async update(owner, match, patch) {
+      const updated = await store.update(owner, match, patch)
+      if (patch.takenBy) controller.abort()
+      return updated
+    },
+  }
+  const app = createConnectApp({ store: late, authenticate: () => "ada" })
+  await app.add(comment("m1"))
+  const request = new Request(`${ORIGIN}/api/agent/feed?after=0&wait=10`, { signal: controller.signal })
+  assert.equal((await app.feed(request)).status, 204)
+  assert.equal((await read(app, { after: 1 })).body.events.length, 1)
 })
 
 test("aborting during the retry lookup leaves the event for the next read", async () => {

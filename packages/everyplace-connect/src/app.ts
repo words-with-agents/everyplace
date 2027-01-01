@@ -173,6 +173,14 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
       .map((notice) => notice.id)
     if (!ids.length || signal.aborted) return []
     const taken = await store.update(owner, { ...due, ids }, { takenAt: now, takenBy: listener })
+    if (signal.aborted && taken.length) {
+      // Keep retries visible past the cursor, without releasing a newer claim by the same listener.
+      const released = await store.update(owner, {
+        ids: taken.map((notice) => notice.id), status: ["sent"], takenBy: listener, takenBefore: now,
+      }, { takenAt: now - RESEND_MS, takenBy: null })
+      if (released.length) wake(owner)
+      return []
+    }
     return taken.sort((a, b) => a.seq - b.seq)
   }
 
@@ -239,7 +247,7 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
           left = until - Date.now()
           if (left <= 0 || request.signal.aborted) return new Response(null, { status: 204, headers })
           // With a socket open, the room tells the machine about events other workers add, so only this process's wake counts.
-          pushed = (await connections(owner)) > 0
+          pushed = !changed && (await connections(owner)) > 0
         } finally {
           off()
         }
