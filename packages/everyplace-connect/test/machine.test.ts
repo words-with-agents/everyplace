@@ -606,7 +606,7 @@ test("ready drains and ended turns run with bounded concurrency 6 while keeping 
   assert.equal(new Set(sent2).size, 12)
 })
 
-const queued = (id: string, session: string, seq = 1) => ({
+const queued = (id: string, session: string | null, seq = 1) => ({
   seq, id, kind: "comment", dropId: `d-${id}`, version: 1, messageId: `m-${id}`, session, createdAt: new Date().toISOString(),
 })
 
@@ -976,6 +976,35 @@ test("an ended turn waits while the app refuses the acknowledgement of the same 
   app.heal()
   await until(() => app.of("a").some((ack) => ack.status === "ended"))
   assert.deepEqual(app.of("a").filter((ack) => ack.ok).map((ack) => ack.status), ["delivered", "ended"])
+})
+
+test("a comment routed by reuse waits behind a refused queued wake", async (t) => {
+  const session = "claude:abc"
+  const { dir } = leftover(t, "https://app.test", { queue: [waitingWake("first", session)] })
+  const app = refusing(t, 500, ["first"], [queued("second", null, 2)])
+  const { host, sent } = fakeHost()
+  run(t, dir, {
+    ...host,
+    async send(event, context) {
+      if (!event.session && context.busy(session)) return { status: "queued", via: "claude", session }
+      return host.send({ ...event, session }, context)
+    },
+  })
+  await until(() => app.of("second").length === 1)
+  assert.deepEqual(app.of("second").map((ack) => ack.status), ["queued"])
+  assert.deepEqual(sent, [])
+})
+
+test("a failed queue save preserves a concurrent permission failure", async (t) => {
+  const pending = ["first", "second"].map((id) => ({ id, status: "failed" }))
+  const { dir } = leftover(t, "https://app.test", { pending })
+  const disk = watchQueue(t)
+  disk.limit = 0
+  refusing(t, 403, ["first"])
+  const connect = run(t, dir, fakeHost().host, { backoffMs: 60_000 })
+  await until(() => connect.status()[0].error)
+  assert.ok(disk.failures > 0)
+  assert.equal(connect.status()[0].stopped, "not_admin")
 })
 
 test("a new wake goes behind one of its session that the app won't let go yet", async (t) => {

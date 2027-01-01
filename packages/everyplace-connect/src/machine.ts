@@ -745,6 +745,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
   }
   const woken = new Map<string, { turn: Turn; ended: Promise<boolean> }>()
   const blocked = new Set<string>()
+  const busy = (session: string) => blocked.has(session) || queue.some((entry) => entry.session === session)
   const hold = (session: string, ended: Promise<boolean>) => {
     blocked.add(session)
     void ended.finally(() => blocked.delete(session))
@@ -770,7 +771,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
     origin,
     account: signIn,
     queued,
-    busy: (session) => blocked.has(session),
+    busy: queued ? (session) => blocked.has(session) : busy,
     onTurn: (turn, ended) => woken.set(id, { turn, ended }),
   })
 
@@ -938,11 +939,10 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
     }
     const flush = async <T>(items: readonly T[], worker: (item: T) => Promise<void>) => {
       const attempt = (item: T) => worker(item).catch(rememberRefusal)
-      try {
-        await runConcurrent(items, CONNECT_CONCURRENCY, attempt, () => signal.aborted)
-      } finally {
-        if (batchDirty) await persist()
-      }
+      // Save successful changes even on failure, without masking a halt if the save also fails.
+      const outcomes = await Promise.allSettled([runConcurrent(items, CONNECT_CONCURRENCY, attempt, () => signal.aborted)])
+      if (batchDirty) outcomes.push(...await Promise.allSettled([persist()]))
+      throwFailure(outcomes)
     }
     await flush([...pendingAcks.values()], async (ack) => {
       await (await post(ack, send)).body?.cancel()
@@ -1095,7 +1095,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
     if (session !== null) {
       if (!(await host.find(session))) return { status: "elsewhere", session }
       // A wake the app won't let go yet still goes before this one.
-      if (blocked.has(session) || queue.some((entry) => entry.session === session)) return { status: "queued", via: session.split(":")[0], session }
+      if (busy(session)) return { status: "queued", via: session.split(":")[0], session }
     }
     return host.send(event, context(event.id, signIn))
   }
