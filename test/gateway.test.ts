@@ -2414,12 +2414,21 @@ test("a computer with no connections of its own reads online services", async t 
     assert.equal(incomplete.isError, true)
     assert.match(incomplete.content[0].text, /outcome is unknown/)
   }
-  const empty = await read({})
-  assert.equal(empty.isError, true)
-  assert.match(empty.content[0].text, /outcome is unknown/)
+  for (const result of [{}, { structuredContent: {} }, { content: [null] }, { content: [{ type: "text" }] }, { content: [], structuredContent: [] }]) {
+    const incomplete = await read(result)
+    assert.equal(incomplete.isError, true)
+    assert.match(incomplete.content[0].text, /outcome is unknown/)
+  }
   assert.match((await ask("read_service", { service: "sv_1", tool: "find_notes" }, () => new Response("{"))).content[0].text, /outcome is unknown/)
   assert.match((await ask("search_services", { query: "notes" }, interrupted)).content[0].text, /Retry once/)
   assert.match((await ask("search_services", { query: "notes" }, timeout)).content[0].text, /Retry once/)
+  const changed = await ask("read_service", { service: "sv_1", tool: "find_notes" }, () => {
+    rmSync(join(env.EVERYPLACE_HOME, "config.json"))
+    return Response.json({ status: "done", result: { content: [{ type: "text", text: "Milk" }] } })
+  })
+  assert.equal(changed.isError, true)
+  assert.match(changed.content[0].text, /outcome is unknown/)
+  assert.doesNotMatch(JSON.stringify(changed), /Milk/)
 })
 
 test("list_computers reads current preferences only for the paired profile and never controls a desktop", async t => {

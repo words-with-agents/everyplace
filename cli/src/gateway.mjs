@@ -574,13 +574,30 @@ async function readOne(invoke, target, input, step, subject) {
   return structuredJson !== undefined ? { result: read.result, structuredJson } : { result: read.result }
 }
 
+function serviceContentBlock(block) {
+  if (!isRecord(block)) return false
+  switch (block.type) {
+    case "text": return typeof block.text === "string"
+    case "audio":
+    case "image": return typeof block.data === "string" && typeof block.mimeType === "string"
+    case "resource_link": return typeof block.uri === "string" && typeof block.name === "string"
+    case "resource": {
+      const { resource } = block
+      return isRecord(resource) && typeof resource.uri === "string"
+        && (typeof resource.text === "string" || typeof resource.blob === "string")
+    }
+    default: return false
+  }
+}
+
 // What an online service answered goes through the same checks as what a local connection answers.
 function serviceReply(name, tool, answer) {
   if (!isRecord(answer)) throw new UnreadableAnswer()
   if (["done", "failed"].includes(answer.status)) {
     if (!isRecord(answer.result)) throw new UnreadableAnswer()
     const { content, structuredContent } = answer.result
-    if (!Array.isArray(content) && !isRecord(structuredContent)) throw new UnreadableAnswer()
+    if (!Array.isArray(content) || !content.every(serviceContentBlock)
+      || (structuredContent !== undefined && !isRecord(structuredContent))) throw new UnreadableAnswer()
     const read = toolResult({ name: tool, server: {} }, {}, content, structuredContent)
     if (!read || (!read.screened && resultContainsSecret(read.result))) return sensitive
     return { result: { ...read.result, ...(answer.status === "failed" && { isError: true }) } }

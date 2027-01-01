@@ -1070,7 +1070,13 @@ export async function main(argv, { env = process.env, log = console.log, input =
           checks.checkPairing(config, true)
           // One use can list the tools of a service first, so it gets as long as a local connection. It is not repeated.
           const answer = await post(config.server, "/api/device/services", { tool, input: args }, config.token, "error", AbortSignal.timeout(45_000))
-          checks.checkPairing(config, true)
+          try {
+            checks.checkPairing(config, true)
+          } catch (error) {
+            // The service may have run the tool, but this pairing can no longer see its answer.
+            if (tool === "read_service") throw new UnreadableAnswer()
+            throw error
+          }
           return answer
         }
       }
