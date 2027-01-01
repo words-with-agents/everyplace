@@ -837,9 +837,10 @@ test("daily_summary and daily_tokens match raw events across ranges, mutations, 
   await collect({ home, data, now: NOW })
   assertParity("after-day-move")
 
-  // External INSERT, UPDATE, and DELETE on events each invalidate daily_cache_ok via trigger,
+  // Legacy cache versions and external event mutations invalidate the daily cache,
   // read-only queries seamlessly fall back to raw events, and next write-open rebuilds.
   for (const [op, mutation] of [
+    ["legacy-attribution", "DELETE FROM daily_summary; UPDATE meta SET value = '1' WHERE key = 'daily_cache_ok'"],
     ["insert-null-server-and-null-tokens", `
       INSERT INTO events (id, source, kind, name, server, ts, end_ts, duration_ms, error)
         VALUES ('ext-tool', 'proxy', 'tool', 'Instant', NULL, ${d2 + 3000}, ${d2 + 3500}, NULL, 1);
@@ -851,7 +852,7 @@ test("daily_summary and daily_tokens match raw events across ranges, mutations, 
   ] as const) {
     const ext = new DatabaseSync(dbPath)
     ext.exec(mutation)
-    assert.equal(dailyCacheReady(ext), false, `trigger must clear daily_cache_ok on ${op}`)
+    assert.equal(dailyCacheReady(ext), false, `cache must be invalid on ${op}`)
     ext.close()
     assertParity(`external-${op}-readonly-fallback`)
     // Next write-mode open rebuilds and re-enables the cache.
@@ -1579,7 +1580,7 @@ test("usageCosts matches raw events across all groupBy modes, mutations, trigger
   for (const [labelTag, sqlText] of mutations) {
     const ext = new DatabaseSync(dbPath)
     ext.exec(sqlText)
-    assert.equal(dailyCacheReady(ext), false, `trigger must clear daily_cache_ok on ${labelTag}`)
+    assert.equal(dailyCacheReady(ext), false, `cache must be invalid on ${labelTag}`)
     ext.close()
     await checkAllModes(`readonly-fallback-${labelTag}`, true)
     openUsage(data).close()
@@ -1752,7 +1753,8 @@ test("a project found late reaches the session's later days", async t => {
     add("b", 1, { tool })
     await check()
     add("c", 2, { project: "alpha", tool })
-    const { days } = await check()
+    const { days, rebuilds } = await check()
+    assert.equal(rebuilds, 0)
     assert.deepEqual(days, { [`${date(3)} alpha`]: 1, [`${date(2)} alpha`]: 1, [`${date(1)} alpha`]: 1 })
   }
 })

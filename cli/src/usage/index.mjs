@@ -928,7 +928,8 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
           INSERT INTO _daily_moved VALUES (coalesce(old.ts, old.end_ts) / 86400000);
         END;
         CREATE TEMP TRIGGER IF NOT EXISTS _session_project_changed AFTER UPDATE OF project ON session_state
-        WHEN old.project IS NOT new.project
+        -- The collector tracks NULL-to-project changes by session day range.
+        WHEN old.project IS NOT NULL AND old.project IS NOT new.project
         BEGIN
           INSERT INTO _daily_moved VALUES (-1);
         END;
