@@ -47,6 +47,7 @@ const ALREADY_RUNNING = "everyplace link serve is already running."
 // It answers in milliseconds, but sync --watch may be the one serving, and a gh or t3 command it runs can hold it for 30 s.
 const CONTROL_ANSWER_MS = 40_000
 const NO_ANSWER = `everyplace link serve did not answer in ${CONTROL_ANSWER_MS / 1000} seconds. Restart it, or sync --watch if that serves this computer.`
+const UNREADABLE = "everyplace link serve sent an answer that could not be read. Restart it, or sync --watch if that serves this computer."
 const LOCAL_ORIGIN = /^http:\/\/localhost:\d+$/
 
 /** True for an origin a page may reach the machine from: http on a localhost port, or one exact https origin. */
@@ -72,10 +73,15 @@ function callControl(socketPath, method, path, body) {
     const fail = error => reject(signal.aborted ? new Error(NO_ANSWER) : error)
     const req = request({ socketPath, method, path, signal, headers: { "content-type": "application/json" } }, (res) => {
       let text = ""
+      res.setEncoding("utf8")
       res.on("data", chunk => { text += chunk })
       res.on("error", fail)
       res.on("end", () => {
-        const answer = JSON.parse(text)
+        let answer
+        try {
+          answer = JSON.parse(text)
+        } catch {}
+        if (!answer || typeof answer !== "object" || Array.isArray(answer)) return reject(new Error(UNREADABLE))
         if (res.statusCode === 200) resolve(answer)
         else reject(new Error(answer.error))
       })
@@ -85,10 +91,10 @@ function callControl(socketPath, method, path, body) {
   })
 }
 
-/** Whether a `link serve` runs. A stuck one still owns the port and the tunnel, so it throws instead of answering no. */
+/** Whether a `link serve` runs. Only a socket nobody listens on means no: a stuck or unreadable one still owns the port and the tunnel, so it throws. */
 const answers = socketPath => callControl(socketPath, "GET", "/list").then(() => true, (error) => {
-  if (error.message === NO_ANSWER) throw error
-  return false
+  if (error.code === "ECONNREFUSED" || error.code === "ENOENT") return false
+  throw error
 })
 
 /** Rejects as the endpoint's own listen would while another process holds `port`, before a start reads, joins or writes anything for it. */
@@ -149,6 +155,7 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
   }
   const server = createServer((req, res) => {
     let text = ""
+    req.setEncoding("utf8")
     req.on("data", chunk => { text += chunk })
     req.on("end", async () => {
       try {

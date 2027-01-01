@@ -4,7 +4,7 @@
  * and keep the latest approval requirement for each outstanding request.
  */
 import type { HarnessEvent, Turn } from "./index.js"
-import { count, eventQueue, object, string, type OpenOptions } from "./shared.js"
+import { count, detachedSuffix, eventQueue, object, string, type OpenOptions } from "./shared.js"
 import type { Frame } from "./stdio-rpc.js"
 
 type Command = (method: string, params: object) => Promise<Frame>
@@ -211,7 +211,7 @@ export function museTurn(sessionId: string, id: string, command: Command, option
       }
       else {
         const full = itemText(item)
-        suffix = full.slice(prevLen)
+        suffix = detachedSuffix(full, prevLen)
         textLengths.set(key, full.length)
       }
       if (!suffix) return

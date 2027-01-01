@@ -128,7 +128,7 @@ function taskMetaRowsQuery(db: Db, workspaceId: string) {
 
 function topTaskRunsSubquery(db: Db) {
   const recent = alias(deliveries, "recent")
-  return db.select({ rowid: sql`"recent"."rowid"` }).from(recent)
+  return db.select({ rowid: sql`"recent"."rowid"`.as("id") }).from(recent)
     .where(eq(recent.webhookId, webhooks.id))
     .orderBy(desc(recent.at))
     .limit(RUNS_LISTED)
@@ -141,8 +141,11 @@ function taskRunsQuery(db: Db, workspaceId: string) {
     outcome: deliveries.outcome, state: deliveries.state, machineId: deliveries.machineId, runner: deliveries.runner,
     sessionId: deliveries.sessionId, detail: deliveries.detail, claimedAt: deliveries.claimedAt, finishedAt: deliveries.finishedAt,
   }).from(webhooks)
-    .innerJoin(deliveries, sql`${deliveries}."rowid" in (${topRuns})`)
-    .where(tasksIn(workspaceId))
+    // These cross joins fix the order: tasks, their newest runs, then each run by rowid. With `rowid IN (...)`, statistics
+    // from when the table was small made SQLite read the whole table for every task. Sorting by rowid keeps tied runs in order.
+    .crossJoin(sql`json_each((SELECT json_group_array("id") FROM (SELECT "id" FROM (${topRuns}) ORDER BY "id"))) AS "top"`)
+    .crossJoin(deliveries)
+    .where(and(sql`${deliveries}."rowid" = "top"."value"`, tasksIn(workspaceId)))
 }
 
 function taskRunSummaryQuery(db: Db, workspaceId: string) {
@@ -151,8 +154,9 @@ function taskRunSummaryQuery(db: Db, workspaceId: string) {
     taskId: webhooks.id,
     versions: deliveryVersionsSql(deliveries, sql`${deliveries.claimedAt}`),
   }).from(webhooks)
-    .innerJoin(deliveries, sql`${deliveries}."rowid" in (${topRuns})`)
-    .where(tasksIn(workspaceId))
+    .crossJoin(sql`json_each((SELECT json_group_array("id") FROM (SELECT "id" FROM (${topRuns}) ORDER BY "id"))) AS "top"`)
+    .crossJoin(deliveries)
+    .where(and(sql`${deliveries}."rowid" = "top"."value"`, tasksIn(workspaceId)))
     .groupBy(webhooks.id)
     .orderBy(asc(webhooks.id))
 }

@@ -747,8 +747,10 @@ async function probe(rows, call) {
 
 function compare(workspace, configured, runtime) {
   const seen = new Set()
+  const byName = new Map()
+  for (const server of configured) if (!byName.has(server.name)) byName.set(server.name, server)
   const servers = runtime.map(live => {
-    const server = configured.find(entry => entry.name === live.name)
+    const server = byName.get(live.name)
     if (server) seen.add(server)
     const url = live.httpUrl ? new URL(live.httpUrl) : null
     const hint = live.httpUrl === undefined && server?.transport.url ? new URL(server.transport.url) : null
@@ -761,16 +763,18 @@ function compare(workspace, configured, runtime) {
   for (const server of configured) {
     if (!seen.has(server)) servers.push({ server, url: server.transport.url ? new URL(server.transport.url) : null })
   }
+  const byUrl = Map.groupBy(servers, entry => entry.url?.href)
+  const byHint = new Map()
+  for (const entry of servers) if (entry.hint && !byHint.has(entry.hint.href)) byHint.set(entry.hint.href, entry)
   const matches = new Set()
   const connections = []
   const names = workspace.map(row => row.name)
-  const addKey = registrationKeys(names, new Set(configured.map(server => server.name)))
+  const addKey = registrationKeys(names, byName)
   for (const { name, url } of workspace) {
     const target = new URL(url)
-    const registrations = servers.filter(entry => entry.url?.href === target.href)
+    const registrations = byUrl.get(target.href) ?? []
     if (!registrations.length) {
-      const hinted = servers.find(entry => entry.hint?.href === target.href)
-      connections.push(describe(name, hinted?.server, null, target, addKey(name)))
+      connections.push(describe(name, byHint.get(target.href)?.server, null, target, addKey(name)))
     }
     for (const entry of registrations) {
       matches.add(entry)

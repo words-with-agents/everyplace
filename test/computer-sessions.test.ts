@@ -7,7 +7,7 @@ import { compileScript, parse } from "vue/compiler-sfc"
 import type { ComputerSession } from "../shared/computer-activity.ts"
 import * as usageView from "../shared/usage-view.ts"
 import * as computerSessions from "../app/utils/computer-sessions.ts"
-import { sessionHistory, sessionTrack } from "../app/utils/computer-sessions.ts"
+import { sessionDay, sessionHistory, sessionTrack, startsSessionDay } from "../app/utils/computer-sessions.ts"
 
 const now = Date.parse("2026-03-01T01:00Z")
 const hour = 3_600_000
@@ -342,4 +342,22 @@ test("ComputerActivity and ComputerHistory skip sessionHistory on 15s ticks and 
     sessionDayCalls < sessions.length,
     `search keystrokes should not run sessionDay per session row (got ${sessionDayCalls} calls for ${sessions.length} sessions)`,
   )
+})
+
+test("a date goes above the first session of each UTC day, as the written dates say", () => {
+  const at = (updatedAt: number) => ({ ...session(0, 0), updatedAt })
+  const starts = (...times: number[]) => times.map((_, index) => startsSessionDay(times.map(at), index))
+  const midnight = Date.parse("2027-01-01T00:00:00Z")
+  assert.deepEqual(starts(midnight + 1, midnight, midnight - 1, midnight - 86_400_000, midnight - 86_400_001), [true, false, true, false, true])
+  assert.deepEqual(starts(1, 0, -1, -86_400_000, -86_400_001), [true, false, true, false, true], "dates before 1970")
+  assert.deepEqual(starts(midnight, midnight - 365 * 86_400_000), [true, true], "the same day of another year")
+
+  const edges = ["1969-12-31", "1970-01-01", "2024-02-29", "2024-03-01", "2026-03-29", "2027-01-01"]
+    .flatMap(day => [-1, 0, 1, 43_200_000, 86_399_999].map(offset => at(Date.parse(day) + offset)))
+  for (const a of edges) {
+    for (const b of edges) assert.equal(startsSessionDay([a, b], 1), sessionDay(a) !== sessionDay(b), `${a.updatedAt} ${b.updatedAt}`)
+  }
+  // A time that is no date reaches the heading, which refuses to write it.
+  assert.equal(startsSessionDay([at(midnight), at(Number.NaN)], 1), true)
+  assert.throws(() => sessionDay(at(Number.NaN)), RangeError)
 })

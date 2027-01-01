@@ -11,9 +11,10 @@ import { drizzle } from "drizzle-orm/node-sqlite"
 import { betterAuth } from "better-auth"
 import { makeSignature } from "better-auth/crypto"
 import { drizzleAdapter } from "better-auth/adapters/drizzle"
-import { authSchema, deviceCode } from "../server/databases/default/auth.ts"
+import { authSchema, deviceCode, user } from "../server/databases/default/auth.ts"
 import { apiKeys, type MachineKeys } from "../server/utils/machine-keys.ts"
 import { BundlePeer, BundleTicket, PairBody, SyncBody } from "../server/utils/everyplace-schemas.ts"
+import { skillLibrary } from "../server/utils/skill-library.ts"
 import { claimDeliveries, DeviceHooksBody, reportDelivery } from "../server/utils/webhooks.ts"
 import { restrictToSkills, issueBundleTicket, verifyBundlePeer, bindDevice, claimDevice, createWorkspace, initializeWorkspaces, deleteMachine, deviceSync, machineFromToken, type Db } from "../server/utils/everyplace.ts"
 
@@ -58,6 +59,43 @@ export function testD1(before = async () => {}) {
     }
   }
   return { db: drizzleD1({ prepare, batch } as unknown as Parameters<typeof drizzleD1>[0]) as Db, sqlite }
+}
+
+/** Production's D1 driver with its trips, the bytes it returned and the bytes it was sent. `before` runs ahead of each trip. */
+export async function measuredD1() {
+  const seen = { trips: 0, read: 0, sent: 0, statements: [] as string[], before: undefined as ((trip: number) => unknown) | undefined }
+  const { db, sqlite } = testD1(async () => {
+    seen.trips++
+    await seen.before?.(seen.trips)
+  })
+  const prepare = sqlite.prepare.bind(sqlite)
+  sqlite.prepare = (query: string) => {
+    const statement = prepare(query)
+    const all = statement.all.bind(statement) as (...params: SQLInputValue[]) => Record<string, unknown>[]
+    statement.all = ((...params: SQLInputValue[]) => {
+      const rows = all(...params)
+      seen.statements.push(query)
+      seen.read += JSON.stringify(rows).length
+      seen.sent += params.reduce<number>((sum, value) => sum + String(value).length, 0)
+      return rows
+    }) as typeof statement.all
+    return statement
+  }
+  const track = async <T>(run: () => T, before = (_trip: number): unknown => undefined) => {
+    Object.assign(seen, { trips: 0, read: 0, sent: 0, statements: [], before })
+    try {
+      return { result: await run(), ...seen, statements: [...seen.statements] }
+    } finally {
+      seen.before = undefined
+    }
+  }
+  const account = async (id: string) => {
+    const email = `${id}@example.test`
+    await db.insert(user).values({ id, name: id, email, emailVerified: true })
+    const { id: workspace } = await createWorkspace(db, id, "Work")
+    return { id, workspace, library: await skillLibrary(db, id, workspace, { email, emailVerified: true }) }
+  }
+  return { db, sqlite, track, account, prepare }
 }
 
 /** A database with the migrations before `migration` applied; `migrate()` applies the rest, as a deploy does. */

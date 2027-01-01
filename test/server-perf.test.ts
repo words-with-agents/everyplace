@@ -27,7 +27,7 @@ import { actionsAccess } from "../server/utils/teleproxy-actions.ts"
 import { manageReader, teleproxySummaryResponse } from "../server/utils/teleproxy-reader.ts"
 import { HistoryQuery, workspaceHistoryPage } from "../server/utils/history.ts"
 import { claimDeliveries, claimDeliveriesFromToken, createWebhook, listWebhooks, receiveWebhook, reportDeliveryFromToken, waitingDeliveries } from "../server/utils/webhooks.ts"
-import { createTask, listTasks } from "../server/utils/tasks.ts"
+import { createTask, listTasks, listTasksResponse } from "../server/utils/tasks.ts"
 import { agentLibrary, setAgentAccess } from "../server/utils/agent-library.ts"
 import { agentMcp, type BuiltInSkill } from "../server/utils/agent-mcp.ts"
 import { operationUser } from "../server/utils/operation-user.ts"
@@ -971,6 +971,75 @@ test("workspaceActions reads each action by rowid when the statistics date from 
     assert.ok(plan.some(step => step.startsWith("SEARCH a2 USING COVERING INDEX computer_actions_machine_at_id_idx (machine_id=?")
       || (query.kind && step.startsWith("SEARCH a2 USING INDEX computer_actions_machine_at"))), `${label}: ${plan.join(" | ")}`)
     assert.ok(!plan.some(step => /^SCAN (computer_actions|a2)/.test(step)), `${label}: ${plan.join(" | ")}`)
+  }
+})
+
+test("listTasks reads each run by rowid when the statistics date from a tiny table", async () => {
+  const logged: { sql: string; params: unknown[] }[] = []
+  const db = testDb({ logQuery(sql, params) { logged.push({ sql, params }) } })
+  const sqlite = sqliteClient(db)
+  const { d1Like } = trackedBatches(db)
+  const now = Date.parse("2026-12-20T12:00:00Z")
+  sqlite.exec("INSERT INTO workspaces (id, user_id, name, created_at) VALUES ('ws_p', 'owner', 'P', 1), ('ws_o', 'other', 'O', 1)")
+  const addTask = sqlite.prepare(`INSERT INTO webhooks (id, workspace_id, name, token_hash, prompt, provider, model, options, project, filters, max_per_hour, max_age_seconds, created_at, any_computer, schedule)
+    VALUES (?, ?, ?, ?, 'p', 'claude', 'm', '{}', 'p', '[]', 20, 3600, ?, 1, ?)`)
+  const addRun = sqlite.prepare("INSERT INTO webhook_deliveries (id, webhook_id, at, outcome, replay_key, state, runner, session_id, detail) VALUES (?, ?, ?, 'accepted', ?, 'started', 'claude', ?, 'd')")
+  const saved: { taskId: string; id: string; at: number; replayKey: string | null; row: number }[] = []
+  // "tied" has 5 runs at each time, so the 12 listed end in the middle of a tie. Ids run against the insertion order.
+  const fill = (taskId: string, from: number, to: number) => {
+    for (let i = from; i < to; i++) {
+      const at = now + (taskId === "tied" ? Math.floor(i / 5) : i) * 60_000
+      const run = { taskId, id: `${String(9999 - i)}-${taskId}`, at, replayKey: i % 2 ? `schedule:${at + i}` : null, row: saved.length }
+      addRun.run(run.id, taskId, at, run.replayKey, `s${i}`)
+      saved.push(run)
+    }
+  }
+  const schedule = JSON.stringify({ every: "day", at: "09:00", timezone: "UTC" })
+  for (const [i, [id, workspace]] of ([["tied", "ws_p"], ["spread", "ws_p"], ["empty", "ws_p"], ["foreign", "ws_o"]] as const).entries()) {
+    addTask.run(id, workspace, id, id, i, schedule)
+  }
+  for (const id of ["tied", "spread"]) fill(id, 0, 2)
+  sqlite.exec("ANALYZE")
+  sqlite.exec("BEGIN")
+  for (const id of ["tied", "spread"]) fill(id, 2, 1503)
+  fill("foreign", 0, 1503)
+  sqlite.exec("COMMIT")
+  const statistics = () => sqlite.prepare("SELECT stat FROM sqlite_stat1 WHERE idx = 'webhook_deliveries_webhook_at_idx'").get()?.stat
+  assert.equal(statistics(), "4 2 2", "the statistics are stale")
+
+  // The 12 newest, where a later row wins a tie. They are listed newest first, and tied runs in the order they were stored.
+  const expected = ["tied", "spread", "empty"].map(taskId => ({
+    id: taskId,
+    runs: saved.filter(run => run.taskId === taskId).sort((a, b) => b.at - a.at || b.row - a.row).slice(0, 12)
+      .sort((a, b) => b.at - a.at || a.row - b.row)
+      .map(run => ({ id: run.id, at: run.at, scheduledFor: run.replayKey ? Number(run.replayKey.slice(9)) : null })),
+  }))
+  assert.deepEqual(expected.map(task => task.runs.length), [12, 12, 0])
+  const short = ({ tasks }: Awaited<ReturnType<typeof listTasks>>) =>
+    tasks.map(task => ({ id: task.id, runs: task.runs.map(({ id, at, scheduledFor }) => ({ id, at, scheduledFor })) }))
+  // What these rows gave before the query changed. A new value makes every browser download its tasks again.
+  const etag = 'W/"19ec5bd1f6c61a78469b32428358247ecef13c2b2604a9fb1442f2d0b545de0a"'
+
+  for (const label of ["stale", "healthy"]) {
+    if (label === "healthy") {
+      sqlite.exec("ANALYZE")
+      assert.match(String(statistics()), /^4509 1503 /)
+    }
+    logged.length = 0
+    const list = await listTasks(d1Like, "owner", "ws_p")
+    assert.deepEqual(short(list), expected, label)
+    assert.deepEqual(await listTasksResponse(d1Like, "owner", "ws_p"), { status: 200, etag, body: list }, label)
+    assert.deepEqual(await listTasksResponse(d1Like, "owner", "ws_p", etag), { status: 304, etag }, label)
+    assert.deepEqual(await listTasksResponse(d1Like, "owner", "ws_p", 'W/"old"'), { status: 200, etag, body: list }, label)
+
+    const reads = logged.filter(entry => entry.sql.includes('"webhook_deliveries"'))
+    assert.equal(reads.length, 5, label)
+    for (const { sql, params } of reads) {
+      const plan = (sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params as (string | number)[]) as { detail: string }[]).map(row => row.detail)
+      assert.ok(plan.includes("SEARCH webhook_deliveries USING INTEGER PRIMARY KEY (rowid=?)"), `${label}: ${plan.join(" | ")}`)
+      assert.ok(plan.some(step => step.startsWith("SEARCH recent USING COVERING INDEX webhook_deliveries_webhook_at_idx (webhook_id=?")), `${label}: ${plan.join(" | ")}`)
+      assert.ok(!plan.some(step => /^SCAN (webhook_deliveries|recent)/.test(step)), `${label}: ${plan.join(" | ")}`)
+    }
   }
 })
 

@@ -38,6 +38,14 @@ const terminalEvents = {
 }
 
 /**
+ * V8 keeps a whole chunk alive while a substring of it is in use. Copies a short string
+ * taken from a large chunk. Unlike a UTF-8 round trip, this preserves lone surrogates.
+ */
+function detach(value: string, chunkLength: number): string {
+  return chunkLength > 16_384 && value.length > 0 && value.length < 1024 ? value.split("").join("") : value
+}
+
+/**
  * Incremental event stream parser. Feed it text in chunks of any size; it returns
  * the events each chunk completes and keeps partial lines for the next call.
  */
@@ -77,7 +85,11 @@ export class EventStreamParser {
       }
       if (lf !== -1 && lf < start) lf = text.indexOf("\n", start)
     }
-    this.#line += text.slice(start)
+    this.#line = detach(this.#line + text.slice(start), text.length)
+    // Once per chunk rather than per line, which would slow chunks with many small events.
+    if (this.#lastId !== undefined) this.#lastId = detach(this.#lastId, text.length)
+    this.#event = detach(this.#event, text.length)
+    if (this.#data !== undefined) this.#data = detach(this.#data, text.length)
     return events
   }
 

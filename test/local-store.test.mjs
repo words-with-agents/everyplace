@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { mkdtempSync, rmSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
 import { compactDaily, maintain, openLocalStore } from "@everyplace/ai-recovery/local-store"
 
@@ -45,6 +46,24 @@ test("maintain deletes old rows in batches, keeps the rest, and runs once an hou
   assert.equal(db.prepare("SELECT count(*) AS n FROM t WHERE at = 1").get().n, 1)
   assert.equal(maintain(db, { budgets, now: now + HOUR, batch: 100 }), true)
   assert.equal(db.prepare("SELECT count(*) AS n FROM t WHERE at = 1").get().n, 0)
+})
+
+test("maintain truncates when writing statistics pushes the WAL over the limit", (t) => {
+  const { db, file } = store(t)
+  db.exec("PRAGMA wal_autocheckpoint = 0; CREATE TABLE items(id INTEGER PRIMARY KEY, value TEXT UNIQUE); INSERT INTO items VALUES (1, 'x')")
+  const size = () => statSync(`${file}-wal`).size
+  const frame = db.prepare("PRAGMA page_size").get().page_size + 24
+  const limit = 4 * 1024 * 1024
+  maintain(db, {
+    beforeCheckpoint() {
+      // Each user_version write appends one page. Leave less than a frame for optimize.
+      const writes = Math.floor((limit - size()) / frame)
+      for (let i = 0; i < writes; i++) db.exec(`PRAGMA user_version = ${i + 1}`)
+      assert.ok(size() <= limit && size() + frame > limit)
+      return false
+    },
+  })
+  assert.equal(size(), 0)
 })
 
 test("maintain truncates for large WALs, budget deletes and callbacks unless they report no changes", (t) => {
@@ -207,5 +226,65 @@ test("non-WAL stores use synchronous = NORMAL and maintain skips wal_checkpoint 
     assert.equal(maintain(db, { now: 10 * HOUR + 1000 }), false)
   } finally {
     reader.exec("COMMIT")
+  }
+})
+
+test("maintain refreshes stale statistics for tables this connection has not queried", async (t) => {
+  for (const [name, options] of [["WAL", {}], ["rollback journal", { wal: false }]]) {
+    await t.test(name, (t) => {
+      const dir = mkdtempSync(join(tmpdir(), "local-store-stats-"))
+      t.after(() => rmSync(dir, { recursive: true, force: true }))
+      const file = join(dir, "x.db")
+      const use = (fn) => {
+        const db = openLocalStore(file, options)
+        try {
+          return fn(db)
+        } finally {
+          db.close()
+        }
+      }
+      const fill = (db, from, to) => db.prepare(`
+        WITH RECURSIVE n(i) AS (SELECT ?1 UNION ALL SELECT i + 1 FROM n WHERE i < ?2)
+        INSERT INTO t SELECT i, 'o' || i FROM n`).run(from, to)
+      const rows = db => Number(db.prepare("SELECT stat FROM sqlite_stat1 WHERE idx = 't_origin'").get().stat.split(" ")[0])
+      const plan = db => db.prepare("EXPLAIN QUERY PLAN SELECT * FROM t WHERE origin = ?").all("o7").map(row => row.detail).join(" | ")
+
+      use((db) => {
+        db.exec("CREATE TABLE t (id INTEGER, origin TEXT); CREATE INDEX t_origin ON t (origin)")
+        fill(db, 1, 1)
+        assert.equal(maintain(db, { now: HOUR }), true)
+        assert.equal(rows(db), 1)
+      })
+      use(db => fill(db, 2, 5000))
+      use((db) => {
+        assert.equal(rows(db), 1)
+        assert.match(plan(db), /^SCAN t$/)
+      })
+      use((db) => {
+        assert.equal(maintain(db, { now: 2 * HOUR }), true)
+        assert.equal(rows(db), 5000)
+        assert.match(plan(db), /^SEARCH t USING INDEX t_origin/)
+      })
+      // Statistics within ten times of the table size stay as they are.
+      use((db) => {
+        fill(db, 5001, 5100)
+        assert.equal(maintain(db, { now: 3 * HOUR }), true)
+        assert.equal(rows(db), 5000)
+      })
+    })
+  }
+})
+
+test("maintain refreshes statistics in memory and inside the caller's transaction", () => {
+  const db = new DatabaseSync(":memory:")
+  try {
+    db.exec("CREATE TABLE t (id INTEGER); CREATE INDEX t_id ON t (id); INSERT INTO t VALUES (1); BEGIN")
+    assert.equal(maintain(db, { now: HOUR }), true)
+    assert.equal(db.isTransaction, true)
+    assert.equal(db.prepare("SELECT stat FROM sqlite_stat1 WHERE idx = 't_id'").get().stat, "1 1")
+    db.exec("ROLLBACK")
+    assert.equal(db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name = 'store_maintenance'").get().n, 0)
+  } finally {
+    db.close()
   }
 })

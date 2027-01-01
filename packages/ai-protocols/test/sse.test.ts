@@ -1,5 +1,7 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
+import { setFlagsFromString } from "node:v8"
+import { runInNewContext } from "node:vm"
 import {
   EventStreamParser,
   TruncatedStreamError,
@@ -83,6 +85,58 @@ describe("EventStreamParser", () => {
     const trailingComment = new EventStreamParser()
     trailingComment.feed("data: x\n\n: ping")
     trailingComment.finish()
+  })
+
+  it("does not keep a large chunk alive through the short strings it remembers", () => {
+    setFlagsFromString("--expose-gc")
+    const gc: () => void = runInNewContext("gc")
+    const size = 1024 * 1024
+    const large = `data: ${"x".repeat(size)}\n\n`
+    const cases: Array<[name: string, tail: string, rest: string, expected: ReturnType<EventStreamParser["feed"]>]> = [
+      ["id", "id: 0123456789abcdef\n", "data: y\n\n", [{ data: "y", id: "0123456789abcdef" }]],
+      ["event", "event: content_block_delta\n", "data: y\n\n", [{ data: "y", event: "content_block_delta" }]],
+      ["data", "data: 0123456789abcdef\n", "\n", [{ data: "0123456789abcdef" }]],
+      ["partial line", "id: 0123456789abcdef", "\ndata: y\n\n", [{ data: "y", id: "0123456789abcdef" }]],
+    ]
+    for (const [name, tail, rest, expected] of cases) {
+      gc()
+      const before = process.memoryUsage().heapUsed
+      const parsers = Array.from({ length: 8 }, () => {
+        const parser = new EventStreamParser()
+        // Joining makes one flat string per parser, as a text decoder does.
+        assert.equal(parser.feed([large, tail].join("")).length, 1)
+        return parser
+      })
+      gc()
+      const retained = process.memoryUsage().heapUsed - before
+      assert.ok(retained < size, `${name}: 8 parsers retain ${retained} bytes`)
+      for (const parser of parsers) assert.deepEqual(parser.feed(rest), expected)
+    }
+  })
+
+  it("keeps id and event semantics in large chunks, however they are split", () => {
+    const filler = "x".repeat(20_000)
+    const ids = ["0123456789abcdef", "é🔔".repeat(10), "\ud800".repeat(20), "\udc00\ud800", "i".repeat(1023), "i".repeat(1024)]
+    for (const eol of ["\n", "\r\n", "\r"]) {
+      for (const id of ids) {
+        const text = [
+          `\uFEFFid: ${id}`, `event: ${id}`, `data: ${filler}`, "",
+          "id: bad\0id", "data: kept", "",
+          "id", "data: reset", "", "",
+        ].join(eol)
+        const expected = [
+          { data: filler, event: id, id },
+          { data: "kept", id },
+          { data: "reset", id: "" },
+        ]
+        const cuts = [0, 1, 5, 12, 5 + id.length, 5 + id.length + eol.length, 20 + id.length * 2, text.length - 12, text.length - 1]
+        for (const cut of cuts) {
+          const parser = new EventStreamParser()
+          assert.deepEqual([...parser.feed(text.slice(0, cut)), ...parser.feed(text.slice(cut))], expected)
+          parser.finish()
+        }
+      }
+    }
   })
 })
 

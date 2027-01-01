@@ -64,18 +64,23 @@ export function maintain(db, { name = "main", budgets = [], now = Date.now(), ev
     }
   }
   const callbackChanged = beforeCheckpoint && beforeCheckpoint() !== false
-  db.exec("PRAGMA optimize")
+  let walFile
+  const oversized = () => walFile && (statSync(walFile, { throwIfNoEntry: false })?.size ?? 0) > WAL_LIMIT
+  let shouldCheckpoint = false
   if (db.prepare("PRAGMA journal_mode").get().journal_mode === "wal") {
-    let shouldCheckpoint = deleted > 0 || callbackChanged
+    shouldCheckpoint = deleted > 0 || callbackChanged
     if (!shouldCheckpoint) {
       const file = typeof db.location === "function"
         ? db.location()
         : db.prepare("PRAGMA database_list").all().find(row => row.name === "main")?.file
-      const walSize = file ? statSync(`${file}-wal`, { throwIfNoEntry: false })?.size ?? 0 : 0
-      shouldCheckpoint = walSize > WAL_LIMIT
+      if (file) walFile = `${file}-wal`
+      shouldCheckpoint = oversized()
     }
-    if (shouldCheckpoint) db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
   }
+  // 0x10000 checks every table. Plain optimize skips those this connection has not queried, which for a short-lived CLI is most of them.
+  // Writing statistics can shrink an oversized WAL or push it over the limit, so check both sides.
+  db.exec("PRAGMA optimize=0x10002")
+  if (shouldCheckpoint || oversized()) db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
   return true
 }
 
