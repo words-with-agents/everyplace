@@ -37,6 +37,7 @@ const isNew = computed(() => !props.item.id)
 const bodyUnavailable = computed(() => Boolean(base.value.bodyDeferred) && !isNew.value)
 const bodyWaiting = computed(() => Boolean(bodyUnavailable.value && (props.loading || !props.error)))
 const draft = ref(props.item.bodyDeferred ? "" : props.item.body)
+const longBody = computed(() => (bodyUnavailable.value ? base.value.bodyLength ?? 0 : draft.value.length) > 3000)
 const name = ref(props.item.name)
 const typedName = ref<string>()
 const pendingDescription = ref<string | null>(null)
@@ -432,7 +433,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
       </div>
     </div>
 
-    <div class="min-h-80 flex-1 py-5">
+    <div class="flex-1 py-5" :class="tab === 'edit' && longBody ? 'min-h-dvh' : 'min-h-80'">
       <div v-if="tab === 'edit' && item.shared" class="space-y-4">
         <p class="text-sm text-muted">{{ organization ? `Shared by ${organization}.` : "Shared with you." }} Choose Computers to install this skill.</p>
         <p v-if="updateVersion" class="text-sm text-success">v{{ updateVersion }} available. Open Versions to review the files.</p>
@@ -568,7 +569,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
       </div>
     </div>
 
-    <footer class="flex flex-wrap items-center gap-2 py-3">
+    <footer class="flex flex-wrap items-center gap-2 py-3" :class="bodyWaiting && 'invisible'">
       <UiButton
         v-if="!isNew"
         class="rounded-full"
@@ -599,7 +600,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
       </div>
     </footer>
 
-    <details v-if="!isNew" class="mt-8 text-sm" @toggle="historyOpen = ($event.target as HTMLDetailsElement).open">
+    <details v-if="!isNew" class="mt-8 text-sm" :class="bodyWaiting && 'invisible'" @toggle="historyOpen = ($event.target as HTMLDetailsElement).open">
       <summary class="cursor-pointer font-medium text-muted">History</summary>
       <HistoryList v-if="historyOpen" class="mt-3" :workspace="workspace" :filters="{ subject: `item:${item.id}` }" :limit="20" />
     </details>

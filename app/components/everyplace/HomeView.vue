@@ -32,7 +32,7 @@ const TELEPROXY_POLL_MS = 60_000
 const teleproxy = computed(() => props.views.includes("teleproxy"))
 const { data, refresh, status: teleproxyStatus } = useLazyFetch(
   () => `/api/workspaces/${props.workspace.id}/teleproxy` as const,
-  { server: false, deep: false, immediate: teleproxy.value, watch: false },
+  { deep: false, immediate: teleproxy.value, watch: false },
 )
 let lastAccountsKey = ""
 const accounts = computed<ProxyAccount[]>((previous) => {
