@@ -370,19 +370,19 @@ fs.writeFileSync(1, JSON.stringify(isBundled ? ${JSON.stringify(bundled)} : ${JS
 
   // Second stale refresh with the SAME codex binary hits the --bundled cache -> runs ONLY live ("L"), zero --bundled spawn!
   const snapshot = join(store, `codex-provider-${hash(catalog)}.json`)
-  writeFileSync(snapshot, JSON.stringify({ checkedAt: Date.now() - 600_000, models: [astra, sol] }))
+  writeFileSync(snapshot, JSON.stringify({ configHash: hash(original), checkedAt: Date.now() - 600_000, models: [astra, sol] }))
   await refreshProviderModels(where, rules)
   assert.equal(readFileSync(logFile, "utf8"), "LBL")
 
   // Corrupt cache falls back cleanly to spawning --bundled.
   writeFileSync(cacheFile, "{corrupt")
-  writeFileSync(snapshot, JSON.stringify({ checkedAt: Date.now() - 600_000, models: [astra, sol] }))
+  writeFileSync(snapshot, JSON.stringify({ configHash: hash(original), checkedAt: Date.now() - 600_000, models: [astra, sol] }))
   await refreshProviderModels(where, rules)
   assert.equal(readFileSync(logFile, "utf8"), "LBLLB")
 
   // Updating the codex binary invalidates the cache immediately -> re-runs --bundled ("LB").
   writeCodex(bundledV2, { models: [astra, { ...sol, context_window: 740000 }] })
-  writeFileSync(snapshot, JSON.stringify({ checkedAt: Date.now() - 600_000, models: [astra, sol] }))
+  writeFileSync(snapshot, JSON.stringify({ configHash: hash(original), checkedAt: Date.now() - 600_000, models: [astra, sol] }))
   await refreshProviderModels(where, rules)
   assert.equal(readFileSync(logFile, "utf8"), "LBLLBLB")
   assert.equal(syncModels(where, rules).status, "applied")
@@ -479,6 +479,20 @@ test("a catalog edited while Codex runs stays untouched", async t => {
   assert.equal(spawns(), 2)
 })
 
+test("a provider switch after prefetch forces a new probe under the lock", async t => {
+  const { home, store, source, file } = setup(t)
+  const where = { home, store, agentEnv: {} }
+  const spawns = countingCodex(t, home, [astra, luna])
+  rmSync(source)
+  const prefetched = await refreshProviderModels(where, rules)
+  assert.deepEqual(prefetched, { refreshed: true })
+  writeFileSync(file, `model_provider = "other"\n${original}`)
+  assert.equal(syncModels(where, rules, prefetched).status, "applied")
+  assert.equal(spawns(), 2)
+  await refreshProviderModels(where, rules)
+  assert.equal(spawns(), 2)
+})
+
 for (const mode of ["synchronous", "asynchronous"]) {
   test(`a provider switch during a ${mode} probe forces a new probe`, async t => {
     const { home, store, source, file, sync } = setup(t)
@@ -531,6 +545,7 @@ test("a future fetched_at cannot keep a stale provider snapshot fresh", async t 
   mkdirSync(store)
   const snapshot = join(store, `codex-provider-${hash(catalog)}.json`)
   writeFileSync(snapshot, JSON.stringify({
+    configHash: hash(original),
     checkedAt: Date.now() - 600_000,
     fetched_at: new Date(Date.now() + 600_000).toISOString(),
     models: [sol],
@@ -548,7 +563,7 @@ test("invalid snapshot fields cannot hide a valid native catalog", t => {
     { checkedAt: Date.now() + 600_000, models: [sol] },
     { models: [sol] },
   ]) {
-    writeFileSync(snapshot, JSON.stringify(saved))
+    writeFileSync(snapshot, JSON.stringify({ configHash: hash(original), ...saved }))
     assert.equal(sync(rules).status, "applied")
   }
 })

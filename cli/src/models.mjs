@@ -99,15 +99,16 @@ function writeBundledCache(cacheFile, stamp, models) {
   }
 }
 
-function readSnapshot(file) {
+// One local snapshot per catalog, overwritten on refresh and removed when rules are disabled.
+function readSnapshot(file, settings) {
   const saved = readCatalog(readText(file))
-  return Number.isFinite(saved?.checkedAt) && saved.checkedAt <= Date.now() + 5000 ? saved : undefined
+  return saved?.configHash === hash(settings) && Number.isFinite(saved.checkedAt) && saved.checkedAt <= Date.now() + 5000 ? saved : undefined
 }
 
-function providerState(home, snapshot) {
+function providerState(home, snapshot, settings) {
   const cache = join(home, "models_cache.json")
   const local = stat(cache)
-  const saved = readSnapshot(snapshot)
+  const saved = readSnapshot(snapshot, settings)
   const native = local && (!saved || local.mtimeMs > saved.checkedAt)
   const source = native ? JSON.parse(readText(cache)) : saved
   const checkedAt = native ? local.mtimeMs : saved?.checkedAt
@@ -142,8 +143,6 @@ export async function refreshProviderModels({ home, agentEnv = {}, store, data }
       const entry = stat(name)
       return entry && !entry.isFile()
     })) return
-    const { source, fresh } = providerState(codexHome, snapshot)
-    if (fresh) return
     // syncModels reports an unowned or edited catalog as a conflict, and checks again under the lock.
     const installed = readText(path)
     const scoped = readText(receipt)
@@ -152,6 +151,8 @@ export async function refreshProviderModels({ home, agentEnv = {}, store, data }
     if (readToml(before ?? "").model_catalog_json !== (installed === undefined ? undefined : path)) return
     const original = manageTomlString(before ?? "", "model_catalog_json", path, false)
     if ("refused" in original) return
+    const { source, fresh } = providerState(codexHome, snapshot, original.text)
+    if (fresh) return
     const dir = mkdtempSync(join(codexHome, ".everyplace-refresh-"))
     try {
       writeFile(join(dir, "config.toml"), original.text)
@@ -174,7 +175,7 @@ export async function refreshProviderModels({ home, agentEnv = {}, store, data }
       models ??= source?.models
       if (readText(file) !== before) return
       if (!models?.length) return { probeFailed: true, cacheStamp: fileStamp(cache).stamp }
-      writeFile(snapshot, JSON.stringify({ checkedAt: Date.now(), models }))
+      writeFile(snapshot, JSON.stringify({ configHash: hash(original.text), checkedAt: Date.now(), models }))
       return { refreshed: true }
     } finally {
       rmSync(dir, { recursive: true, force: true })
@@ -188,7 +189,7 @@ export async function refreshProviderModels({ home, agentEnv = {}, store, data }
 // Give just the refresh process a private home without our line. The user's
 // active config, persistent credentials and provider cache stay in place.
 function providerModels(home, snapshot, settings, prefetched, bundledCache) {
-  const { source, fetchedAt, fresh } = providerState(home, snapshot)
+  const { source, fetchedAt, fresh } = providerState(home, snapshot, settings)
   if (fresh) return { models: source.models, fetchedAt }
   if (prefetched?.probeFailed && !source?.models?.length && fileStamp(join(home, "models_cache.json")).stamp === prefetched.cacheStamp) {
     throw new Error("No Codex catalog")
@@ -352,7 +353,7 @@ export function syncModels({ home, agentEnv = {}, store, data }, rules, prefetch
       fetchedAt = provider.fetchedAt
       ;({ text, report } = buildCatalog(provider.models, rules, config))
       if (readText(file) !== before) return conflict
-      if (provider.refreshed) writeFile(snapshot, JSON.stringify({ checkedAt: fetchedAt, models: provider.models }))
+      if (provider.refreshed) writeFile(snapshot, JSON.stringify({ configHash: hash(original.text), checkedAt: fetchedAt, models: provider.models }))
     } else {
       report = off
     }
