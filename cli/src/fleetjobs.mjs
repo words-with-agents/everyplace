@@ -60,7 +60,7 @@ function parseFinishedLine(line) {
   } catch {
     return null // A crashed writer can leave a partial line.
   }
-  if (job.schema !== "fleetjobs/job@1" || job.state !== "done") return null
+  if (job?.schema !== "fleetjobs/job@1" || job.state !== "done" || !Array.isArray(job.attempts)) return null
   const endedAt = ms(job.endedAt)
   if (!Number.isFinite(endedAt)) return null
   const submittedAt = ms(job.submittedAt)

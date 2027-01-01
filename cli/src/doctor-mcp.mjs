@@ -76,7 +76,13 @@ export function claudeServers(home, show, problems, env, checkPortable) {
     }
   }
   return scopes.flatMap(([scope, servers]) =>
-    Object.entries(servers ?? {}).map(([name, server]) => describeServer("claude-code", scope, name, server, checkPortable)),
+    Object.entries(servers ?? {}).flatMap(([name, server]) => {
+      if (!isRecord(server)) {
+        problems.push(`${show ? show(file) : "Claude MCP configuration"} has an invalid MCP server`)
+        return []
+      }
+      return [describeServer("claude-code", scope, name, server, checkPortable)]
+    }),
   )
 }
 

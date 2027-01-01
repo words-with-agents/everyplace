@@ -621,6 +621,16 @@ test("a running gateway does not restore a removed search index", t => {
   assert.equal(existsSync(file), false)
 })
 
+test("a 64-bit integer in config.toml does not disable the prepared index", t => {
+  const { env, home } = publicProfile(t)
+  const file = join(home, "config.toml")
+  writeFileSync(file, readFileSync(file, "utf8") + "[mcp_servers.other]\ncommand = \"other\"\nlimit = 9223372036854775807\n")
+  const open = (prepare: boolean) => preparedSearch(env.EVERYPLACE_HOME, home, [read.path], ["my-docs"], prepare)
+  const entries = [{ label: read.path, keywords: "Read a document", inputSchema: { type: "object" } }]
+  open(true).save(entries)
+  assert.deepEqual(open(false)?.entries, entries)
+})
+
 test("prepared descriptions require unchanged grants, profile files and server entry points", async t => {
   const { prepare, run, flags, script, starts, home, env } = publicProfile(t)
   await prepare()

@@ -266,3 +266,16 @@ test("preserves equal-endedAt tie-breaking, handles non-midnight since, corrupt 
   assert.equal(manyReport.recent.find(r => r.endedAt === (end + 10 + 525) * 1000).project, "other")
   assert.equal(manyReport.recent[0].project, "uniq-529")
 })
+
+test("skips log lines that hold no finished job object", t => {
+  const dir = mkdtempSync(join(tmpdir(), "everyplace-job-null-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const good = JSON.stringify(job)
+  const { attempts: _, ...noAttempts } = job
+  const bad = [null, 42, "text", [], noAttempts, { ...job, attempts: null }, { ...job, attempts: {} }].map(row => JSON.stringify(row))
+  writeFileSync(join(dir, "jobs.jsonl"), [...bad, good].join("\n") + "\nnull")
+  writeFileSync(join(dir, `jobs.jsonl.${end}-1`), [good, ...bad].join("\n"))
+  const { recent, days } = jobHistory(dir, 0)
+  assert.equal(recent.length, 2)
+  assert.deepEqual(days.map(day => [day.count, day.failed, day.retried]), [[2, 2, 2]])
+})

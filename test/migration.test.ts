@@ -625,3 +625,28 @@ test("hasDuplicateJsonKeys matches yaml.parseDocument JSON duplicate-key detecti
     assert.equal(hasDuplicateJsonKeys(text), ref(text), `mismatch for: ${text}`)
   }
 })
+
+test("one malformed Claude MCP entry is reported and the other servers are still listed", async (t) => {
+  const { home, env } = fixture(t)
+  const file = join(home, ".claude.json")
+  const config = JSON.parse(readFileSync(file, "utf8"))
+  const inventory = async () => {
+    const { code, text } = await run(env, "migrate", "--json")
+    assert.equal(code, 0)
+    return JSON.parse(text)
+  }
+  const expected = await inventory()
+  assert.deepEqual(doctorMcp(home).claude, { configured: 4, executor: 1 })
+  for (const scope of [config, config.projects[join(home, "repo")]]) {
+    for (const bad of [null, 42, "text", []]) {
+      scope.mcpServers.bad = bad
+      writeFileSync(file, JSON.stringify(config))
+      const report = await inventory()
+      assert.deepEqual(report.mcp, expected.mcp)
+      assert.deepEqual(report.problems, [...expected.problems, "~/.claude.json has an invalid MCP server"])
+      // The doctor counts only the user's servers, and a count it cannot trust is unknown.
+      assert.deepEqual(doctorMcp(home).claude, scope === config ? null : { configured: 4, executor: 1 })
+    }
+    delete scope.mcpServers.bad
+  }
+})
