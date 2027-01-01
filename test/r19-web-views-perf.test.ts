@@ -435,6 +435,37 @@ test("the options menu of a connection opens on the first click, one menu per ad
   assert.deepEqual(mounts, [{ defaultOpen: true, takeFocus: false }, { defaultOpen: true, takeFocus: true }])
 })
 
+test("searches of the same connection list read each address once", async (t) => {
+  let indexed = 0
+  const ConnectionsView = compile("app/components/everyplace/ConnectionsView.vue", { useToast: () => ({ add() {} }) }, {
+    "~~/shared/connection-url": { isLandingfolioMcp: () => false },
+    "~~/shared/chat": {},
+    "~/utils/connection-catalog": connectionCatalogUtils,
+    "~/utils/connection-migration": {
+      ...connectionMigration,
+      connectionSearchIndex(rows: Parameters<typeof connectionMigration.connectionSearchIndex>[0]) { indexed++; return connectionMigration.connectionSearchIndex(rows) },
+    },
+  })
+  const list = vue.shallowRef(workspace([connection, { ...other, source: "" }]))
+  const request = vue.shallowRef<{ apps: string }>()
+  const root = mount(t, () => vue.h(ConnectionsView, { workspace: list.value, catalogStatus: "success", catalog, request: request.value }), menuParts())
+  const search = async (apps: string) => {
+    request.value = { apps }
+    await vue.nextTick()
+    return tags(tags(root, "nav")[0]!, "button").slice(1).map(node => textOf(node).trim())
+  }
+  await vue.nextTick()
+  assert.equal(indexed, 0, "a page without a search builds nothing")
+  assert.deepEqual(await search("lin"), ["Linear", "Linear work"])
+  assert.deepEqual(await search("LINEAR W"), ["Linear work"])
+  assert.deepEqual(await search("  "), ["Linear", "Linear work"])
+  assert.equal(indexed, 1)
+  list.value = workspace([connection, { ...connection, id: "c3", name: "Ζήτα", body: "https://mcp.example.org:8443/mcp" }])
+  assert.deepEqual(await search("ζή"), ["Ζήτα"])
+  assert.deepEqual(await search(":8443"), ["Ζήτα"])
+  assert.equal(indexed, 2, "a new list is read again, once")
+})
+
 function libraryPage(t: TestContext, props: Record<string, unknown> = {}, search: Record<string, string> = {}) {
   const { mounts, ...components } = menuParts()
   const picked: (string | undefined)[] = []

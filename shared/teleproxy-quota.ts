@@ -52,7 +52,11 @@ export interface ClaudeFallbackRuleEntry extends LegacyClaudeFallback {
 export type ClaudeFallbackConfig = LegacyClaudeFallback | ClaudeFallbackRuleEntry[]
 
 export function limitingQuota(a: ProxyAccount) {
-  if (a.provider === "antigravity") return a.models.toSorted((x, y) => x.left - y.left)[0] ?? null
+  if (a.provider === "antigravity") {
+    let lowest: ProxyModelLimit | null = null
+    for (const model of a.models) if (!lowest || model.left < lowest.left) lowest = model
+    return lowest
+  }
   if (!a.session) return a.week
   if (!a.week) return a.session
   if (a.session.left === 0 && a.week.left === 0)

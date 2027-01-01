@@ -258,6 +258,24 @@ test("only confirmed redemption clears the local cooldown, and unknown outcomes 
   assert.equal(existsSync(pending), true)
 })
 
+test("Antigravity shows its lowest model, the first one when several tie", async () => {
+  const account = (await makeReport()).accounts[1]!
+  const model = (name: string, left: number) => ({ name, left, renews: null })
+  const lowest = (...models: ReturnType<typeof model>[]) => {
+    const before = [...models]
+    const quota = limitingQuota({ ...account, provider: "antigravity", models })
+    assert.deepEqual(models, before, "the models keep their order")
+    return quota
+  }
+  assert.equal(lowest(), null)
+  const [full, low, tie, empty] = [model("full", 100), model("low", 5), model("tie", 5), model("empty", 0)]
+  assert.equal(lowest(full), full)
+  assert.equal(lowest(full, low, tie), low)
+  assert.equal(lowest(tie, full, low), tie)
+  assert.equal(lowest(low, full, empty), empty)
+  assert.equal(limitingQuota({ ...account, models: [empty] }), account.week, "other providers ignore their models")
+})
+
 test("the sidebar pairs the lowest quota with its renewal, independent of model-specific limits", async () => {
   const a = (await makeReport()).accounts[1]!
   assert.equal(limitingQuota(a), a.week)
