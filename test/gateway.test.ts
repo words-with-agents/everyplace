@@ -2471,7 +2471,6 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
 for (const store of ["file", "auto"]) {
   test(`a search with a cached match skips the wait for a hung connection, which still recovers (${store} sign-in store)`, async t => {
     const home = mkdtempSync(join(tmpdir(), "gateway-hung-"))
-    t.after(() => rmSync(home, { recursive: true, force: true }))
     writeFileSync(join(home, "config.toml"), `mcp_oauth_credentials_store = "${store}"\n`)
     const asked = () => readFileSync(join(home, "asked"), "utf8").trim().split("\n").length
     // "slow" holds its answers until the "up" file exists.
@@ -2493,6 +2492,11 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     const input = new PassThrough()
     const output = new PassThrough()
     const serving = serveGateway({ env: { PATH: home }, home, allowed: ["fast.get-page", "slow.get-page"], connectionWaitMs: 1500, input, output })
+    t.after(async () => {
+      input.end()
+      await serving
+      rmSync(home, { recursive: true, force: true })
+    })
     const search = async (query: string) => {
       const start = performance.now()
       input.write(JSON.stringify({ jsonrpc: "2.0", id: 1, ...request("search", { query }) }) + "\n")
@@ -2522,15 +2526,15 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     assert.match(missed.line, /slow \(did not answer/)
 
     writeFileSync(join(home, "up"), "")
+    const deadline = performance.now() + 5000
     let recovered = await search("fast")
-    while (/did not answer/.test(recovered.line)) {
+    while (/did not answer/.test(recovered.line) && performance.now() < deadline) {
       await new Promise(resolve => setTimeout(resolve, 5))
       recovered = await search("fast")
     }
+    assert.doesNotMatch(recovered.line, /did not answer/, "slow connection did not recover within 5 seconds")
     assert.deepEqual(value(JSON.parse((await search("slow")).line).result).map((entry: { path: string }) => entry.path), ["slow.get-page"])
     assert.equal(asked(), before, "the retry that was already running answered")
-    input.end()
-    await serving
   })
 }
 
