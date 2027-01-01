@@ -425,6 +425,9 @@ function inspectWalSpine(db, path, sig) {
   const cols = db.prepare("PRAGMA table_info(steps)").all()
   const pkCols = cols.filter(col => col.pk > 0)
   if (pkCols.length !== 1 || pkCols[0].name !== "idx" || !/^integer$/i.test(String(pkCols[0].type ?? ""))) return null
+  // Only a rowid alias keeps steps in leaf pages ordered by idx. WITHOUT ROWID
+  // and INTEGER PRIMARY KEY DESC both report a primary key in index_list.
+  if (db.prepare("PRAGMA index_list(steps)").all().some(index => index.origin === "pk")) return null
 
   let walFd
   try {

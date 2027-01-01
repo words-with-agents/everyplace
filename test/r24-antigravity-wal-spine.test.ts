@@ -12,7 +12,7 @@ import { ANTIGRAVITY_SCHEMA, antigravityStep } from "./link-fixtures.mjs"
 
 const AUTO_VACUUM = ["NONE", "FULL", "INCREMENTAL"]
 
-function conversation(t: TestContext, { autoVacuum = "NONE", pageSize = 4096, steps = 200, stepBytes = 1200, metadataRows = 200 } = {}) {
+function conversation(t: TestContext, { autoVacuum = "NONE", pageSize = 4096, steps = 200, stepBytes = 1200, metadataRows = 200, schema = ANTIGRAVITY_SCHEMA } = {}) {
   const root = mkdtempSync(join(tmpdir(), "everyplace-ag-spine-"))
   mkdirSync(join(root, "conversations"))
   const path = join(root, "conversations", "c.db")
@@ -21,7 +21,7 @@ function conversation(t: TestContext, { autoVacuum = "NONE", pageSize = 4096, st
     db.close()
     rmSync(root, { recursive: true, force: true })
   })
-  db.exec(`PRAGMA page_size = ${pageSize}; PRAGMA auto_vacuum = ${autoVacuum}; PRAGMA journal_mode = WAL; PRAGMA synchronous = OFF; ${ANTIGRAVITY_SCHEMA}`)
+  db.exec(`PRAGMA page_size = ${pageSize}; PRAGMA auto_vacuum = ${autoVacuum}; PRAGMA journal_mode = WAL; PRAGMA synchronous = OFF; ${schema}`)
   const insert = db.prepare("INSERT INTO steps (step_type, status, step_payload) VALUES (?, ?, ?)")
   const one = (sql: string, ...values: number[]) => db.prepare(sql).get(...values) as Record<string, any>
   const payload = (size: number) => antigravityStep(1, { reply: "x".repeat(Math.max(1, size)) })
@@ -134,6 +134,18 @@ test("the first read does not visit the metadata", async t => {
   chat.metadata()
   await source.resume(chat.path, { position })
   assert.deepEqual(names.slice(1).sort(), ["executor_metadata", "gen_metadata", "idx_steps_status", "idx_steps_step_type"])
+})
+
+test("WITHOUT ROWID steps always get a full check because internal pages hold rows", async t => {
+  const schema = ANTIGRAVITY_SCHEMA.replace("PRIMARY KEY (idx));", "PRIMARY KEY (idx)) WITHOUT ROWID;")
+  const chat = conversation(t, { schema, steps: 0, stepBytes: 300 })
+  const insert = chat.db.prepare("INSERT INTO steps (idx, step_type, status, step_payload) VALUES (?, ?, 3, ?)")
+  for (let i = 1; i <= 100; i++) insert.run(i, ...chat.payload(300))
+  const reader = await follower(t, chat)
+  insert.run(101, ...chat.payload(300))
+  assert.equal((await reader.resume()).full, true)
+  chat.edit(1)
+  assert.equal((await reader.resume()).restarted, true)
 })
 
 test("an edit to an earlier step restarts the conversation", async t => {
