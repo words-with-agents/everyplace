@@ -519,7 +519,7 @@ export async function syncOnce({ config, where, since, applied, log, requireSkil
       try {
         const { discoverPeers } = await import("./tailscale.mjs")
         const peers = await discoverPeers(config.token)
-        await post(config.server, "/api/device/tailscale", { discoveryId: res.discoveryId, peers }, config.token, undefined, undefined, 10_000)
+        await post(config.server, "/api/device/tailscale", { discoveryId: res.discoveryId, peers }, config.token, undefined, AbortSignal.timeout(10_000))
         if (!peers) log("Start Tailscale and sign in to share computers.")
       } catch {
         log("Couldn't update the Tailscale list. Library sync will continue.")

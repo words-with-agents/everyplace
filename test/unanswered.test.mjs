@@ -98,7 +98,10 @@ test("sync --watch gives up on a webhook claim and a Tailscale list that Everypl
   const asked = { hooks: 0, tailscale: 0 }
   const { where, config, lines, watch } = await watcher(t, {
     reply: { shareSessions: false, hooks: true, discoveryId: "ts_abc" },
-    routes: { "/api/device/hooks": () => { asked.hooks++ }, "/api/device/tailscale": () => { asked.tailscale++ } },
+    routes: {
+      "/api/device/hooks": (_req, res) => { if (++asked.hooks === 2) res.write("{") },
+      "/api/device/tailscale": (_req, res) => { if (++asked.tailscale === 2) res.write("{") },
+    },
     enough: syncs => syncs >= 3, // the first pass syncs twice
   })
   setWebhooks(where, config, true)

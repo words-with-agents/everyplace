@@ -107,6 +107,25 @@ test("a poll that the network drops is asked again, and an HTTP error stops pair
   assert.match((await pair([dropped, { pending: true }])).result as string, /^Nobody approved this computer in time/)
 })
 
+test("a silent approval poll times out within the remaining pairing window", async t => {
+  let clock = 0
+  const controller = new AbortController()
+  t.mock.method(AbortSignal, "timeout", (ms: number) => {
+    assert.equal(ms, 500)
+    return controller.signal
+  })
+  const post = async (...args: unknown[]) => {
+    assert.equal(args[5], controller.signal)
+    clock += 500
+    controller.abort(new DOMException("No answer", "TimeoutError"))
+    controller.signal.throwIfAborted()
+  }
+  await assert.rejects(waitForApproval({
+    server: "https://everyplace.test", deviceCode: "d", name: "Laptop", skillsOnly: false, post,
+    expiresIn: 0.5, now: () => clock, wait: async () => assert.fail("already expired"),
+  }), /Could not reach/)
+})
+
 async function pairingAuth(db: ReturnType<typeof testDb>) {
   const { betterAuth } = await import("better-auth")
   const { deviceAuthorization } = await import("better-auth/plugins")
