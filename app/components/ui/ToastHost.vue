@@ -34,7 +34,7 @@ onBeforeUnmount(() => {
       </div>
       <ToastClose>
         <template #render="{ props }">
-          <UiButton v-bind="props" class="-m-1" size="sm" variant="ghost" icon="i-mingcute-close-line" aria-label="Dismiss" />
+          <UiButton v-bind="props" data-slot="button" class="-m-1" size="sm" variant="ghost" icon="i-mingcute-close-line" aria-label="Dismiss" />
         </template>
       </ToastClose>
     </Toast>
