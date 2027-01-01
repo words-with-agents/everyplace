@@ -53,6 +53,8 @@ export interface ConnectAppOptions<Context = void> {
 }
 
 /** The listener id of a reader that sends none. */
+// A released first claim must pass the cursor while still counting as undelivered for decision deduplication.
+const RELEASED_FIRST = 0
 const NAMELESS = "-"
 const CLOSED_SET = new Set<NoticeStatus>(CLOSED_STATUSES)
 const TURN_SET = new Set<NoticeStatus>(TURN_STATUSES)
@@ -166,19 +168,29 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
     const now = Date.now()
     const due = { status: ["sent"], takenBefore: now - RESEND_MS } satisfies Match
     const candidates = await store.find(owner, { ...due, kinds: starts ? EVENT_KINDS : KINDS_BUT_START })
-    const ids = candidates
+    const page = candidates
       .filter((notice) => !notice.declined.includes(listener))
       .filter((notice) => notice.takenAt != null || notice.seq > after || notice.kind === "start" || notice.declined.length)
       .slice(0, FEED_PAGE)
-      .map((notice) => notice.id)
-    if (!ids.length || signal.aborted) return []
+    if (!page.length || signal.aborted) return []
+    const ids = page.map((notice) => notice.id)
     const taken = await store.update(owner, { ...due, ids }, { takenAt: now, takenBy: listener })
     if (signal.aborted && taken.length) {
-      // Keep retries visible past the cursor, without releasing a newer claim by the same listener.
-      const released = await store.update(owner, {
-        ids: taken.map((notice) => notice.id), status: ["sent"], takenBy: listener, takenBefore: now,
-      }, { takenAt: now - RESEND_MS, takenBy: null })
-      if (released.length) wake(owner)
+      const retries = new Set(page.filter((notice) => (notice.takenAt ?? 0) > RELEASED_FIRST).map((notice) => notice.id))
+      let releasedId: string | undefined
+      for (const retry of [false, true]) {
+        const batch = taken.filter((notice) => retries.has(notice.id) === retry)
+        if (!batch.length) continue
+        // Guard against a newer claim by the same listener.
+        const released = await store.update(owner, {
+          ids: batch.map((notice) => notice.id), status: ["sent"], takenBy: listener, takenBefore: now,
+        }, { takenAt: retry ? now - RESEND_MS : RELEASED_FIRST, takenBy: null })
+        releasedId ??= released[0]?.id
+      }
+      if (releasedId !== undefined) {
+        wake(owner)
+        await channel?.notify(owner, { type: "feed", id: releasedId })
+      }
       return []
     }
     return taken.sort((a, b) => a.seq - b.seq)
@@ -336,7 +348,7 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
       const unless: Match[] = [{ ids: [id] }]
       if (messageId) unless.push({ messageId })
       if (kind === "start") unless.push({ kinds: ["start"], dropId, status: PENDING_START_STATUSES })
-      if (kind === "decision") unless.push({ ...subject, status: ["sent"], untaken: true, session: event.session })
+      if (kind === "decision") unless.push({ ...subject, status: ["sent"], takenBefore: RELEASED_FIRST, session: event.session })
       if (unchangedSince !== undefined) unless.push({ ...subject, createdSince: unchangedSince })
       const notice = await store.insert({ ...event, id, status: "sent", createdAt: Date.now(), declined: [] }, unless)
       if (!notice) return null
