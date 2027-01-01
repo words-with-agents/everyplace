@@ -1,6 +1,7 @@
 // What the Add skill modal and the Source tab call. npm and GitHub go through GET /api/import; a skill index
 // sits on any host, so the browser reads it directly, without cookies, and only when that host allows it (CORS).
 import { checkDigest, formatSource, ImportError, indexEntries, LIMITS, parseSource, readLimited, skillName, skillsInArchive, type ImportedSkill } from "../../shared/skill-import.ts"
+import { trimEndChars } from "../../shared/trim-end.ts"
 import { problemText } from "./services.ts"
 
 const INDEX_PATHS = ["/.well-known/agent-skills/index.json", "/.well-known/skills/index.json"]
@@ -57,7 +58,7 @@ export async function saveSkillBatch<T, R>(
 export function indexCandidates(url: string) {
   const at = new URL(url)
   if (at.pathname.endsWith(".json")) return [at.toString()]
-  const base = at.pathname.replace(/\/+$/, "")
+  const base = trimEndChars(at.pathname, "/")
   return INDEX_PATHS.map((path) => new URL(`${base}${path}`, at.origin).toString())
 }
 
