@@ -39,6 +39,8 @@ const WAL_VERSION = 3007000
 const WAL_HEADER_BYTES = 32
 const WAL_FRAME_HEADER_BYTES = 24
 const MAX_BTREE_DEPTH = 16
+// SQLite never uses the page at this offset, which also shifts pointer maps. Larger conversations take the full check.
+const LOCK_BYTE_OFFSET = 2 ** 30
 const UTF8 = new TextDecoder()
 /** Passes over a path that is gone. One this user cannot open is added to `skipped`, so the sessions next to it stay listed. */
 export const absent = (skipped = []) => (error) => {
@@ -326,22 +328,48 @@ const sameWalHeader = (a, b) => Boolean(a && b)
   && a.s0 === b.s0
   && a.s1 === b.s1
 
-// Closing any raw descriptor for the main file drops SQLite's POSIX locks.
-// Read the initial path through SQLite on the full CRC pass. dbstat visits
-// pages in tree order, so the final page at each depth is on the right edge.
-function initialSpine(db) {
-  const pages = []
-  let cells
-  const rows = db.prepare(`
+// Closing any raw descriptor for the main file drops SQLite's POSIX locks, so
+// pages that are not in the WAL are read through dbstat. It visits only the named
+// tree, parents first and children left to right. Sorting on `path` alone would
+// misplace children past 0xfff.
+function treeNodes(db, name) {
+  const nodes = new Map()
+  const levels = []
+  for (const row of db.prepare(`
     SELECT path, pageno, ncell FROM dbstat
-    WHERE name = 'steps' AND pagetype IN ('internal', 'leaf') ORDER BY path
-  `)
-  for (const row of rows.iterate()) {
-    pages[row.path.split("/").length - 2] = row.pageno
-    cells = row.ncell
+    WHERE name = ? AND pagetype IN ('internal', 'leaf') ORDER BY name, path
+  `).iterate(name)) {
+    const node = { cells: row.ncell, children: [] }
+    const depth = row.path.split("/").length - 2
+    levels[depth - 1]?.children.push(row.pageno)
+    levels[depth] = node
+    nodes.set(row.pageno, node)
   }
-  return { spinePages: new Set(pages), cells }
+  return nodes
 }
+
+/** Every B-tree page outside `steps`: its indexes, the other tables and their indexes. */
+function otherTrees(db) {
+  const roots = []
+  const nodes = new Map()
+  for (const { name, rootpage } of db.prepare("SELECT name, rootpage FROM sqlite_master WHERE rootpage > 0 AND name <> 'steps'").all()) {
+    roots.push(rootpage)
+    for (const [page, node] of treeNodes(db, name)) nodes.set(page, node)
+  }
+  return { roots, nodes }
+}
+
+/** The right edge of `steps`, from its root to the leaf that holds the newest rows. */
+function initialSpine(db, rootPage) {
+  const nodes = treeNodes(db, "steps")
+  const spine = new Map()
+  for (let page = rootPage; page; page = nodes.get(page).children.at(-1)) spine.set(page, nodes.get(page))
+  return spine
+}
+
+const leafCells = spine => [...spine.values()].at(-1).cells
+/** Roots of the subtrees left of the right edge, in key order. They hold every row before the anchor. */
+const coldRoots = spine => [...spine.values()].flatMap(node => node.children.slice(0, -1))
 
 function anchorIndex(db, cells) {
   if (!cells) return null
@@ -349,29 +377,43 @@ function anchorIndex(db, cells) {
   return row && row.idx >= 1 && Number.isSafeInteger(row.idx + 1) ? row.idx + 1 : null
 }
 
-// On splits, reuse unchanged parent links and follow updated links in committed WAL frames.
-function updatedSpine(fd, frames, prev, pageCount) {
-  const old = [...prev.spinePages]
-  const spinePages = new Set()
+/** A B-tree page from a WAL frame, or null for any other page. */
+function readNode(fd, offset, pageSize) {
   const header = Buffer.allocUnsafe(12)
-  let page = old[0]
-  while (spinePages.size < MAX_BTREE_DEPTH) {
-    if (!page || page < 2 || page > pageCount || spinePages.has(page)) return null
-    spinePages.add(page)
-    const offset = frames.get(page)
-    if (offset === undefined) {
-      const index = old.indexOf(page)
-      if (index < 0) return null
-      if (index === old.length - 1) return { spinePages, cells: prev.cells }
-      page = old[index + 1]
-      continue
-    }
-    if (!readExact(fd, header, offset)) return null
-    if (header[0] === 0x0d) return { spinePages, cells: header.readUInt16BE(3) }
-    if (header[0] !== 0x05) return null
-    page = header.readUInt32BE(8)
+  if (!readExact(fd, header, offset)) return null
+  const cells = header.readUInt16BE(3)
+  if (header[0] === 0x0d || header[0] === 0x0a) return { cells, children: [] }
+  if (header[0] !== 0x05 && header[0] !== 0x02) return null
+  const page = Buffer.allocUnsafe(pageSize)
+  if (!readExact(fd, page, offset)) return null
+  const children = Array.from({ length: cells }, (_, i) => page.readUInt32BE(page.readUInt16BE(12 + i * 2)))
+  return { cells, children: [...children, header.readUInt32BE(8)] }
+}
+
+// Follow current links from the root. A page outside the new WAL frames is unchanged.
+function updatedSpine(nodeAt, prev) {
+  const spine = new Map()
+  let page = prev.spine.keys().next().value
+  while (spine.size < MAX_BTREE_DEPTH) {
+    const node = spine.has(page) ? null : nodeAt(page, prev.spine)
+    if (!node) return null
+    spine.set(page, node)
+    if (node.children.length === 0) return spine
+    page = node.children.at(-1)
   }
   return null
+}
+
+function updatedTrees(nodeAt, { roots, nodes: old }) {
+  const nodes = new Map()
+  const queue = [...roots]
+  for (const page of queue) {
+    const node = nodes.has(page) ? null : nodeAt(page, old)
+    if (!node) return null
+    nodes.set(page, node)
+    for (const child of node.children) queue.push(child)
+  }
+  return { roots, nodes }
 }
 
 function inspectWalSpine(db, path, sig) {
@@ -390,9 +432,10 @@ function inspectWalSpine(db, path, sig) {
     const { page_count: pageCount } = db.prepare("PRAGMA page_count").get()
     const { freelist_count: freelistCount } = db.prepare("PRAGMA freelist_count").get()
     const { schema_version: schemaCookie } = db.prepare("PRAGMA schema_version").get()
-    const { spinePages, cells } = initialSpine(db)
-    if (spinePages.size < 2 || !spinePages.has(rootPage)) return null
-    const tailAnchorIdx = anchorIndex(db, cells)
+    if (pageCount * pageSize > LOCK_BYTE_OFFSET) return null
+    const spine = initialSpine(db, rootPage)
+    if (spine.size < 2) return null
+    const tailAnchorIdx = anchorIndex(db, leafCells(spine))
     if (!tailAnchorIdx) return null
     let walHeader = null
     let walCommitEnd = WAL_HEADER_BYTES
@@ -426,8 +469,8 @@ function inspectWalSpine(db, path, sig) {
       pageCount,
       freelistCount,
       schemaCookie,
-      spinePages,
-      cells,
+      spine,
+      others: null,
       tailAnchorIdx,
       anchorState: null,
     }
@@ -438,7 +481,12 @@ function inspectWalSpine(db, path, sig) {
   }
 }
 
-function checkWalSpine(path, prev, sig) {
+// The rows before the anchor are unchanged when the new snapshot still links the same
+// cold subtrees in the same order and no page inside them has a new frame. A page
+// belongs to one tree, so it is enough that every rewritten old page is on the right
+// edge, in another tree or a pointer map now. What it held before doesn't matter: the
+// freelist count can't show a page that one transaction frees and reuses.
+function checkWalSpine(db, path, prev, sig) {
   if (!prev || !prev.anchorState || prev.tailAnchorIdx <= 0 || !sig || sig.journal !== null || sig.wal === null) return null
   // Both callers have pinned the SQL snapshot. A write since the initial stat
   // could make the WAL scan stop before a change already visible to SQL.
@@ -466,6 +514,7 @@ function checkWalSpine(path, prev, sig) {
     const fhdr = Buffer.allocUnsafe(WAL_FRAME_HEADER_BYTES)
     const p1 = Buffer.allocUnsafe(100)
     const frames = new Map()
+    const rewritten = new Set()
     let newCommitEnd = scanStart
     let newPageCount = prev.pageCount
     for (let off = scanStart; off + frameSize <= walSize; off += frameSize) {
@@ -480,9 +529,9 @@ function checkWalSpine(path, prev, sig) {
         if (!readExact(walFd, p1, off + WAL_FRAME_HEADER_BYTES)) return null
         const rawPs = p1.readUInt16BE(16)
         const ps = rawPs === 1 ? 65536 : rawPs
-        if (ps !== prev.pageSize || p1.readUInt32BE(36) !== prev.freelistCount || p1.readUInt32BE(40) !== prev.schemaCookie) return null
-      } else if (pgno <= prev.pageCount && !prev.spinePages.has(pgno)) {
-        return null
+        if (ps !== prev.pageSize || p1.readUInt32BE(36) !== prev.freelistCount || p1.readUInt32BE(40) !== prev.schemaCookie || p1[20] !== 0) return null
+      } else if (pgno <= prev.pageCount && !prev.spine.has(pgno)) {
+        rewritten.add(pgno)
       }
       frames.set(pgno, off + WAL_FRAME_HEADER_BYTES)
       if (dbSize > 0) {
@@ -491,9 +540,23 @@ function checkWalSpine(path, prev, sig) {
       }
     }
     if (newPageCount < prev.pageCount || newCommitEnd !== walSize) return null
-    const spine = updatedSpine(walFd, frames, prev, newPageCount)
+    if (newPageCount * prev.pageSize > LOCK_BYTE_OFFSET) return null
+    const nodeAt = (page, known) => frames.has(page) ? readNode(walFd, frames.get(page), prev.pageSize) : known.get(page)
+    const spine = updatedSpine(nodeAt, prev)
     if (!spine) return null
-    return { walHeader, walCommitEnd: newCommitEnd, pageCount: newPageCount, ...spine }
+    const cold = coldRoots(spine)
+    if (coldRoots(prev.spine).some((page, i) => page !== cold[i])) return null
+
+    // Page 1 shows that no bytes are reserved per page, which fixes where the pointer maps are.
+    if (rewritten.size > 0 && frames.has(1) && db.prepare("PRAGMA auto_vacuum").get().auto_vacuum !== 0) {
+      const mapEvery = Math.floor(prev.pageSize / 5) + 1
+      for (const page of rewritten) if ((page - 2) % mapEvery === 0) rewritten.delete(page)
+    }
+    let others = null
+    if (prev.others) others = updatedTrees(nodeAt, prev.others)
+    else if (rewritten.size > 0) others = otherTrees(db)
+    for (const page of rewritten) if (!others?.nodes.has(page)) return null
+    return { walHeader, walCommitEnd: newCommitEnd, pageCount: newPageCount, spine, others }
   } catch {
     return null
   } finally {
@@ -525,7 +588,7 @@ function verifySuffixFromAnchor(db, walSpine, cursor) {
 }
 
 function refreshWalSpine(db, prev, walCheck, sigAfter) {
-  const tailAnchorIdx = anchorIndex(db, walCheck.cells)
+  const tailAnchorIdx = anchorIndex(db, leafCells(walCheck.spine))
   if (!tailAnchorIdx || tailAnchorIdx < prev.tailAnchorIdx) return null
   const next = { ...prev, ...walCheck, walStat: sigAfter.wal, tailAnchorIdx }
   next.anchorState = advanceAnchorState(db, prev.anchorState, prev.tailAnchorIdx, next.tailAnchorIdx)
@@ -822,7 +885,7 @@ export function antigravitySource(dataDir, { fullSweepMs = FULL_SWEEP_MS } = {})
           && cached.walSpine.tailAnchorIdx <= cached.lastIdx + 1
         ) {
           const fastStopIdx = findStopIdxFrom(db, cached.walSpine.tailAnchorIdx)
-          const walCheck = checkWalSpine(path, cached.walSpine, sigBefore)
+          const walCheck = checkWalSpine(db, path, cached.walSpine, sigBefore)
           if (
             walCheck !== null
             && (fastStopIdx === null || cached.lastIdx < fastStopIdx)
@@ -1085,9 +1148,9 @@ export function antigravitySource(dataDir, { fullSweepMs = FULL_SWEEP_MS } = {})
                 && cached.walSpine.tailAnchorIdx > 0
                 && cached.walSpine.tailAnchorIdx <= cursor.lastIdx + 1
               ) {
-                // Pin SQLite's read snapshot first, then verify new WAL frames touch only the spine or new pages.
+                // Pin SQLite's read snapshot first, then verify that no new WAL frame touches an earlier step.
                 const fastStopIdx = findStopIdxFrom(db, cached.walSpine.tailAnchorIdx)
-                walCheck = checkWalSpine(path, cached.walSpine, sigBefore)
+                walCheck = checkWalSpine(db, path, cached.walSpine, sigBefore)
                 if (walCheck !== null) {
                   usedWalSpine = true
                   stopIdx = fastStopIdx
