@@ -48,6 +48,24 @@ test("maintain deletes old rows in batches, keeps the rest, and runs once an hou
   assert.equal(db.prepare("SELECT count(*) AS n FROM t WHERE at = 1").get().n, 0)
 })
 
+test("maintain truncates when writing statistics pushes the WAL over the limit", (t) => {
+  const { db, file } = store(t)
+  db.exec("PRAGMA wal_autocheckpoint = 0; CREATE TABLE items(id INTEGER PRIMARY KEY, value TEXT UNIQUE); INSERT INTO items VALUES (1, 'x')")
+  const size = () => statSync(`${file}-wal`).size
+  const frame = db.prepare("PRAGMA page_size").get().page_size + 24
+  const limit = 4 * 1024 * 1024
+  maintain(db, {
+    beforeCheckpoint() {
+      // Each user_version write appends one page. Leave less than a frame for optimize.
+      const writes = Math.floor((limit - size()) / frame)
+      for (let i = 0; i < writes; i++) db.exec(`PRAGMA user_version = ${i + 1}`)
+      assert.ok(size() <= limit && size() + frame > limit)
+      return false
+    },
+  })
+  assert.equal(size(), 0)
+})
+
 test("maintain truncates for large WALs, budget deletes and callbacks unless they report no changes", (t) => {
   // 1. 0 deletions, no beforeCheckpoint, -wal <= WAL_LIMIT (4 MiB): skip wal_checkpoint(TRUNCATE).
   {
