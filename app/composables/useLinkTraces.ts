@@ -22,6 +22,8 @@ const LIMIT = 50
 const items = shallowRef<TraceItem[]>([])
 const byId = new Map<string, TraceEntry>()
 interface MachineSpans { spans: Span[], error?: { code: string, traceId?: string } }
+// One shared token per trace with outstanding requests, removed on eviction or the last reply.
+const loads = new Map<string, { pending: number }>()
 let asked = 0
 const machineSpans = shallowRef(new Map<string, MachineSpans & { turn: number }>())
 const selectedId = ref<string | null>(null)
@@ -94,6 +96,7 @@ function record(span: Span, machineId: string | null) {
   if (!inserted) next.push(item)
   if (next.length > LIMIT) {
     for (let i = LIMIT; i < next.length; i++) {
+      loads.delete(next[i]!.id)
       byId.delete(next[i]!.id)
       machineSpans.value.delete(next[i]!.id)
     }
@@ -119,14 +122,23 @@ export function useLinkTraces() {
   async function load(traceId: string, connection: Connection | undefined) {
     if (!connection) return
     const turn = ++asked
-    const asking = byId.get(traceId)
+    const asking = loads.get(traceId) ?? { pending: 0 }
+    asking.pending++
+    loads.set(traceId, asking)
     function save(entry: MachineSpans) {
       // The trace left the list while the computer was answering, even if a later span brought it back.
-      if (asking && byId.get(traceId) !== asking) return
+      if (loads.get(traceId) !== asking) return
       const current = machineSpans.value
       if ((current.get(traceId)?.turn ?? 0) > turn) return
       // A send in progress can be opened before its first span is recorded, so keep the latest such answer.
-      const next = new Map([...current].filter(([id]) => byId.has(id)))
+      const next = new Map(current)
+      if (!byId.has(traceId)) {
+        for (const [id, answer] of current) {
+          if (byId.has(id)) continue
+          if (answer.turn > turn) return
+          next.delete(id)
+        }
+      }
       machineSpans.value = next.set(traceId, { ...entry, turn })
     }
     try {
@@ -135,6 +147,9 @@ export function useLinkTraces() {
     } catch (error) {
       const failure = error as { code?: string, traceId?: string }
       save({ spans: machineSpans.value.get(traceId)?.spans ?? [], error: { code: failure.code ?? "internal_error", traceId: failure.traceId } })
+    } finally {
+      asking.pending--
+      if (!asking.pending && loads.get(traceId) === asking) loads.delete(traceId)
     }
   }
 

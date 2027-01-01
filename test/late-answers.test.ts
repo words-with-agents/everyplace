@@ -243,3 +243,27 @@ test("a trace opened before its first span arrives keeps the computer's answer, 
   record("sending")
   assert.deepEqual(show("sending"), { spans: ["sending"], error: undefined })
 })
+
+test("a recorded trace's answer preserves a pending send's answer", async () => {
+  const { asks, record, load, show } = linkTraces()
+  record("other")
+  const other = load("other")
+  const sending = load("sending")
+  await asks[1]!.answer({ spans: ["pending"] })
+  await sending
+  await asks[0]!.answer({ spans: ["other"] })
+  await other
+  record("sending")
+  assert.deepEqual(show("sending").spans, ["pending"])
+})
+
+test("eviction invalidates a request made before the first span", async () => {
+  const { asks, record, load, show } = linkTraces()
+  const sending = load("sending")
+  record("sending")
+  for (let i = 0; i < 50; i++) record(`t${i}`)
+  record("sending", "new span")
+  await asks[0]!.refuse({ code: "timeout" })
+  await sending
+  assert.equal(show("sending").error, undefined)
+})
