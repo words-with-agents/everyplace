@@ -190,6 +190,41 @@ test("reports the last complete inventory when startup does not settle", { timeo
   assert.deepEqual(report(text).connections.map(({ name, status }) => [name, status]), [["busy", "unavailable"]])
 })
 
+test("keeps the row order and the first match for repeated names, addresses and origins", async t => {
+  const url = (path: string) => `https://app.invalid/${path}`
+  const run = fixture(t, [
+    { name: "One", url: url("one") }, { name: "Hinted", url: url("hinted") }, { name: "New", url: url("new") },
+    { name: "One again", url: url("one") }, { name: "Off", url: url("off") }, { name: "Moved", url: url("moved") },
+  ], [
+    remote("b", url("one")), remote("a", url("one")), { ...remote("a", url("new")), enabled: false },
+    remote("hinted", url("hinted")), remote("hinted-too", url("hinted")), { ...remote("off", url("off")), enabled: false },
+    remote("moved", url("moved")), { name: "shell", transport: { type: "stdio", command: "command-path" } },
+  ], [[
+    { ...connected("a"), httpUrl: url("one") }, { ...connected("a"), httpUrl: url("one"), authStatus: "bearerToken" },
+    connected("hinted"), { ...connected("moved"), httpUrl: url("moved"), httpOrigin: "https://other.invalid" },
+    { ...connected("plugin"), httpUrl: url("plugin") }, { ...connected("bare"), httpUrl: null },
+  ]])
+  const { code, text } = await run("--json")
+  assert.equal(code, 2)
+  assert.deepEqual(JSON.parse(text).connections.map((row: any) => [row.origin, row.name, row.server, row.status, row.auth]), [
+    ["workspace", "One", "a", "discovered", "oAuth"],
+    ["workspace", "One", "a", "discovered", "bearerToken"],
+    ["workspace", "One", "b", "unavailable", "unknown"],
+    ["workspace", "Hinted", "hinted-too", "unavailable", "unknown"],
+    ["workspace", "New", "a", "disabled", "unknown"],
+    ["workspace", "One again", "a", "discovered", "oAuth"],
+    ["workspace", "One again", "a", "discovered", "bearerToken"],
+    ["workspace", "One again", "b", "unavailable", "unknown"],
+    ["workspace", "Off", "off", "disabled", "unknown"],
+    ["workspace", "Moved", null, "missing", "unknown"],
+    ["local", "hinted", "hinted", "discovered", "oAuth"],
+    ["local", "moved", "moved", "discovered", "oAuth"],
+    ["local", "plugin", "plugin", "discovered", "oAuth"],
+    ["local", "bare", "bare", "discovered", "oAuth"],
+    ["local", "shell", "shell", "unavailable", "unknown"],
+  ])
+})
+
 test("an origin-only status cannot prove a workspace URL match", async t => {
   const url = "https://app.invalid/mcp?account=one"
   const run = fixture(t, [{ name: "app", url }], [remote("app", url)], [[
