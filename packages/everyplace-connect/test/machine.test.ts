@@ -918,6 +918,7 @@ for (const [kind, status, left] of [
     const origin = "https://app.test"
     const { dir, read } = leftover(t, origin, left)
     const app = refusing(t, status, ["bad"], [queued("good", "claude:good", 2)])
+    if (kind === "pending") app.events.unshift(queued("bad", "claude:bad", 1))
     const { host, sent } = fakeHost(["claude:good", "claude:bad"])
     const connect = run(t, dir, host, { backoffMs: 40, waitSeconds: 50 })
     await until(() => app.of("good").length === 1)
@@ -1072,4 +1073,31 @@ test("the next read waits for an end that was still on its way when the long pol
   await until(() => served.reads.length === 3)
   assert.equal(await served.status(first!.id), "ended")
   assert.deepEqual(ends, [first!.id])
+})
+
+test("a second end during a poll does not retry a refused end", async (t) => {
+  const turns = ["a", "b"].map((id) => ({ id, session: `claude:${id}`, pid: 1 }))
+  const { dir } = leftover(t, "https://app.test", { turns })
+  const a = Promise.withResolvers<boolean>()
+  const b = Promise.withResolvers<boolean>()
+  const acks: string[] = []
+  let polling = false
+  t.mock.method(globalThis, "fetch", async (input: URL, init: RequestInit) => {
+    const { pathname } = new URL(input)
+    if (pathname === FEED_PATH) {
+      polling = true
+      return new Promise<Response>((_, reject) => init.signal!.addEventListener("abort", () => reject(init.signal!.reason)))
+    }
+    if (pathname !== `${FEED_PATH}/ack`) return new Response(null, { status: 204 })
+    const { id } = JSON.parse(String(init.body))
+    acks.push(id)
+    return new Response(null, { status: id === "a" ? 429 : 204 })
+  })
+  run(t, dir, { ...fakeHost().host, turnEnded: (turn) => turn.session === "claude:a" ? a.promise : b.promise })
+  await until(() => polling)
+  a.resolve(true)
+  await until(() => acks.includes("a"))
+  b.resolve(true)
+  await until(() => acks.includes("b"))
+  assert.deepEqual(acks, ["a", "b"])
 })

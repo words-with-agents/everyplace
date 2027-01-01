@@ -954,7 +954,15 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
     }
     await flush(ready(), (entry) => drain(entry, send, signIn))
     // The app accepts an end only after it has recorded the wake, even if the turn finished during a failed save.
-    const flushEnds = () => flush(turns.filter((item) => item.ended && !pendingAcks.has(item.id)), (item) => end(item, send))
+    // Each completion during a poll can trigger another flush. Retry failures only on the next reader turn.
+    const attemptedEnds = new Set<string>()
+    const flushEnds = () => flush(
+      turns.filter((item) => item.ended && !pendingAcks.has(item.id) && !attemptedEnds.has(item.id)),
+      (item) => {
+        attemptedEnds.add(item.id)
+        return end(item, send)
+      },
+    )
     await flushEnds()
     if (queue.length) waiting = true
     const starts = settings.starts ? 1 : 0
@@ -1039,6 +1047,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
         if (advanced) noticed = true
       }
     }
+    await telling
     if (refused) throw refused
     backoff = 0
     return 0
@@ -1056,6 +1065,8 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
 
   // Matched by id: an unacknowledged event comes back, possibly with a seq below the cursor.
   async function handle(event: FeedEvent, send: Send, signIn: string, settings: Settings, startResult?: WakeResult) {
+    // After a restart only the saved acknowledgement remembers this wake. The flush owns its retries.
+    if (pendingAcks.has(event.id)) return
     let ack = getSettled(event.id)
     if (!ack) {
       const known = plain(event)
