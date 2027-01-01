@@ -633,6 +633,12 @@ const toAck = (id: string, result: WakeResult): Ack => ({
 })
 const CONNECT_CONCURRENCY = 6
 
+class AckRefused extends Error {
+  constructor(status: number) {
+    super(`The acknowledgement failed (HTTP ${status}). Retrying.`)
+  }
+}
+
 async function runConcurrent<T>(
   items: readonly T[],
   limit: number,
@@ -743,7 +749,11 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       turns = yes ? turns.map((item) => (item === record ? { ...item, ended: true } : item)) : turns.filter((item) => item !== record)
       batchDirty = true
       // On failure the next reader turn retries the dirty snapshot under its normal backoff.
-      void persist().then(() => wake(), () => wake())
+      const tell = () => {
+        wake()
+        tellEnds()
+      }
+      void persist().then(tell, tell)
     })
   // A turn from before a restart: its process may still run, and then it holds the session.
   for (const record of turns.filter((item) => !item.ended)) {
@@ -771,6 +781,9 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
   let recheckAt = 0
   let sentStarts: number | undefined
   let wake = () => {}
+  // Sends ended turns beside an open long poll. Cutting the poll could lose an event the app just handed over.
+  let tellEnds = () => {}
+  let telling = Promise.resolve()
   // A room notice shortens the gap between two turns to a short pause that a burst of notices keeps pushing back.
   let hasten = () => {}
   let noticed = false
@@ -910,14 +923,25 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
 
     if (tokens.expiresAt - EARLY_MS < now()) await renew()
     syncRoom()
-    // The app accepts an end only after it has recorded the wake, even if the turn finished during a failed save.
-    for (const [id, ack] of pendingAcks) {
-      const res = await post(ack, send)
-      await res.body?.cancel()
-      if (retryable(res.status)) throw new Error(`The acknowledgement failed (HTTP ${res.status}). Retrying.`)
-      pendingAcks.delete(id)
-      batchDirty = true
+    // An acknowledgement the app refuses holds up neither the others nor the read. The turn fails at its end, so the retry backs off.
+    let refused: AckRefused | undefined
+    const flush = async <T>(items: readonly T[], worker: (item: T) => Promise<void>) => {
+      const attempt = (item: T) =>
+        worker(item).catch((error) => {
+          if (!(error instanceof AckRefused)) throw error
+          refused ??= error
+        })
+      try {
+        await runConcurrent(items, CONNECT_CONCURRENCY, attempt, () => signal.aborted)
+      } finally {
+        if (batchDirty) await persist()
+      }
     }
+    await flush([...pendingAcks.values()], async (ack) => {
+      await (await post(ack, send)).body?.cancel()
+      pendingAcks.delete(ack.id)
+      batchDirty = true
+    })
     let waiting = false
     for (const [key, pending] of pendingStarts) {
       if (pending.account !== signIn) continue
@@ -928,40 +952,39 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       pendingStarts.delete(key)
       await handle(pending.event, send, signIn, settings, pending.result)
     }
-    const readyEntries = ready()
-    if (readyEntries.length) {
-      try {
-        await runConcurrent(readyEntries, CONNECT_CONCURRENCY, (entry) => drain(entry, send, signIn), () => signal.aborted)
-      } finally {
-        if (batchDirty) await persist()
-      }
-    }
-    const endedTurns = turns.filter((item) => item.ended)
-    if (endedTurns.length) {
-      try {
-        await runConcurrent(endedTurns, CONNECT_CONCURRENCY, (item) => end(item, send), () => signal.aborted)
-      } finally {
-        if (batchDirty) await persist()
-      }
-    }
+    await flush(ready(), (entry) => drain(entry, send, signIn))
+    // The app accepts an end only after it has recorded the wake, even if the turn finished during a failed save.
+    const flushEnds = () => flush(turns.filter((item) => item.ended && !pendingAcks.has(item.id)), (item) => end(item, send))
+    await flushEnds()
     if (queue.length) waiting = true
     const starts = settings.starts ? 1 : 0
     const live = room?.connected()
     // The app learns whether this computer may start sessions only from a read.
-    if (live && !dirty && starts === sentStarts && now() < recheckAt) return idleMs
+    if (live && !dirty && starts === sentStarts && now() < recheckAt) {
+      if (refused) throw refused
+      return idleMs
+    }
     dirty = false
     polledWith = tokens
     poll = new AbortController()
     const asking = Boolean(joinRoom) && !roomAsked && now() >= restUntil
     pollLong = !live && !asking
-    const query = new URLSearchParams({ after: String(cursor), wait: String(live || asking ? 0 : waiting ? 2 : waitSeconds), ...self, starts: String(starts) })
+    const query = new URLSearchParams({ after: String(cursor), wait: String(live || asking || refused ? 0 : waiting ? 2 : waitSeconds), ...self, starts: String(starts) })
     if (starts) {
       // Older apps reject the entire read if a project contains a slash, but ignore unknown parameters.
       for (const project of projectNames((await host.projects?.()) ?? [])) query.append(project.includes("/") ? "repo" : "project", project)
     }
-    const res = await send(`${FEED_PATH}?${query}`, { signal: AbortSignal.any([signal, poll.signal]) }).catch((error) => {
-      if (signal.aborted || !poll?.signal.aborted) throw error
-    })
+    if (pollLong && !refused) {
+      // What fails here is sent again next turn.
+      tellEnds = () => void (telling = telling.then(flushEnds).catch(() => {}))
+      // A turn may have ended since the flush above.
+      tellEnds()
+    }
+    const res = await send(`${FEED_PATH}?${query}`, { signal: AbortSignal.any([signal, poll.signal]) })
+      .catch((error) => {
+        if (signal.aborted || !poll?.signal.aborted) throw error
+      })
+      .finally(() => (tellEnds = () => {}))
     poll = undefined
     if (!res) return 0
     if (!res.ok) {
@@ -1016,6 +1039,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
         if (advanced) noticed = true
       }
     }
+    if (refused) throw refused
     backoff = 0
     return 0
   }
@@ -1024,7 +1048,8 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
     const session = event.session
     if (session !== null) {
       if (!(await host.find(session))) return { status: "elsewhere", session }
-      if (blocked.has(session)) return { status: "queued", via: session.split(":")[0], session }
+      // A wake the app won't let go yet still goes before this one.
+      if (blocked.has(session) || queue.some((entry) => entry.session === session)) return { status: "queued", via: session.split(":")[0], session }
     }
     return host.send(event, context(event.id, signIn))
   }
@@ -1104,22 +1129,26 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
     }
   }
 
-  /** The first queued wake of each session that no running turn holds. */
+  /** The first queued wake of each session that no running turn holds. One with an older acknowledgement to send waits for it. */
   function ready() {
     const heads = new Map<string, QueueEntry>()
     for (const entry of queue) if (!heads.has(entry.session)) heads.set(entry.session, entry)
-    return [...heads.values()].filter((entry) => !blocked.has(entry.session))
+    return [...heads.values()].filter((entry) => !blocked.has(entry.session) && !pendingAcks.has(entry.event.id))
+  }
+
+  async function post(ack: Ack, send: Send) {
+    const res = await send(`${FEED_PATH}/ack`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(ack) })
+    if (!retryable(res.status)) return res
+    await res.body?.cancel()
+    throw new AckRefused(res.status)
   }
 
   async function acknowledge(ack: Ack, send: Send) {
-    const res = await send(`${FEED_PATH}/ack`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(ack) })
-    if (!res.ok) {
-      await res.body?.cancel()
-      throw new Error(`The acknowledgement failed (HTTP ${res.status}). Retrying.`)
-    }
-    return res
+    const res = await post(ack, send)
+    if (res.ok) return res
+    await res.body?.cancel()
+    throw new AckRefused(res.status)
   }
-  const post = (ack: Ack, send: Send) => send(`${FEED_PATH}/ack`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(ack) })
 
   // Claims the wake as delivered first: the app answers with the status it keeps, so a message cancelled meanwhile never reaches the session.
   async function drain(entry: QueueEntry, send: Send, signIn: string) {
@@ -1128,15 +1157,10 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
     if (entry.sending) {
       const res = await post({ id: event.id, status: "failed", ...(via && { via }), session }, send)
       await res.body?.cancel()
-      if (retryable(res.status)) throw new Error(`The acknowledgement failed (HTTP ${res.status}). Retrying.`)
       unqueue(event.id)
       return note({ event: "unqueued", id: event.id, status: "uncertain" })
     }
     const claim = await post({ id: event.id, status: "delivered", ...(via && { via }), session }, send)
-    if (retryable(claim.status)) {
-      await claim.body?.cancel()
-      throw new Error(`The acknowledgement failed (HTTP ${claim.status}). Retrying.`)
-    }
     const kept = claim.ok ? (v.safeParse(AckResponseSchema, await claim.json()).output as { status?: string } | undefined)?.status ?? "delivered" : (await claim.body?.cancel(), claim.status)
     if (kept !== "delivered") {
       unqueue(event.id)
@@ -1167,7 +1191,6 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
   async function end(item: TurnRecord, send: Send) {
     const res = await post({ id: item.id, status: "ended" }, send)
     await res.body?.cancel()
-    if (retryable(res.status)) throw new Error(`The acknowledgement failed (HTTP ${res.status}). Retrying.`)
     turns = turns.filter((other) => other !== item)
     batchDirty = true
     note({ event: "ended", id: item.id, http: res.status })
@@ -1205,6 +1228,8 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
         } catch {}
         note({ event: "poll_failed", reason: message })
         next = backoff
+      } finally {
+        await telling
       }
       await pause(next, !failed)
     }
