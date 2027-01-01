@@ -601,8 +601,10 @@ test("ready drains and ended turns run with bounded concurrency 6 while keeping 
   await until(() => sent2.length === 12, 5000)
   assert.equal(failOnceId, "")
   assert.equal(new Set(sent2).size, 12)
-  const persisted = JSON.parse(readFileSync(join(state2.folder(origin), "queue.json"), "utf8"))
-  assert.equal(persisted.queue.length, 0)
+  // The final send can finish before the batched queue save.
+  const queuePath = join(state2.folder(origin), "queue.json")
+  await until(() => JSON.parse(readFileSync(queuePath, "utf8")).queue.length === 0)
+  assert.equal(sent2.length, 12)
 })
 
 const queued = (id: string, session: string, seq = 1) => ({
