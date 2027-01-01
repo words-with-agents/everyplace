@@ -576,8 +576,9 @@ test("ready drains and ended turns run with bounded concurrency 6 while keeping 
   const state2 = connectState(dir2)
   state2.save(tokens(origin))
   failOnceId = "err-1"
+  const queueFile = join(state2.folder(origin), "queue.json")
   writeFileSync(
-    join(state2.folder(origin), "queue.json"),
+    queueFile,
     JSON.stringify({
       queue: Array.from({ length: 12 }, (_, i) => ({
         event: { seq: i + 1, id: `err-${i}`, kind: "comment", dropId: `de-${i}`, version: 1, messageId: `me-${i}`, session: `claude:es-${i}`, createdAt: nowIso },
@@ -598,11 +599,11 @@ test("ready drains and ended turns run with bounded concurrency 6 while keeping 
     turnEnded: async () => true,
   }
   run(t, dir2, host2, { idleMs: 10, gapMs: 5, backoffMs: 10 })
-  await until(() => sent2.length === 12, 5000)
+  // The last send completes before the drain saves the empty queue.
+  await until(() => JSON.parse(readFileSync(queueFile, "utf8")).queue.length === 0)
+  assert.equal(sent2.length, 12)
   assert.equal(failOnceId, "")
   assert.equal(new Set(sent2).size, 12)
-  const persisted = JSON.parse(readFileSync(join(state2.folder(origin), "queue.json"), "utf8"))
-  assert.equal(persisted.queue.length, 0)
 })
 
 const queued = (id: string, session: string, seq = 1) => ({
