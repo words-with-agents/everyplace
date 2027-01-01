@@ -101,7 +101,7 @@ function writeBundledCache(cacheFile, stamp, models) {
 
 function readSnapshot(file) {
   const saved = readCatalog(readText(file))
-  return Number.isFinite(saved?.checkedAt) ? saved : undefined
+  return Number.isFinite(saved?.checkedAt) && saved.checkedAt <= Date.now() + 5000 ? saved : undefined
 }
 
 function providerState(home, snapshot) {
@@ -149,6 +149,7 @@ export async function refreshProviderModels({ home, agentEnv = {}, store, data }
     const scoped = readText(receipt)
     if (installed === undefined ? scoped : hash(installed) !== (scoped ?? readText(legacy))) return
     const before = readText(file)
+    if (installed !== undefined && readToml(before ?? "").model_catalog_json !== path) return
     const original = manageTomlString(before ?? "", "model_catalog_json", path, false)
     if ("refused" in original) return
     const dir = mkdtempSync(join(codexHome, ".everyplace-refresh-"))

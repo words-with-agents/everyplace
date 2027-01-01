@@ -419,6 +419,12 @@ test("a locally edited catalog never starts Codex until its ownership is restore
   const old = new Date(Date.now() - 600_000)
   utimesSync(source, old, old)
 
+  writeFileSync(file, original)
+  const detached = await refreshProviderModels(where, rules)
+  assert.equal(syncModels(where, rules, detached).status, "conflict")
+  assert.equal(spawns(), 0)
+  writeFileSync(file, config)
+
   writeFileSync(catalog, `${owned} `)
   for (let i = 0; i < 2; i++) {
     const prefetched = await refreshProviderModels(where, rules)
@@ -486,7 +492,11 @@ test("invalid snapshot fields cannot hide a valid native catalog", t => {
   const { store, catalog, sync } = setup(t)
   mkdirSync(store)
   const snapshot = join(store, `codex-provider-${hash(catalog)}.json`)
-  for (const saved of [{ checkedAt: Date.now() + 1000, models: [{}] }, { models: [sol] }]) {
+  for (const saved of [
+    { checkedAt: Date.now() + 1000, models: [{}] },
+    { checkedAt: Date.now() + 600_000, models: [sol] },
+    { models: [sol] },
+  ]) {
     writeFileSync(snapshot, JSON.stringify(saved))
     assert.equal(sync(rules).status, "applied")
   }
