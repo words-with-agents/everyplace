@@ -124,7 +124,7 @@ const app = new H3()
       return { name: "files" in input ? folderSkill(input).name : null }
     },
   }))
-  .post("/api/small", async event => {
+  .post("/api/telemetry", async event => {
     assertBodySize(event, 512)
     return { got: await readBody(event) }
   })
@@ -153,9 +153,12 @@ function chunked(bytes: number) {
 
 test("an API request over 5 MB gets 413, by its declared length or once its chunks pass it", async () => {
   handled = 0
-  for (const path of ["/api/skills", "/api/small", "/api/auth/sign-in/email", "/api/mcp", "/api/unknown"])
+  for (const path of ["/api/skills", "/api/telemetry", "/api/auth/sign-in/email", "/api/mcp", "/api/unknown"])
     assert.equal((await declared(path, " ".repeat(limit + 1))).status, 413, path)
   assert.equal(handled, 0, "a declared length is refused before any other handler")
+  const small = chunked(limit)
+  assert.equal((await post("/api/telemetry", small.body)).status, 413)
+  assert.ok(small.sent < 4 * 65_536, `small route read ${small.sent} bytes`)
 
   const source = chunked(limit * 4)
   assert.equal((await post("/api/skills", source.body)).status, 413)
@@ -179,9 +182,9 @@ test("requests within 5 MB, smaller route limits, sign-in and MCP work as before
   assert.equal((await declared("/api/skills", exact)).status, 200)
 
   const over = JSON.stringify({ a: "x".repeat(600) })
-  assert.equal((await declared("/api/small", over)).status, 413)
-  assert.equal((await post("/api/small", new Blob([over]).stream())).status, 413)
-  assert.deepEqual(await (await declared("/api/small", "{\"a\":1}")).json(), { got: { a: 1 } })
+  assert.equal((await declared("/api/telemetry", over)).status, 413)
+  assert.equal((await post("/api/telemetry", new Blob([over]).stream())).status, 413)
+  assert.deepEqual(await (await declared("/api/telemetry", "{\"a\":1}")).json(), { got: { a: 1 } })
 
   const account = { email: "a@example.test", password: "a-long-password", name: "A" }
   const signedUp = await declared("/api/auth/sign-up/email", JSON.stringify(account))
