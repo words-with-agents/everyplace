@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { test } from "node:test"
 import { startLink } from "../cli/src/link.mjs"
 import { historyMethods } from "../cli/src/link-history.mjs"
-import { compact, openHistory, readEvents, readHistory, recordReport } from "../cli/src/teleproxy-history.mjs"
+import { compact, openHistory, readEvents, readHistory, readSeries, recordReport } from "../cli/src/teleproxy-history.mjs"
 import { SITE, fixtures, pairDevice } from "./link-fixtures.mjs"
 
 const HOUR = 3_600_000
@@ -489,4 +489,90 @@ test("compact skips VACUUM when freelist_count is 0 and runs VACUUM when freelis
   execSql.length = 0
   compact(db, later + 14 * DAY)
   assert.equal(execSql.some(sql => /\bVACUUM\b/i.test(sql)), false, execSql.join(" | "))
+})
+
+const snapshot = db => {
+  const insert = db.prepare("INSERT INTO snapshots VALUES (?, ?, 'codex', 'x', 'ready', NULL, NULL, ?, NULL, ?, NULL, NULL, NULL, NULL)")
+  return (id, at, week, limit = null) => insert.run(id, at, week, limit)
+}
+
+test("a series packs each account from its first reading, with null for missing hours and days", (t) => {
+  const db = openHistory(folder(t))
+  t.after(() => db.close())
+  const add = snapshot(db)
+  const other = "b".repeat(32)
+  const day = Math.floor(T0 / DAY) * DAY
+  add(other, day + 2 * HOUR, null, 40)
+  add(other, day + 3 * HOUR, 0, null)
+  add(ID, day + HOUR, 90)
+  add(ID, day + 4 * HOUR, 70)
+  add(ID, day + 2 * DAY, 60)
+  assert.deepEqual(readSeries(db, { resolution: "hour", from: day, to: day + 5 * HOUR }), [
+    { account: ID, from: day + HOUR, step: HOUR, week: [90, null, null, 70] },
+    { account: other, from: day + 2 * HOUR, step: HOUR, week: [null, 0], limit: [40, null] },
+  ])
+  assert.deepEqual(readSeries(db, { resolution: "day", from: day, to: day + 3 * DAY }), [
+    { account: ID, from: day, step: DAY, week: [70, null, 60] },
+    { account: other, from: day, step: DAY, week: [0] },
+  ])
+  assert.deepEqual(readSeries(db, { resolution: "day", from: day, to: day + 3 * DAY, afterAccount: ID }).map(row => row.account), [other])
+  assert.deepEqual(readSeries(db, { from: day + 3 * DAY, to: day + 4 * DAY }), [])
+})
+
+test("a daily series joins compacted days with recent hours past one database page", (t) => {
+  const db = openHistory(folder(t))
+  t.after(() => db.close())
+  const today = Math.floor(Date.now() / DAY) * DAY
+  const accounts = Array.from({ length: 12 }, (_, i) => i.toString(16).padStart(32, "0"))
+  const add = snapshot(db)
+  const daily = db.prepare("INSERT INTO daily VALUES (?, ?, 'codex', 'x', NULL, NULL, NULL, NULL, ?, NULL, NULL, NULL, NULL)")
+  db.exec("BEGIN")
+  for (const [i, id] of accounts.entries()) {
+    for (let d = 500; d >= 90; d--) daily.run(id, today - d * DAY, (d + i) % 100)
+    for (let d = 89; d >= 1; d--) add(id, today - d * DAY + 5 * HOUR, (d + i) % 100)
+  }
+  db.exec("COMMIT")
+  const rows = readSeries(db, { resolution: "day" })
+  assert.deepEqual(rows.map(row => row.account), accounts)
+  for (const [i, row] of rows.entries())
+    assert.deepEqual(row, { account: accounts[i], from: today - 500 * DAY, step: DAY, week: Array.from({ length: 500 }, (_, d) => (500 - d + i) % 100) })
+})
+
+test("a series stays bounded for any range and for readings off the hour or in the future", (t) => {
+  const db = openHistory(folder(t))
+  t.after(() => db.close())
+  const add = snapshot(db)
+  const hour = Math.floor(Date.now() / HOUR) * HOUR
+  add(ID, -5 * HOUR - 1, 1)
+  add(ID, 0, 2)
+  add(ID, hour - 5 * HOUR, 50)
+  add(ID, hour - 5 * HOUR + 1, 45)
+  add(ID, hour - 4 * HOUR - 1, null, 30)
+  add(ID, hour - 3 * HOUR + 7, 40)
+  add(ID, hour + 100_000 * DAY, 3)
+  const range = { from: -Number.MAX_SAFE_INTEGER, to: Number.MAX_SAFE_INTEGER }
+  const expected = [{ account: ID, from: hour - 5 * HOUR, step: HOUR, week: [45, null, 40], limit: [30, null, null] }]
+  assert.deepEqual(readSeries(db, { resolution: "hour", ...range }), expected)
+  const [days] = readSeries(db, { resolution: "day", ...range })
+  assert.ok(days.week.length <= 2)
+  assert.equal(days.week.at(-1), 40)
+})
+
+test("the series reader pages by account, checks its params and answers without a history file", (t) => {
+  const data = folder(t)
+  const read = historyMethods({ where: { data } })["history.read"]
+  const range = { resolution: "hour", from: T0 - DAY, to: T0 + DAY }
+  const run = params => read.run({ reader: "teleproxy.series", ...range, ...params })
+  assert.deepEqual(run().rows, [])
+  const db = openHistory(data)
+  t.after(() => db.close())
+  const accounts = Array.from({ length: 205 }, (_, i) => i.toString(16).padStart(32, "0"))
+  recordReport(db, accounts.map(id => account({ id })), { now: T0 })
+  const first = run()
+  assert.deepEqual([first.rows.length, first.truncated, first.nextCursor], [200, true, { afterAccount: accounts[199] }])
+  const last = run(first.nextCursor)
+  assert.deepEqual([last.truncated, last.nextCursor], [false, undefined])
+  assert.deepEqual([...first.rows, ...last.rows], readSeries(db, range))
+  for (const params of [{ resolution: undefined }, { resolution: "minute" }, { from: "0" }, { to: Infinity }, { afterAccount: "../x" }])
+    assert.throws(() => run(params), { code: "host:invalid_params" })
 })

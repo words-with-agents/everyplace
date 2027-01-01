@@ -1449,13 +1449,18 @@ export async function getWorkspaceSummary(db: Db, userId: string, workspaceId: s
     }).from(everyplaceItems)
       .where(eq(everyplaceItems.workspaceId, workspaceId))
       .orderBy(asc(everyplaceItems.kind), asc(everyplaceItems.name)),
-    () => workspaceMachines(db, workspaceId),
+    // Icons, model reports and agent files can add hundreds of KB per computer, and `everyplace.show` promises none of them.
+    () => db.select({ machine: { ...workspaceMachineLiveColumns, doctor: everyplaceMachines.doctor }, jobsAt: computerJobs.reportedAt }).from(everyplaceMachines)
+      .leftJoin(computerJobs, eq(computerJobs.machineId, everyplaceMachines.id))
+      .where(eq(everyplaceMachines.workspaceId, workspaceId)).orderBy(asc(everyplaceMachines.createdAt)),
     () => workspaceExclusions(db, workspaceId),
   ] as const)
   const workspace = owned[0]
   if (!workspace) throw notFound()
   const items = rows.map(({ id, name, kind, version, updatedAt }) => ({ id, name, kind, version, updatedAt }))
-  return buildWorkspaceUpdate(workspace, rows, items, machines, exclusions)
+  const summary = buildWorkspaceUpdate(workspace, rows, items,
+    machines.map(({ machine, jobsAt }) => ({ machine: { ...machine, icon: null, modelReport: null, agentFiles: null }, jobsAt })), exclusions)
+  return { ...summary, machines: summary.machines.map(({ icon: _icon, modelReport: _modelReport, agentFiles: _agentFiles, ...machine }) => machine) }
 }
 
 export async function getItem(db: Db, userId: string, workspaceId: string, itemId: string): Promise<Item | null> {

@@ -271,6 +271,48 @@ export function readHistory(db, { account, from = 0, to = Date.now(), resolution
   }))
 }
 
+function* dailyReadings(db, from, to) {
+  for (let after = -1, afterAccount = "";;) {
+    const page = readHistory(db, { from, to, resolution: "day", after, afterAccount })
+    yield* page
+    if (page.length < ROW_LIMIT) return
+    ;({ at: after, account: afterAccount } = page.at(-1))
+  }
+}
+
+/**
+ * One row per account, sorted by account: `week[i]` and `limit[i]` are the readings at `from + i * step`, null where
+ * there is none. Slots fill the gaps, so the range never goes past now or spans more than its table keeps.
+ */
+export function readSeries(db, { resolution = "hour", from = 0, to = Date.now(), afterAccount = "" } = {}) {
+  const hourly = resolution === "hour"
+  const step = hourly ? HOUR : DAY
+  const end = Math.min(to, Date.now())
+  const start = Math.max(from, end - (hourly ? HOURLY_DAYS : DAILY_DAYS) * DAY)
+  const readings = hourly
+    ? db.prepare(`SELECT account_id AS account, hour AS at, week_left AS week, limit_left AS "limit"
+        FROM snapshots WHERE hour >= ? AND hour <= ? ORDER BY hour`).iterate(start, end)
+    : dailyReadings(db, start, end)
+  const series = new Map()
+  for (const { account, at, week, limit } of readings) {
+    if (account <= afterAccount) continue
+    const slot = Math.floor(at / step)
+    let row = series.get(account)
+    if (!row) series.set(account, row = { account, from: slot * step, step, week: [], limit: [] })
+    // Readings come oldest first, so a slot is never before the first one. The last reading of a slot wins.
+    const i = slot - row.from / step
+    while (row.week.length <= i) {
+      row.week.push(null)
+      row.limit.push(null)
+    }
+    row.week[i] = week ?? row.week[i]
+    row.limit[i] = limit ?? row.limit[i]
+  }
+  const rows = [...series.values()].sort((a, b) => a.account < b.account ? -1 : 1)
+  for (const row of rows) if (row.limit.every(value => value === null)) delete row.limit
+  return rows
+}
+
 /** Newest first. `before` and `beforeId` identify the last event on the previous page. */
 export function readEvents(db, { account, before = Number.MAX_SAFE_INTEGER, beforeId = 0, limit = 100 } = {}) {
   const filter = account ? " AND account_id = ?" : ""
