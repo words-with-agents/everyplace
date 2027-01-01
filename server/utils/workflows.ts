@@ -11,28 +11,6 @@ import { checkUsageDates, usageAccessQuery } from "./usage.ts"
 type Days = typeof workflows | typeof everyplaceLimitations
 type Revision = Pick<InferOutput<typeof WorkflowBody>, "day" | "updatedAt" | "emptyDays">
 
-export async function saveDays(db: Db, table: Days, machineId: string, body: Revision, rows: Days["$inferSelect"]["rows"], now: number) {
-  const days = [body.day, ...body.emptyDays ?? []]
-  const first = checkUsageDates(days, body.updatedAt, now)
-  // One conditional insert also covers a batch of empty days, below D1's parameter limit.
-  const [stored] = await batchQueries(db, [
-    () => db.all(sql`INSERT INTO ${table} (machine_id, day, updated_at, rows)
-      SELECT ${machineId}, value, ${body.updatedAt}, ${JSON.stringify(rows)}
-      FROM json_each(${JSON.stringify(days)})
-      WHERE EXISTS (SELECT 1 FROM ${machines} WHERE id = ${machineId} AND skills_only = 0)
-      ON CONFLICT(machine_id, day) DO UPDATE SET updated_at = excluded.updated_at, rows = excluded.rows
-      WHERE excluded.updated_at > ${table.updatedAt}
-      RETURNING day`),
-    () => db.delete(table)
-      .where(sql`rowid IN (SELECT rowid FROM ${table} WHERE ${table.day} < ${first} LIMIT 100)`),
-  ] as const)
-  return { stored: stored.length === days.length }
-}
-
-export function saveWorkflows(db: Db, machineId: string, body: InferOutput<typeof WorkflowBody>, now = Date.now()) {
-  return saveDays(db, workflows, machineId, body, body.workflows.rows, now)
-}
-
 export async function saveDaysFromToken(
   db: Db,
   table: Days,
@@ -46,6 +24,7 @@ export async function saveDaysFromToken(
   const first = await validateForDevice(db, where, () => checkUsageDates(days, body.updatedAt, now), { fullAccess: true })
   const [authorized, stored] = await batchQueries(db, [
     () => db.select({ id: machines.id, skillsOnly: machines.skillsOnly }).from(machines).where(where),
+    // One conditional insert also covers a batch of empty days, below D1's parameter limit.
     () => db.all<{ day: string }>(sql`INSERT INTO ${table} (machine_id, day, updated_at, rows)
       SELECT ${machines.id}, value, ${body.updatedAt}, ${JSON.stringify(rows)}
       FROM ${machines}, json_each(${JSON.stringify(days)})
@@ -65,14 +44,6 @@ export function saveWorkflowsFromToken(db: Db, auth: MachineAuth, body: InferOut
   return saveDaysFromToken(db, workflows, auth, body, body.workflows.rows, now)
 }
 
-function workspaceDaysQuery(db: Db, table: Days, id: string, from: string, to: string) {
-  return db.select({
-    machineId: machines.id, machineName: machines.name, day: table.day, rows: table.rows, updatedAt: table.updatedAt,
-  }).from(machines)
-    .leftJoin(table, and(eq(table.machineId, machines.id), between(table.day, from, to)))
-    .where(and(eq(machines.workspaceId, id), eq(machines.skillsOnly, false)))
-}
-
 export function rawWorkflowDaysQuery(db: Db, id: string, from: string, to: string, rows = sql<string | null>`${workflows.rows}`) {
   return db.select({
     machineId: machines.id, machineName: machines.name, day: workflows.day,
@@ -80,11 +51,6 @@ export function rawWorkflowDaysQuery(db: Db, id: string, from: string, to: strin
   }).from(machines)
     .leftJoin(workflows, and(eq(workflows.machineId, machines.id), between(workflows.day, from, to)))
     .where(and(eq(machines.workspaceId, id), eq(machines.skillsOnly, false)))
-}
-
-export async function workspaceDays(db: Db, table: Days, id: string, from: string, to: string) {
-  const snapshots = await workspaceDaysQuery(db, table, id, from, to)
-  return snapshots.map(s => ({ ...s, complete: s.day !== null }))
 }
 
 export async function workspaceWorkflowsForWorkspace(db: Db, name: string, query: InferOutput<typeof WorkflowQuery>, now = Date.now()) {

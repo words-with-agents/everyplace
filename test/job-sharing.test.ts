@@ -3,8 +3,8 @@ import { test } from "node:test"
 import { safeParse } from "valibot"
 import { createWorkspace, getWorkspace, removeMachine } from "../server/utils/everyplace.ts"
 import { JobsBody } from "../server/utils/everyplace-schemas.ts"
-import { saveJobs, workspaceJobs } from "../server/utils/jobs.ts"
-import { testDb, pairComputer } from "./helpers.ts"
+import { saveJobsFromToken, workspaceJobs } from "../server/utils/jobs.ts"
+import { testDb, pairComputer, byId } from "./helpers.ts"
 
 const now = Date.now()
 const row = { project: "app", lane: "heavy", submittedAt: now - 1000, remote: false } as const
@@ -30,20 +30,20 @@ test("job snapshots are scoped to a pairing and cannot return after clearing", a
   const read = () => workspaceJobs(db, "owner", id, now)
   const sharing = async () => (await getWorkspace(db, "owner", id)).machines[0]!.sharesJobs
   assert.equal(await sharing(), false)
-  assert.deepEqual(await saveJobs(db, machineId, { epoch: true }, now), { epoch: 0 })
+  assert.deepEqual(await saveJobsFromToken(db, byId(machineId), { epoch: true }, now), { epoch: 0 })
   const body = { epoch: 0, report }
-  await saveJobs(db, machineId, body, now)
+  await saveJobsFromToken(db, byId(machineId), body, now)
   assert.equal(await sharing(), true)
-  await saveJobs(db, machineId, { epoch: 0, report: { ...report, reportedAt: now - 500, queue: [], liveCount: 0 } }, now)
+  await saveJobsFromToken(db, byId(machineId), { epoch: 0, report: { ...report, reportedAt: now - 500, queue: [], liveCount: 0 } }, now)
   assert.deepEqual(await read(), [{ machineId, ...report }])
   await assert.rejects(workspaceJobs(db, "stranger", id, now), { status: 404 })
   assert.deepEqual(await workspaceJobs(db, "owner", other, now), [])
   assert.deepEqual(await workspaceJobs(db, "owner", id, now + 8 * 86400000), [])
-  await saveJobs(db, machineId, { clear: true }, now)
+  await saveJobsFromToken(db, byId(machineId), { clear: true }, now)
   assert.equal(await sharing(), false)
-  await assert.rejects(saveJobs(db, machineId, body, now), { status: 409 })
+  await assert.rejects(saveJobsFromToken(db, byId(machineId), body, now), { status: 409 })
   assert.deepEqual(await read(), [])
-  await saveJobs(db, machineId, { epoch: 1, report }, now)
+  await saveJobsFromToken(db, byId(machineId), { epoch: 1, report }, now)
   await removeMachine(db, "owner", id, machineId)
   assert.deepEqual(await read(), [])
 })

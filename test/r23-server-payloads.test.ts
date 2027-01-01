@@ -9,8 +9,8 @@ import { historyPage, HistoryQuery, recordHistory, workspaceHistoryResponse } fr
 import { installOrganizationSkill } from "../server/utils/organization-install.ts"
 import { organizationRequest } from "../server/utils/organizations.ts"
 import { serveCatalog } from "../server/utils/skill-catalog.ts"
-import { claimDeliveries, createWebhook, receiveWebhook, WebhookBody } from "../server/utils/webhooks.ts"
-import { measuredD1, testAuth } from "./helpers.ts"
+import { claimDeliveriesFromToken, createWebhook, receiveWebhook, WebhookBody } from "../server/utils/webhooks.ts"
+import { measuredD1, testAuth, byId } from "./helpers.ts"
 
 const folder = (name = "review", extra = "") => ({
   name, body: `---\nname: ${name}\ndescription: Check a page\n---\n${extra}`, files: { "refs/a.md": "one" } as Record<string, string>,
@@ -37,7 +37,7 @@ async function hooks() {
   const now = Date.now()
   const queue = (id: string, webhookId: string, age: number, payload: string | null) => env.db.insert(webhookDeliveries)
     .values({ id, webhookId, at: now - age, outcome: "accepted", state: "queued", replayKey: id, payload })
-  const claim = (limit?: number) => claimDeliveries(env.db, { id: "mc_1", workspaceId: owner.workspace, skillsOnly: false }, runners, now, limit)
+  const claim = (limit?: number) => claimDeliveriesFromToken(env.db, byId({ id: "mc_1", workspaceId: owner.workspace, skillsOnly: false }), runners, now, limit)
   return { ...env, create, queue, claim, now }
 }
 

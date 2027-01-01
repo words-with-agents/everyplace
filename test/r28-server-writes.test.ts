@@ -10,9 +10,9 @@ import { createWorkspace, saveItem } from "../server/utils/everyplace.ts"
 import { historyPage, HistoryQuery } from "../server/utils/history.ts"
 import { skillLibrary } from "../server/utils/skill-library.ts"
 import { createTask, TaskBody } from "../server/utils/tasks.ts"
-import { claimDeliveries } from "../server/utils/webhooks.ts"
+import { claimDeliveriesFromToken } from "../server/utils/webhooks.ts"
 import { nextRun, type TaskSchedule } from "../shared/schedule.ts"
-import { measuredD1, testDb } from "./helpers.ts"
+import { measuredD1, testDb, byId } from "./helpers.ts"
 
 const heavy = "x".repeat(200_000)
 const text = (name: string, extra = "") => `---\nname: ${name}\ndescription: Check a page\n---\n${extra}`
@@ -241,7 +241,7 @@ test("due tasks that share a schedule each advance to its own next run, across c
   }
   for (const now of ["2026-03-08T06:50:00Z", "2026-03-29T00:50:00Z", "2026-07-01T10:20:00Z", "2026-10-25T00:20:00Z", "2026-11-01T05:40:00Z"].map(Date.parse)) {
     await db.update(webhooks).set({ nextRunAt: now })
-    await claimDeliveries(db, { id: "mc_1", workspaceId: owner.workspace, skillsOnly: false }, { t3: true, claude: true, codex: true }, now)
+    await claimDeliveriesFromToken(db, byId({ id: "mc_1", workspaceId: owner.workspace, skillsOnly: false }), { t3: true, claude: true, codex: true }, now)
     for (const { id, schedule } of tasks) {
       const [task] = await db.select({ next: webhooks.nextRunAt }).from(webhooks).where(eq(webhooks.id, id))
       assert.equal(task!.next, nextRun(schedule, now), `${JSON.stringify(schedule)} at ${new Date(now).toISOString()}`)
@@ -256,7 +256,7 @@ test("due tasks that share a schedule each advance to its own next run, across c
     await db.update(webhooks).set({ nextRunAt: null })
     for (const { id } of tasks.slice(0, count)) await db.update(webhooks).set({ nextRunAt: now, schedule: schedules[0]! }).where(eq(webhooks.id, id))
     format.mock.resetCalls()
-    await claimDeliveries(db, { id: "mc_1", workspaceId: owner.workspace, skillsOnly: false }, { t3: true, claude: true, codex: true }, now)
+    await claimDeliveriesFromToken(db, byId({ id: "mc_1", workspaceId: owner.workspace, skillsOnly: false }), { t3: true, claude: true, codex: true }, now)
     return format.mock.callCount()
   }
   const one = await formats(1)

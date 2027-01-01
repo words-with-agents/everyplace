@@ -91,14 +91,6 @@ function publicWebhook({ signature, rowVersion: _rowVersion, ...row }: { signatu
   return { ...row, signature: signature && { header: signature.header, encoding: signature.encoding, prefix: signature.prefix } }
 }
 
-/** A webhook or task runs on one computer of its profile that can run sessions. */
-export async function checkTarget(db: Db, workspaceId: string, machineId: string) {
-  const [machine] = await db.select({ skillsOnly: everyplaceMachines.skillsOnly }).from(everyplaceMachines)
-    .where(and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.workspaceId, workspaceId)))
-  if (!machine) throw new HTTPError({ status: 404, message: "No computer with that id in this profile." })
-  if (machine.skillsOnly) throw skillsOnlyComputer()
-}
-
 export function validateRunSettings({ provider, model, project, worktreeBase }: {
   provider: string; model: string; project: string; worktreeBase?: string | null
 }) {
@@ -720,23 +712,6 @@ async function claimRunnableDeliveries(
 }
 
 /** Gives this computer the waiting deliveries it can run now. Each claim is one conditional update, so two computers never share one. */
-export async function claimDeliveries(db: Db, machine: Pick<DeviceMachine, "id" | "workspaceId" | "skillsOnly">, runners: v.InferOutput<typeof DeliveryClaim>["runners"], now = Date.now(), limit = CLAIMS_PER_POLL) {
-  if (machine.skillsOnly) throw skillsOnlyComputer()
-  const inWorkspace = inArray(deliveries.webhookId, db.select({ id: webhooks.id }).from(webhooks).where(eq(webhooks.workspaceId, machine.workspaceId)))
-  const [, , hooks, [report]] = await batchQueries(db, [
-    () => db.update(deliveries).set({ state: "queued", machineId: null, claimedAt: null })
-      .where(and(inWorkspace, waiting, eq(deliveries.state, "claimed"), lt(deliveries.claimedAt, now - CLAIM_LEASE_MS))),
-    () => expireQueued(db, inWorkspace, now),
-    () => db.select(claimColumns).from(webhooks)
-      .leftJoin(everyplaceMachines, eq(everyplaceMachines.id, machine.id))
-      .where(and(eq(webhooks.workspaceId, machine.workspaceId), eq(webhooks.enabled, true), targeted(machine.id))),
-    () => db.select({ accounts: teleproxyReports.accounts }).from(everyplaceWorkspaces)
-      .innerJoin(teleproxyReports, eq(teleproxyReports.machineId, everyplaceWorkspaces.primaryMachineId))
-      .where(eq(everyplaceWorkspaces.id, machine.workspaceId)),
-  ] as const)
-  return claimRunnableDeliveries(db, machine.id, hooks, report?.accounts ?? [], runners, now, limit)
-}
-
 export async function claimDeliveriesFromToken(
   db: Db,
   auth: MachineAuth,
@@ -771,16 +746,6 @@ export async function claimDeliveriesFromToken(
 }
 
 /** Only the computer that claimed a delivery can report on it. */
-export async function reportDelivery(db: Db, machine: Pick<DeviceMachine, "id">, report: v.InferOutput<typeof DeliveryReport>, now = Date.now()) {
-  const done = report.status !== "started"
-  const [saved] = await db.update(deliveries).set({
-    state: report.status, runner: report.runner, sessionId: report.sessionId, detail: report.detail,
-    payload: null, ...(done && { finishedAt: now }),
-  }).where(and(eq(deliveries.id, report.id), eq(deliveries.machineId, machine.id), inArray(deliveries.state, ["claimed", "started"])))
-    .returning({ id: deliveries.id })
-  return { recorded: Boolean(saved) }
-}
-
 export async function reportDeliveryFromToken(db: Db, auth: MachineAuth, report: v.InferOutput<typeof DeliveryReport>, now = Date.now()) {
   const where = await resolveMachineWhere(auth)
   const done = report.status !== "started"

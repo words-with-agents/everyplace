@@ -4,12 +4,9 @@ import { test } from "node:test"
 import { eq, sql } from "drizzle-orm"
 import { webhookDeliveries, teleproxyReports, everyplaceWorkspaces } from "../server/databases/default/everyplace.ts"
 import { deviceSync, machineFromToken, setPrimary } from "../server/utils/everyplace.ts"
-import {
-  claimDeliveries, createWebhook, deleteWebhook, listWebhooks, providerHasQuota, readLimited, receiveWebhook,
-  reportDelivery, rotateWebhookToken, setWebhookEnabled, WebhookBody,
-} from "../server/utils/webhooks.ts"
+import { claimDeliveriesFromToken, createWebhook, deleteWebhook, listWebhooks, providerHasQuota, readLimited, receiveWebhook, reportDeliveryFromToken, rotateWebhookToken, setWebhookEnabled, WebhookBody } from "../server/utils/webhooks.ts"
 import * as v from "valibot"
-import { privateWorkspaces, testDb, pairComputer } from "./helpers.ts"
+import { privateWorkspaces, testDb, pairComputer, byId } from "./helpers.ts"
 
 const runners = { t3: true, claude: true, codex: true }
 const base = { name: "Pull requests", prompt: "Review the pull request.", provider: "claudeAgent", model: "claude-sonnet-5-5", project: "everyplace" }
@@ -156,7 +153,7 @@ test("a waiting delivery goes to one computer, and only one", async () => {
   await receiveWebhook(db, only.params, post({ for: "office" }))
   assert.equal((await deviceSync(db, first, { since: -1, applied: -1 })).hooks, true)
 
-  const [a, b] = await Promise.all([claimDeliveries(db, first, runners), claimDeliveries(db, second, runners)])
+  const [a, b] = await Promise.all([claimDeliveriesFromToken(db, byId(first), runners), claimDeliveriesFromToken(db, byId(second), runners)])
   const ids = [...a.deliveries, ...b.deliveries].map(d => d.id)
   assert.equal(new Set(ids).size, ids.length)
   assert.ok(a.deliveries.length <= 2 && b.deliveries.length <= 2)
@@ -167,10 +164,10 @@ test("a waiting delivery goes to one computer, and only one", async () => {
   assert.deepEqual(mine, { ...mine, prompt: base.prompt, provider: "claudeAgent", project: "everyplace", options: {}, worktreeBase: null })
 
   // Only the claiming computer reports on it.
-  assert.deepEqual(await reportDelivery(db, second, { action: "report", id: mine.id, status: "started" }), { recorded: false })
-  assert.deepEqual(await reportDelivery(db, first, { action: "report", id: mine.id, status: "started", runner: "t3", sessionId: "thread-1" }), { recorded: true })
-  assert.deepEqual(await reportDelivery(db, first, { action: "report", id: mine.id, status: "failed", detail: "t3 is not running" }), { recorded: true })
-  assert.deepEqual(await reportDelivery(db, first, { action: "report", id: mine.id, status: "finished" }), { recorded: false })
+  assert.deepEqual(await reportDeliveryFromToken(db, byId(second), { action: "report", id: mine.id, status: "started" }), { recorded: false })
+  assert.deepEqual(await reportDeliveryFromToken(db, byId(first), { action: "report", id: mine.id, status: "started", runner: "t3", sessionId: "thread-1" }), { recorded: true })
+  assert.deepEqual(await reportDeliveryFromToken(db, byId(first), { action: "report", id: mine.id, status: "failed", detail: "t3 is not running" }), { recorded: true })
+  assert.deepEqual(await reportDeliveryFromToken(db, byId(first), { action: "report", id: mine.id, status: "finished" }), { recorded: false })
   const [done] = await db.select().from(webhookDeliveries).where(eq(webhookDeliveries.id, mine.id))
   assert.deepEqual([done!.state, done!.runner, done!.sessionId, done!.payload], ["failed", "t3", "thread-1", null])
   assert.equal((await listWebhooks(db, "owner", ws.id)).deliveries.find(d => d.id === mine.id)?.detail, "t3 is not running")
@@ -181,8 +178,8 @@ test("a computer that cannot run the provider leaves the delivery for another", 
   const [bare, capable] = [await pair("Bare"), await pair("Capable")]
   const hook = await create({ provider: "codex", model: "gpt-6.3" })
   await receiveWebhook(db, hook.params, post({}))
-  assert.deepEqual((await claimDeliveries(db, bare, { t3: false, claude: true, codex: false })).deliveries, [])
-  assert.equal((await claimDeliveries(db, capable, { t3: false, claude: false, codex: true })).deliveries.length, 1)
+  assert.deepEqual((await claimDeliveriesFromToken(db, byId(bare), { t3: false, claude: true, codex: false })).deliveries, [])
+  assert.equal((await claimDeliveriesFromToken(db, byId(capable), { t3: false, claude: false, codex: true })).deliveries.length, 1)
 })
 
 test("a webhook that leaves the agent and project open waits for a computer that said it can fill them in", async () => {
@@ -194,9 +191,9 @@ test("a webhook that leaves the agent and project open waits for a computer that
   await report(ready.id, { on: true, agents: { claude: false, codex: true } })
   const hook = await create({ provider: undefined, model: undefined, project: undefined })
   await receiveWebhook(db, hook.params, post({}))
-  assert.deepEqual((await claimDeliveries(db, old, runners)).deliveries, [])
-  assert.deepEqual((await claimDeliveries(db, out, { t3: false, claude: true, codex: false })).deliveries, [])
-  const [taken] = (await claimDeliveries(db, ready, { t3: false, claude: true, codex: true })).deliveries
+  assert.deepEqual((await claimDeliveriesFromToken(db, byId(old), runners)).deliveries, [])
+  assert.deepEqual((await claimDeliveriesFromToken(db, byId(out), { t3: false, claude: true, codex: false })).deliveries, [])
+  const [taken] = (await claimDeliveriesFromToken(db, byId(ready), { t3: false, claude: true, codex: true })).deliveries
   assert.deepEqual([taken?.provider, taken?.model, taken?.project], ["", "", ""])
 })
 
@@ -208,7 +205,7 @@ test("deliveries a computer cannot run do not hide the ones it can", async () =>
   const at = Date.now()
   for (let i = 0; i < 25; i++) await receiveWebhook(db, codex.params, post({ i }), at + i)
   const wanted = await receiveWebhook(db, claude.params, post({}), at + 100)
-  assert.deepEqual((await claimDeliveries(db, laptop, { t3: false, claude: true, codex: false }, at + 200)).deliveries.map(d => d.id), [wanted.id])
+  assert.deepEqual((await claimDeliveriesFromToken(db, byId(laptop), { t3: false, claude: true, codex: false }, at + 200)).deliveries.map(d => d.id), [wanted.id])
 })
 
 test("a computer that syncs skills only never gets a delivery", async () => {
@@ -218,7 +215,7 @@ test("a computer that syncs skills only never gets a delivery", async () => {
   const hook = await create()
   await receiveWebhook(db, hook.params, post({ private: true }))
   assert.equal("hooks" in await deviceSync(db, shared, { since: -1, applied: -1 }), false)
-  await assert.rejects(claimDeliveries(db, shared, runners), { status: 409 })
+  await assert.rejects(claimDeliveriesFromToken(db, byId(shared), runners), { status: 409 })
   await assert.rejects(create({ machineId }), { status: 409 })
 })
 
@@ -274,10 +271,10 @@ test("a delivery waits while Teleproxy reports no quota, then runs once quota is
   await report([account(0, now + 3_600_000)])
   const hook = await create({ maxAgeSeconds: 7200 })
   await receiveWebhook(db, hook.params, post({}), now)
-  assert.deepEqual((await claimDeliveries(db, laptop, runners, now + 60_000)).deliveries, [])
+  assert.deepEqual((await claimDeliveriesFromToken(db, byId(laptop), runners, now + 60_000)).deliveries, [])
   assert.equal((await deviceSync(db, laptop, { since: -1, applied: -1 })).hooks, true, "it keeps waiting, so the computer keeps asking")
   await report([account(40, now + 3_600_000)])
-  assert.equal((await claimDeliveries(db, laptop, runners, now + 120_000)).deliveries.length, 1)
+  assert.equal((await claimDeliveriesFromToken(db, byId(laptop), runners, now + 120_000)).deliveries.length, 1)
 
   // Other providers are not held back by it, and an exhausted window that has renewed counts as back.
   assert.equal(providerHasQuota([account(0, now + 1000)] as never, "codex", now), true)
@@ -292,19 +289,19 @@ test("a delivery nobody picked up in time expires, and a lost claim goes back in
   const hook = await create({ maxAgeSeconds: 60 })
   const at = Date.now()
   const old = await receiveWebhook(db, hook.params, post({ old: true }), at)
-  assert.deepEqual((await claimDeliveries(db, first, runners, at + 61_000)).deliveries, [])
+  assert.deepEqual((await claimDeliveriesFromToken(db, byId(first), runners, at + 61_000)).deliveries, [])
   const [expired] = await db.select().from(webhookDeliveries).where(eq(webhookDeliveries.id, old.id))
   assert.deepEqual([expired!.outcome, expired!.state, expired!.payload], ["expired", null, null])
 
   const fresh = await receiveWebhook(db, hook.params, post({ fresh: true }), at + 70_000)
-  assert.equal((await claimDeliveries(db, first, runners, at + 71_000)).deliveries[0]?.id, fresh.id)
-  assert.deepEqual((await claimDeliveries(db, second, runners, at + 72_000)).deliveries, [])
+  assert.equal((await claimDeliveriesFromToken(db, byId(first), runners, at + 71_000)).deliveries[0]?.id, fresh.id)
+  assert.deepEqual((await claimDeliveriesFromToken(db, byId(second), runners, at + 72_000)).deliveries, [])
   // The computer died before it started the session: after the lease, the other one gets it.
   const wide = await create({ maxAgeSeconds: 7200 })
   const kept = await receiveWebhook(db, wide.params, post({}), at)
-  await claimDeliveries(db, first, runners, at + 1000)
-  assert.deepEqual((await claimDeliveries(db, second, runners, at + 5 * 60_000)).deliveries, [])
-  assert.equal((await claimDeliveries(db, second, runners, at + 11 * 60_000)).deliveries[0]?.id, kept.id)
+  await claimDeliveriesFromToken(db, byId(first), runners, at + 1000)
+  assert.deepEqual((await claimDeliveriesFromToken(db, byId(second), runners, at + 5 * 60_000)).deliveries, [])
+  assert.equal((await claimDeliveriesFromToken(db, byId(second), runners, at + 11 * 60_000)).deliveries[0]?.id, kept.id)
 })
 
 test("a webhook belongs to its owner's workspace and goes away with its deliveries", async () => {
@@ -396,7 +393,7 @@ test("claimDeliveries claims atomically in 1 UPDATE trip uncontended and under 6
   const u1 = await receiveWebhook(db, params, post({ n: 1 }), at + 1)
   const u2 = await receiveWebhook(db, params, post({ n: 2 }), at + 2)
   logged.length = 0
-  const uncontended = await claimDeliveries(db, first, runners, at + 10, 2)
+  const uncontended = await claimDeliveriesFromToken(db, byId(first), runners, at + 10, 2)
   const uncontendedUpdates = logged.filter((q) => /^update "webhook_deliveries".*returning/i.test(q.sql))
   assert.deepEqual(uncontended.deliveries.map((d) => d.id), [u1.id, u2.id])
   assert.equal(uncontendedUpdates.length, 1)
@@ -410,7 +407,7 @@ test("claimDeliveries claims atomically in 1 UPDATE trip uncontended and under 6
     sqlite.prepare(`UPDATE webhook_deliveries SET state = 'claimed', machine_id = ?, claimed_at = ? WHERE id IN (${placeholders})`).run(second.id, at + 200, ...batch8.slice(0, 6))
   }
   logged.length = 0
-  const contested = await claimDeliveries(db, first, runners, at + 200, 2)
+  const contested = await claimDeliveriesFromToken(db, byId(first), runners, at + 200, 2)
   const contestedUpdates = logged.filter((q) => /^update "webhook_deliveries".*returning/i.test(q.sql))
   assert.deepEqual(contested.deliveries.map((d) => d.id), batch8.slice(6, 8))
   assert.equal(contestedUpdates.length, 1)
@@ -423,15 +420,15 @@ test("claimDeliveries claims atomically in 1 UPDATE trip uncontended and under 6
   // 3. Never over-claims past limit (6 queued, limit=2 -> exactly 2 claimed; limit=1 -> exactly 1 claimed).
   const batch6: string[] = []
   for (let i = 0; i < 6; i++) batch6.push((await receiveWebhook(db, params, post({ lim: i }), at + 300 + i)).id)
-  const lim2 = await claimDeliveries(db, first, runners, at + 400, 2)
+  const lim2 = await claimDeliveriesFromToken(db, byId(first), runners, at + 400, 2)
   assert.deepEqual(lim2.deliveries.map((d) => d.id), batch6.slice(0, 2))
-  const lim1 = await claimDeliveries(db, first, runners, at + 401, 1)
+  const lim1 = await claimDeliveriesFromToken(db, byId(first), runners, at + 401, 1)
   assert.deepEqual(lim1.deliveries.map((d) => d.id), batch6.slice(2, 3))
 
   // 4. Two racing machines across remaining 3 deliveries: zero double-claims, each within limit.
   const [raceA, raceB] = await Promise.all([
-    claimDeliveries(db, first, runners, at + 402, 2),
-    claimDeliveries(db, second, runners, at + 402, 2),
+    claimDeliveriesFromToken(db, byId(first), runners, at + 402, 2),
+    claimDeliveriesFromToken(db, byId(second), runners, at + 402, 2),
   ])
   const raceIds = [...raceA.deliveries, ...raceB.deliveries].map((d) => d.id)
   assert.equal(raceIds.length, 3)
@@ -460,7 +457,7 @@ test("a default folder still needs the chosen agent signed in", async () => {
   for (const claude of [false, true]) {
     const runs = { on: true, agents: { claude, codex: true } }
     await db.run(sql`UPDATE machines SET setup = ${JSON.stringify({ runs })} WHERE id = ${machine.id}`)
-    assert.equal((await claimDeliveries(db, machine, local)).deliveries.length, claude ? 1 : 0)
+    assert.equal((await claimDeliveriesFromToken(db, byId(machine), local)).deliveries.length, claude ? 1 : 0)
   }
 })
 
@@ -473,5 +470,5 @@ test("reported readiness applies to explicit settings and only T3 claims worktre
   }
   const runs = { on: true, agents: { claude: false, codex: true } }
   await db.run(sql`UPDATE machines SET setup = ${JSON.stringify({ runs })} WHERE id = ${machine.id}`)
-  assert.deepEqual((await claimDeliveries(db, machine, { ...runners, t3: false })).deliveries, [])
+  assert.deepEqual((await claimDeliveriesFromToken(db, byId(machine), { ...runners, t3: false })).deliveries, [])
 })

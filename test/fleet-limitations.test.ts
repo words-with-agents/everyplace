@@ -3,10 +3,10 @@ import { test } from "node:test"
 import { parse, safeParse } from "valibot"
 import { setAgentAccess } from "../server/utils/agent-library.ts"
 import { FleetSearch } from "../server/utils/everyplace-schemas.ts"
-import { removeMachine, restrictToSkills } from "../server/utils/everyplace.ts"
-import { deviceLimitations, fleetLimitations, reportLimitation, saveLimitations } from "../server/utils/limitations.ts"
+import { removeMachine, restrictToSkillsFromToken } from "../server/utils/everyplace.ts"
+import { deviceLimitations, fleetLimitations, reportLimitation, saveLimitationsFromToken } from "../server/utils/limitations.ts"
 import { setAgentUsageAccess } from "../server/utils/usage.ts"
-import { privateWorkspaces, testDb, pairComputer } from "./helpers.ts"
+import { privateWorkspaces, testDb, pairComputer, byId } from "./helpers.ts"
 
 const now = Date.parse("2026-12-10T12:00Z")
 const day = "2026-12-10"
@@ -31,7 +31,7 @@ test("fleet reads expose only the selected workspace's full pairings and shared 
   const silent = await pair("Silent")
   const other = await pair("Other", work!.id)
   const read = (filters: Parameters<typeof deviceLimitations>[2] = {}) => deviceLimitations(db, "Bearer " + laptop.token, filters, now)
-  const upload = (machine: typeof laptop, rows: typeof row[]) => saveLimitations(db, machine.machineId, { day, updatedAt: now, limitations: { version: 1, rows } }, now)
+  const upload = (machine: typeof laptop, rows: typeof row[]) => saveLimitationsFromToken(db, byId(machine.machineId), { day, updatedAt: now, limitations: { version: 1, rows } }, now)
   await upload(laptop, [row])
   await upload(desktop, [{ ...row, reports: 1, completed: 0, blocked: 1 }])
   await upload(empty, [])
@@ -57,10 +57,10 @@ test("fleet reads expose only the selected workspace's full pairings and shared 
   assert.deepEqual((await read({ machineId: laptop.machineId, impact: "blocked" })).rows, [])
   assert.equal((await read({ machineId: silent.machineId })).coverage.reportingMachines, 0)
   await assert.rejects(read({ machineId: other.machineId }), { status: 400 })
-  await restrictToSkills(db, desktop.machineId)
+  await restrictToSkillsFromToken(db, byId(desktop.machineId))
   assert.equal((await read()).rows[0].reports, 2)
   await assert.rejects(read({ machineId: desktop.machineId }), { status: 400 })
-  await restrictToSkills(db, laptop.machineId)
+  await restrictToSkillsFromToken(db, byId(laptop.machineId))
   await assert.rejects(read(), { status: 403 })
   await removeMachine(db, "owner", id, laptop.machineId)
   await assert.rejects(read(), { status: 401 })

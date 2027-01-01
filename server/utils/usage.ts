@@ -33,23 +33,6 @@ export function checkUsageDates(days: string[], updatedAt: number, now: number) 
   return first
 }
 
-export async function saveUsage(db: Db, machineId: string, body: InferOutput<typeof UsageBody>, now = Date.now()) {
-  const first = checkUsageDates([body.day], body.updatedAt, now)
-  const [stored] = await batchQueries(db, [
-    () => db.insert(everyplaceUsage)
-      .values({ machineId, day: body.day, updatedAt: body.updatedAt, rows: body.rows })
-      .onConflictDoUpdate({
-        target: [everyplaceUsage.machineId, everyplaceUsage.day],
-        set: { updatedAt: sql`excluded.updated_at`, rows: sql`excluded.rows` },
-        setWhere: sql`excluded.updated_at > ${everyplaceUsage.updatedAt}`,
-      })
-      .returning({ day: everyplaceUsage.day }),
-    () => db.delete(everyplaceUsage)
-      .where(sql`rowid IN (SELECT rowid FROM ${everyplaceUsage} WHERE ${everyplaceUsage.day} < ${first} LIMIT ${CLEANUP_BATCH})`),
-  ] as const)
-  return { stored: stored.length > 0 }
-}
-
 export async function saveUsageFromToken(db: Db, auth: MachineAuth, body: InferOutput<typeof UsageBody>, now = Date.now()) {
   const where = await resolveMachineWhere(auth)
   const first = await validateForDevice(db, where, () => checkUsageDates([body.day], body.updatedAt, now))

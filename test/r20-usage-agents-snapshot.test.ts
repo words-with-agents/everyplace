@@ -7,11 +7,11 @@ import { compileScript, compileTemplate, parse } from "vue/compiler-sfc"
 import { renderToString } from "vue/server-renderer"
 import * as computer from "../app/utils/computer.ts"
 import { initializeWorkspaces } from "../server/utils/everyplace.ts"
-import { agentRows, saveUsage, workspaceUsageResponse, type WorkspaceUsageRequest } from "../server/utils/usage.ts"
+import { agentRows, saveUsageFromToken, workspaceUsageResponse, type WorkspaceUsageRequest } from "../server/utils/usage.ts"
 import * as usageCost from "../shared/usage-cost.ts"
 import * as usageView from "../shared/usage-view.ts"
 import type { UsageSnapshot, UsageSnapshotRow } from "../shared/usage-view.ts"
-import { pairComputer, testDb } from "./helpers.ts"
+import { pairComputer, testDb, byId } from "./helpers.ts"
 
 const now = Date.parse("2026-12-20T12:00:00Z")
 const dayAt = (ago: number) => usageView.utcDay(now - ago * 86_400_000)
@@ -56,7 +56,7 @@ test("the agents format gives the Agents tab the same numbers as the full one, f
   const { db, pair, read } = await fixture()
   const [laptop, office, toolsOnly] = [await pair("Laptop"), await pair("Office"), await pair("Tools only")]
   for (let ago = 0; ago < 90; ago++) {
-    const save = (machineId: string, rows: UsageSnapshotRow[]) => saveUsage(db, machineId, { day: dayAt(ago), updatedAt: now - ago * 1000, rows }, now)
+    const save = (machineId: string, rows: UsageSnapshotRow[]) => saveUsageFromToken(db, byId(machineId), { day: dayAt(ago), updatedAt: now - ago * 1000, rows }, now)
     await save(laptop, ago % 4 === 0
       ? [tool("Bash", 3), mcp("search"), skill("review")]
       : [tool("Bash", 5), session("claude", 2), mcp("search"), model("claude", "claude-opus-4-6", 100 + ago), model("codex", "gpt-5.4", 50 + ago), skill("review"), session("codex")])
@@ -92,7 +92,7 @@ test("the agents format answers 304 only to its own ETag, and to nothing once us
   assert.notEqual(empty.etag, (await read({ format: "snapshots" })).etag, "an empty profile has two ETags too")
 
   const laptop = await pair("Laptop")
-  const save = (updatedAt: number, rows: UsageSnapshotRow[]) => saveUsage(db, laptop, { day: dayAt(0), updatedAt, rows }, now)
+  const save = (updatedAt: number, rows: UsageSnapshotRow[]) => saveUsageFromToken(db, byId(laptop), { day: dayAt(0), updatedAt, rows }, now)
   await save(now - 1000, [session("claude"), tool("Bash")])
   assert.equal((await read({ format: "agents" }, empty.etag)).status, 200)
 

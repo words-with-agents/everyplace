@@ -4,11 +4,11 @@ import { safeParse } from "valibot"
 import { directLimitations, everyplaceLimitations } from "../server/databases/default/everyplace.ts"
 import { setAgentAccess } from "../server/utils/agent-library.ts"
 import { LimitationBody } from "../server/utils/everyplace-schemas.ts"
-import { removeMachine, restrictToSkills } from "../server/utils/everyplace.ts"
-import { saveWorkflows } from "../server/utils/workflows.ts"
-import { clearLimitations, contributeLimitations, productLimitations, reportLimitation, saveLimitations, workspaceLimitations } from "../server/utils/limitations.ts"
+import { removeMachine, restrictToSkillsFromToken } from "../server/utils/everyplace.ts"
+import { saveWorkflowsFromToken } from "../server/utils/workflows.ts"
+import { clearLimitations, contributeLimitations, productLimitations, reportLimitation, saveLimitationsFromToken, workspaceLimitations } from "../server/utils/limitations.ts"
 import { setAgentUsageAccess } from "../server/utils/usage.ts"
-import { privateWorkspaces, testDb, pairComputer } from "./helpers.ts"
+import { privateWorkspaces, testDb, pairComputer, byId } from "./helpers.ts"
 
 const now = Date.parse("2026-12-10T12:00Z")
 const report = { feedback_type: "issue", tool_name: "drop.publish", summary: "Cannot preview", task_completed: false } as const
@@ -63,13 +63,13 @@ test("machine summaries mix with direct reports and observed workflows without l
   const pair = async (workspace: string) => (await pairComputer(db, "owner", workspace, "Laptop")).machineId
   const machine = await pair(id)
   const other = await pair(second!.id)
-  const send = (body: Parameters<typeof saveLimitations>[2]) => saveLimitations(db, machine, body, now)
+  const send = (body: Parameters<typeof saveLimitationsFromToken>[2]) => saveLimitationsFromToken(db, byId(machine), body, now)
   await setAgentAccess(db, "owner", id, "publish")
   await setAgentUsageAccess(db, "owner", id, true)
   await reportLimitation(db, "owner", id, report, now)
-  assert.deepEqual(await saveLimitations(db, other, snapshot(), now), { stored: true })
+  assert.deepEqual(await saveLimitationsFromToken(db, byId(other), snapshot(), now), { stored: true })
   assert.deepEqual(await send(snapshot()), { stored: true })
-  await saveWorkflows(db, machine, { day, updatedAt: now, workflows: { version: 1, rows: [{
+  await saveWorkflowsFromToken(db, byId(machine), { day, updatedAt: now, workflows: { version: 1, rows: [{
     source: "gateway", intent: "publish", actor: "agent", server: "drop", tool: "publish",
     runs: 1, attempts: 1, failures: 1, failedRuns: 1, recoveredRuns: 0, repeatedRuns: 0, skipped: 0,
     confirmed: 0, pending: 0, unknown: 0, unattributed: 0, emptySearches: 0, toolErrors: 1, transportErrors: 0, durationMs: 200,
@@ -86,8 +86,9 @@ test("machine summaries mix with direct reports and observed workflows without l
   assert.deepEqual(await send({ ...snapshot(now + 1, []), emptyDays: ["2026-12-09"] }), { stored: true })
   assert.deepEqual(await send(snapshot()), { stored: false })
   assert.equal((await read()).rows[0].reports, 1)
-  await restrictToSkills(db, machine)
-  assert.deepEqual(await send(snapshot(now + 2)), { stored: false })
+  await restrictToSkillsFromToken(db, byId(machine))
+  await assert.rejects(send(snapshot(now + 2)), { status: 403 })
+  assert.ok((await db.select().from(everyplaceLimitations)).every(item => item.updatedAt < now + 2))
   assert.equal((await read()).coverage.expectedMachines, 0)
   await removeMachine(db, "owner", id, machine)
   const saved = await db.select().from(everyplaceLimitations)
@@ -109,7 +110,7 @@ test("product admins receive only counts the owner contributed, with withdrawal 
     await reportLimitation(db, user, id, { ...report, tool_name: tool }, now - 8 * 86_400_000)
   }
   const machine = await pairComputer(db, "first", first, "Laptop")
-  await saveLimitations(db, machine.machineId, snapshot(now, [{ ...row, server: "everyplace", tool: "search" }]), now)
+  await saveLimitationsFromToken(db, byId(machine.machineId), snapshot(now, [{ ...row, server: "everyplace", tool: "search" }]), now)
   assert.deepEqual((await read()).rows, [])
   await assert.rejects(share("first", second, true), { status: 404 })
   await share("first", first, true)

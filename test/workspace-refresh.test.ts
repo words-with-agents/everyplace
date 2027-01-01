@@ -4,11 +4,12 @@ import { eq } from "drizzle-orm"
 import { setAgentAccess } from "../server/utils/agent-library.ts"
 import { user } from "../server/databases/default/auth.ts"
 import { everyplaceMachines } from "../server/databases/default/everyplace.ts"
-import { createWorkspace, deleteItem, getWorkspace, getWorkspaceWithInventory, removeMachine, reportTailscale, requestDoctor, restrictToSkills, saveItem, saveModelRule, setDiscovery, setSkillTarget, setTargetDefault, updateMachine, type Db } from "../server/utils/everyplace.ts"
+import { createWorkspace, deleteItem, getWorkspace, getWorkspaceWithInventory, removeMachine, requestDoctor, restrictToSkillsFromToken, saveItem, saveModelRule, setDiscovery, setSkillTarget, setTargetDefault, updateMachine, type Db } from "../server/utils/everyplace.ts"
 import { createOrganization, organizationRequest, workspaceIndex, workspaceIndexWithWorkspace } from "../server/utils/organizations.ts"
 import { saveInventory } from "../server/utils/connection-inventory.ts"
 import { applyWorkspacePoll, encodeMachineBlobs, encodeMachineTargets, type WorkspaceDetail, type WorkspacePoll } from "../shared/workspace.ts"
-import { seededDb, testAuth, testDb, pairComputer } from "./helpers.ts"
+import { seededDb, testAuth, testDb, pairComputer, byId } from "./helpers.ts"
+import { reportTailscaleFromToken } from "../server/utils/device-inline.ts"
 
 /** Runs a batch the way D1 does and records how many rows each statement returned. */
 function countedRows(db: Db) {
@@ -104,7 +105,7 @@ test("a dashboard that polls with its revision ends with the same workspace as a
     "pair a computer": async () => { desktop = (await pairComputer(db, "owner", id, "desktop")).machineId },
     "add a skill for one computer": () => saveItem(db, "owner", id, { kind: "skill", name: "local", body: "Local", machineId: laptop.machineId }),
     "add an instruction": () => saveItem(db, "owner", id, { kind: "instruction", name: "rules.md", body: "Rules" }),
-    "limit a computer to skills": () => restrictToSkills(db, desktop),
+    "limit a computer to skills": () => restrictToSkillsFromToken(db, byId(desktop)),
     "remove a computer": () => removeMachine(db, "owner", id, desktop),
     "delete a skill": () => deleteItem(db, "owner", id, skill.id),
   }
@@ -295,7 +296,7 @@ test("idle and delta polls omit unchanged static machine blobs, reuse references
     ["tailscale discovery enabled", () => setDiscovery(db, "owner", id, firstId, true)],
     ["tailscale peers reported", async () => {
       const [row] = await db.select({ discoveryId: everyplaceMachines.discoveryId }).from(everyplaceMachines).where(eq(everyplaceMachines.id, firstId))
-      await reportTailscale(db, firstId, { discoveryId: row!.discoveryId!, peers: [{ id: "a".repeat(32), name: "peer-1", online: true }] })
+      await reportTailscaleFromToken(db, byId(firstId), { discoveryId: row!.discoveryId!, peers: [{ id: "a".repeat(32), name: "peer-1", online: true }] })
     }],
     ["tailscale discovery disabled", () => setDiscovery(db, "owner", id, firstId, false)],
   ]
@@ -647,7 +648,7 @@ test("decoupled targetTags keep 20-computer delta polls tiny across item edits, 
   assert.equal(applyWorkspacePoll(held, idlePoll), held)
 
   // 7. restrictToSkills does not break parity or resend targets.
-  await restrictToSkills(db, machines[3]!)
+  await restrictToSkillsFromToken(db, byId(machines[3]!))
   const skillsOnlyPoll = roundTrip(await poll(held))
   assert.ok(!/exclusions|overrides|targetTags/.test(JSON.stringify(skillsOnlyPoll)))
   const afterSkillsOnly = applyWorkspacePoll(held, skillsOnlyPoll)!
