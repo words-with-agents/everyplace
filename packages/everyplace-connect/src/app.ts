@@ -24,7 +24,7 @@ import {
   type NoticeStatus,
   type RoomNotice,
 } from "./protocol.ts"
-import type { ConnectStore, Match, NewNotice, Notice } from "./store.ts"
+import type { ConnectStore, Match, NewNotice, Notice, NoticePatch } from "./store.ts"
 
 export { matches, memoryStore } from "./store.ts"
 export type { ConnectStore, Listener, Match, NewNotice, Notice, NoticePatch, NoticeRow } from "./store.ts"
@@ -178,19 +178,29 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
     if (signal.aborted && taken.length) {
       // An intervening elsewhere appends a decline and clears takenAt. Compare
       // against the declines returned atomically with the claim.
-      const retries = new Map(
-        page.filter((notice) => (notice.takenAt ?? 0) > RELEASED_FIRST).map((notice) => [notice.id, notice.declined.length]),
-      )
+      const previous = new Map(page.map((notice) => [notice.id, notice]))
+      // Notices claimed together can restore the same holder and timestamp in one write.
+      const batches = new Map<string, { ids: string[], patch: NoticePatch }>()
+      // Release first claims first so the room notification names a new event when possible.
+      const first = { takenAt: RELEASED_FIRST, takenBy: null, cancelSupersededAt: now }
+      batches.set(JSON.stringify(first), { ids: [], patch: first })
+      for (const notice of taken) {
+        const prior = previous.get(notice.id)
+        const patch = prior && prior.takenAt != null && prior.takenAt > RELEASED_FIRST && prior.declined.length === notice.declined.length
+          ? { takenAt: prior.takenAt, takenBy: prior.takenBy ?? null }
+          : first
+        const key = JSON.stringify(patch)
+        const batch = batches.get(key)
+        if (batch) batch.ids.push(notice.id)
+        else batches.set(key, { ids: [notice.id], patch })
+      }
       let releasedId: string | undefined
-      for (const retry of [false, true]) {
-        const batch = taken.filter((notice) => (retries.get(notice.id) === notice.declined.length) === retry)
-        if (!batch.length) continue
+      for (const batch of batches.values()) {
+        if (!batch.ids.length) continue
         // Guard against a newer claim by the same listener.
         const released = await store.update(owner, {
-          ids: batch.map((notice) => notice.id), status: ["sent"], takenBy: listener, takenBefore: now,
-        }, retry
-          ? { takenAt: now - RESEND_MS, takenBy: null }
-          : { takenAt: RELEASED_FIRST, takenBy: null, cancelSupersededAt: now })
+          ids: batch.ids, status: ["sent"], takenBy: listener, takenBefore: now,
+        }, batch.patch)
         releasedId ??= released.find((notice) => notice.status === "sent")?.id
       }
       if (releasedId !== undefined) {

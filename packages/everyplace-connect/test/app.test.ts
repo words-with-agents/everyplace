@@ -833,6 +833,31 @@ test("a changed answer during an aborted first claim replaces the original decis
   assert.deepEqual(body.events.map((event: { id: string }) => event.id), ["changed"])
 })
 
+test("the previous holder can still say elsewhere after a retry aborts", async () => {
+  const controller = new AbortController()
+  const store = memoryStore()
+  const app = createConnectApp({
+    authenticate: () => "ada",
+    store: {
+      ...store,
+      async update(owner, match, patch) {
+        const updated = await store.update(owner, match, patch)
+        if (patch.takenBy === "replacement") controller.abort()
+        return updated
+      },
+    },
+  })
+  const notice = await app.add(decision())
+  assert.ok(notice)
+  assert.equal((await read(app, { id: "one" })).status, 200)
+  await advance(RESEND_MS, 10_000)
+  const request = new Request(`${ORIGIN}/api/agent/feed?id=replacement&after=0`, { signal: controller.signal })
+  assert.equal((await app.feed(request)).status, 204)
+  await ack(app, { id: notice.id, status: "elsewhere", listener: "one" })
+  assert.equal((await read(app, { id: "one" })).status, 204)
+  assert.equal((await read(app, { id: "two" })).status, 200)
+})
+
 test("aborting a retry after the previous holder says elsewhere keeps the decision pending", async () => {
   const controller = new AbortController()
   const store = memoryStore()
