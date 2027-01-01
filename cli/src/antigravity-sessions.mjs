@@ -1006,7 +1006,7 @@ export function antigravitySource(dataDir, { fullSweepMs = FULL_SWEEP_MS } = {})
                 }
                 if (hasMessage(row, payload)) {
                   total += 1
-                  const item = { type: row.type, status: row.status, payload }
+                  const item = { idx: row.idx }
                   if (ring.length < cap) ring.push(item)
                   else ring[ringAt] = item
                   ringAt = (ringAt + 1) % cap
@@ -1015,8 +1015,8 @@ export function antigravitySource(dataDir, { fullSweepMs = FULL_SWEEP_MS } = {})
               const ordered = total <= cap ? ring : [...ring.slice(ringAt), ...ring.slice(0, ringAt)]
               const context = ordered.length > 0 ? summary(dataDir, id) : {}
               const messages = []
-              for (const item of ordered) {
-                const message = decodeMessage(id, context, item, item.payload)
+              for (const item of readSteps(db, ordered)) {
+                const message = decodeMessage(id, context, item, item.payload ?? new Uint8Array())
                 if (message) messages.push(message)
               }
               nextCache = { ...meta, crc, total }
