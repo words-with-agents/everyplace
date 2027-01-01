@@ -16,7 +16,7 @@ import { containsSecret } from "./redaction.mjs"
 import { quotaRefusal, rejection, rejectionMessage, safeReason } from "./rejection.mjs"
 import { computerUseInstructions } from "./computer-use.mjs"
 import { servicesInstructions, serviceTools } from "./online-services.mjs"
-import { toolFailure as answerFailure, unreached } from "./usage/failure.mjs"
+import { toolFailure as answerFailure, UnreadableAnswer, unreached } from "./usage/failure.mjs"
 import { rankEntries, skillsTool } from "./gateway-data.mjs"
 
 const path = { type: "string", description: "An exact server.tool path returned by search." }
@@ -592,7 +592,8 @@ function serviceReply(tool, answer) {
 
 // The server says what to do next, such as which field is missing. It can also repeat the words of a service.
 function serviceFailure(name, error) {
-  if (unreached(error) || error?.status === 504) {
+  // A 502 can mean the service received the call but its reply never reached Everyplace.
+  if (unreached(error) || error instanceof UnreadableAnswer || error?.status === 504 || (name === "read_service" && error?.status === 502)) {
     return failure(name === "read_service"
       ? "Everyplace did not return a complete answer. The outcome is unknown. Check the service before trying again."
       : "Everyplace did not return a complete answer. Nothing was changed. Retry once.")

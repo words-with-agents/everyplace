@@ -79,6 +79,10 @@ test("a paired computer reads the services of its owner with what they allowed, 
   assert.equal(new URL(change.body.url).searchParams.get("draft"), "add_note")
   assert.equal(notes.calls.length, 1, "the change was not sent")
 
+  notes.run = () => new Response("", { headers: { "content-type": "text/event-stream" } })
+  assert.equal((await read()).status, 502)
+  assert.equal(notes.calls.length, 2, "a call whose reply was lost was not repeated")
+
   assert.deepEqual((await use(other.token, "search_services")).body.services, [])
   assert.equal((await use(other.token, "read_service", { service: service.id, tool: "find_notes" })).status, 404)
 })
