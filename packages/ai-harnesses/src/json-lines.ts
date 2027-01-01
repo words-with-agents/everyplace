@@ -63,6 +63,7 @@ class JsonLines extends EventEmitter<{ line: [line: string], close: [], error: [
     const close = () => this.close()
     return (async function* () {
       try {
+        // SAFETY: #emitLine emits a single string for each line, but events.on erases the tuple type.
         for await (const [line] of events) yield line as string
       }
       finally {
