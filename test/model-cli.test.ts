@@ -490,6 +490,29 @@ test("a provider switch after a native cache hit forces a probe", async t => {
   assert.equal(spawns(), 1)
 })
 
+test("a failed provider switch detaches the old owned catalog", async t => {
+  const { home, file, store, sync, catalog } = setup(t)
+  const spawns = countingCodex(t, home, [], "process.exit(1)")
+  assert.equal(sync(rules).status, "applied")
+  writeFileSync(file, `model_provider = "other"\n${readFileSync(file, "utf8")}`)
+  const prefetched = await refreshProviderModels({ home, store }, rules)
+  assert.equal(syncModels({ home, store }, rules, prefetched).status, "unavailable")
+  assert.equal(spawns(), 1)
+  assert.equal(readFileSync(file, "utf8"), `model_provider = "other"\n${original}`)
+  assert.equal(existsSync(catalog), false)
+})
+
+test("an offline upgrade can reuse a legacy snapshot newer than the config", t => {
+  const { home, file, store, sync, catalog, source } = setup(t)
+  countingCodex(t, home, [], "process.exit(1)")
+  rmSync(source)
+  mkdirSync(store)
+  const snapshot = join(store, `codex-provider-${hash(catalog)}.json`)
+  writeFileSync(snapshot, JSON.stringify({ checkedAt: Math.ceil(statSync(file).mtimeMs), models: [astra] }))
+  assert.equal(sync(rules).status, "applied")
+  assert.equal(JSON.parse(readFileSync(snapshot, "utf8")).configHash, hash(original))
+})
+
 test("a provider switch retries a failed prefetch with an unchanged cache", async t => {
   const { home, store, source, file } = setup(t)
   const where = { home, store }

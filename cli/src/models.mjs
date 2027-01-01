@@ -109,6 +109,10 @@ function writeBundledCache(cacheFile, stamp, models) {
 // One local snapshot per catalog, overwritten on refresh and removed when rules are disabled.
 function readSnapshot(file) {
   const saved = readJson(readText(file))
+  if (saved?.configHash === undefined && saved?.providerHash === undefined && validModels(saved?.models)
+    && Number.isFinite(saved.checkedAt) && saved.checkedAt <= Date.now() + 5000) {
+    return { legacy: true, checkedAt: saved.checkedAt, models: saved.models }
+  }
   if (typeof saved?.configHash !== "string" || !/^[a-f0-9]{64}$/.test(saved.configHash)) return
   if (saved.native === true) return saved
   return validModels(saved.models) && Number.isFinite(saved.checkedAt) && saved.checkedAt <= Date.now() + 5000 ? saved : undefined
@@ -124,11 +128,16 @@ function probeIdentity(settings) {
 function providerState(home, snapshot, settings) {
   const cache = join(home, "models_cache.json")
   const local = stat(cache)
-  const saved = readSnapshot(snapshot)
+  let saved = readSnapshot(snapshot)
+  if (saved?.legacy) {
+    // Pre-hash snapshots are fallback only when the config predates the probe.
+    if (!local && stat(join(home, "config.toml"))?.mtimeMs <= saved.checkedAt) return { source: saved, fresh: false }
+    saved = undefined
+  }
   const identity = probeIdentity(settings)
   const changed = saved && saved.configHash !== identity.configHash
   // A different provider cannot use the previous provider's cache, even offline.
-  if (changed && saved.providerHash !== identity.providerHash) return { fresh: false }
+  if (changed && saved.providerHash !== identity.providerHash) return { fresh: false, providerChanged: true }
   const native = local && (!saved || saved.native || local.mtimeMs > saved.checkedAt)
   const source = native ? JSON.parse(readText(cache)) : saved?.native ? undefined : saved
   const checkedAt = native ? local.mtimeMs : saved?.checkedAt
@@ -214,10 +223,11 @@ export async function refreshProviderModels({ home, agentEnv = {}, store, data }
 // Give just the refresh process a private home without our line. The user's
 // active config, persistent credentials and provider cache stay in place.
 function providerModels(home, snapshot, settings, prefetched, bundledCache) {
-  const { source, fetchedAt, fresh } = providerState(home, snapshot, settings)
+  const { source, fetchedAt, fresh, providerChanged } = providerState(home, snapshot, settings)
   if (fresh) return { models: source.models, fetchedAt }
   if (prefetched?.probeFailed && prefetched.configHash === hash(settings) && !source?.models?.length
     && fileStamp(join(home, "models_cache.json")).stamp === prefetched.cacheStamp) {
+    if (providerChanged) return { detach: true }
     throw new Error("No Codex catalog")
   }
 
@@ -245,6 +255,7 @@ function providerModels(home, snapshot, settings, prefetched, bundledCache) {
       }
     }
     models ??= source?.models
+    if (!models?.length && providerChanged) return { detach: true }
     if (!models?.length) throw new Error("No Codex catalog")
     return { models, fetchedAt: Date.now(), refreshed: true }
   } finally {
@@ -377,7 +388,11 @@ export function syncModels({ home, agentEnv = {}, store, data }, rules, prefetch
     if (enabled) {
       const provider = providerModels(codexHome, snapshot, original.text, prefetched, bundledCache)
       fetchedAt = provider.fetchedAt
-      ;({ text, report } = buildCatalog(provider.models, rules, config))
+      if (provider.detach) {
+        report = result("unavailable")
+      } else {
+        ;({ text, report } = buildCatalog(provider.models, rules, config))
+      }
       if (readText(file) !== before) return conflict
       if (provider.refreshed) writeFile(snapshot, JSON.stringify({ ...probeIdentity(original.text), checkedAt: fetchedAt, models: provider.models }))
     } else {
