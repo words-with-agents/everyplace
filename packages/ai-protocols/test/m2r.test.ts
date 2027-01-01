@@ -736,14 +736,16 @@ describe("multi-turn", () => {
       { type: "response.output_text.delta", output_index: 1, content_index: 0, delta: "Hel" },
       { type: "response.output_text.done", output_index: 1, content_index: 0, text: "Hello" },
       { type: "response.output_item.done", output_index: 1, item: message },
+      { type: "response.output_item.added", output_index: 2, item: { type: "function_call", call_id: "call_1", name: "look" } },
+      { type: "response.output_item.done", output_index: 2, item: call },
+      // The finished call is still queued behind the open reasoning block.
+      { type: "response.function_call_arguments.done", output_index: 2, arguments: call.arguments },
       { type: "response.reasoning_summary_text.delta", output_index: 0, delta: "second" },
       { type: "response.output_item.done", output_index: 0, item: reasoning },
       // Repeats of items that already ended add nothing.
       { type: "response.output_item.done", output_index: 0, item: reasoning },
       { type: "response.output_text.done", output_index: 1, content_index: 1, text: "again" },
       { type: "response.content_part.done", output_index: 1, content_index: 0, part: { type: "output_text", text: "Hello" } },
-      { type: "response.output_item.added", output_index: 2, item: { type: "function_call", call_id: "call_1", name: "look" } },
-      { type: "response.output_item.done", output_index: 2, item: call },
       // No deltas: the text and the signature come from the finished item.
       { type: "response.output_item.done", output_index: 3, item: later },
       { type: "response.output_item.done", output_index: 4, item: hidden },

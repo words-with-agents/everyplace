@@ -248,7 +248,7 @@ class StreamTranslator {
   }
 
   #appendArgs(lane: Lane, delta: string): void {
-    if (!delta) return
+    if (lane.done || !delta) return
     lane.args += delta
     if (lane.started) lane.ops.push({ kind: "delta", delta: { type: "input_json_delta", partial_json: delta } })
   }
