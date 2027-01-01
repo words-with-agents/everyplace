@@ -33,7 +33,8 @@ export function decisionReport(data, workspaceId) {
   const incremental = prev && prev.ino === ino && stat.size > prev.size
   const seen = incremental ? prev.seen : new Set()
   const rounds = incremental ? prev.rounds : new Map()
-  // Changes together with `seen` and `rounds`, so the three still agree after a read that fails halfway.
+  // A failed read must never leave partially updated rounds under the old cursor.
+  if (incremental) cache.delete(file)
   const report = incremental ? prev.report : emptyReport()
   const cursor = readNew(file, stat, incremental ? prev.cursor : null, line => {
     let row

@@ -188,10 +188,11 @@ test("a report kept up to date by appends matches one read from scratch", t => {
   assert.deepEqual(check("cleared file"), empty)
 })
 
-test("a read that fails after counting new decisions does not lose or repeat them", t => {
-  const { data, append } = fixture(t)
+test("retrying a failed read counts only the replacement suffix", t => {
+  const { data, append, file } = fixture(t)
   append(row(1, 1, "delivered"))
   decisionReport(data, "studio")
+  const prefixSize = fs.statSync(file).size
   append(row(2, 2, "delivered"), row(1, 3, "answered", 41))
   const { closeSync } = fs
   const close = t.mock.method(fs, "closeSync", (fd: number) => {
@@ -205,5 +206,7 @@ test("a read that fails after counting new decisions does not lose or repeat the
     close.mock.restore()
     syncBuiltinESMExports()
   }
-  assert.deepEqual(decisionReport(data, "studio"), { ...empty, delivered: 2, answered: 1, awaitingAnswer: 1, awaitingResumption: 1 })
+  fs.truncateSync(file, prefixSize)
+  append(row(3, 4, "delivered"))
+  assert.deepEqual(decisionReport(data, "studio"), { ...empty, delivered: 2, awaitingAnswer: 2 })
 })
