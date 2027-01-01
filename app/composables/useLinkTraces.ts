@@ -23,7 +23,7 @@ const items = shallowRef<TraceItem[]>([])
 const byId = new Map<string, TraceEntry>()
 interface MachineSpans { spans: Span[], error?: { code: string, traceId?: string } }
 // One shared token per trace with outstanding requests, removed on eviction or the last reply.
-const loads = new Map<string, { pending: number, accepted: number }>()
+const loads = new Map<string, { pending: number, completed: number }>()
 let asked = 0
 const machineSpans = shallowRef(new Map<string, MachineSpans & { turn: number }>())
 const selectedId = ref<string | null>(null)
@@ -122,14 +122,16 @@ export function useLinkTraces() {
   async function load(traceId: string, connection: Connection | undefined) {
     if (!connection) return
     const turn = ++asked
-    const asking = loads.get(traceId) ?? { pending: 0, accepted: 0 }
+    const asking = loads.get(traceId) ?? { pending: 0, completed: 0 }
     asking.pending++
     loads.set(traceId, asking)
     function save(entry: MachineSpans) {
       // The trace left the list while the computer was answering, even if a later span brought it back.
       if (loads.get(traceId) !== asking) return
       const current = machineSpans.value
-      if (asking.accepted > turn) return
+      if (asking.completed > turn) return
+      // Even if another pending trace takes the cache slot, this reply supersedes older requests.
+      asking.completed = turn
       // A send in progress can be opened before its first span is recorded, so keep the latest such answer.
       const next = new Map(current)
       if (!byId.has(traceId)) {
@@ -139,8 +141,6 @@ export function useLinkTraces() {
           next.delete(id)
         }
       }
-      // A pending answer can be pruned while older requests are still in flight.
-      asking.accepted = turn
       machineSpans.value = next.set(traceId, { ...entry, turn })
     }
     try {

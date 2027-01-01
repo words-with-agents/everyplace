@@ -282,3 +282,18 @@ test("pruning a pending retry's answer cannot revive an earlier timeout", async 
   await slow
   assert.deepEqual(show("sending"), { spans: [], error: undefined })
 })
+
+test("a retry discarded behind a newer pending trace still supersedes an earlier timeout", async () => {
+  const { asks, record, load, show } = linkTraces()
+  const slow = load("sending")
+  const retry = load("sending")
+  const other = load("other")
+  await asks[2]!.answer({ spans: ["other"] })
+  await other
+  await asks[1]!.answer({ spans: ["updated"] })
+  await retry
+  record("sending")
+  await asks[0]!.refuse({ code: "timeout" })
+  await slow
+  assert.deepEqual(show("sending"), { spans: [], error: undefined })
+})
