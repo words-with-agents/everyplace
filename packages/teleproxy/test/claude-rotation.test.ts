@@ -939,6 +939,55 @@ test("cached claude-fallback.json and settings.json reflect immediate edits, sym
   assert.equal(pick().fallbackModel, undefined)
 })
 
+test("a selection reads the state of signed-in accounts only, through their primary keys", t => {
+  const { dir } = claudeFixture(t)
+  const prepare = t.mock.method(DatabaseSync.prototype, "prepare")
+  const router = new Router()
+  const [alpha, beta] = claudeProfiles(dir).map(p => p.registration)
+  const keys = { [alpha]: hash("session", randomUUID()), [beta]: hash("session", randomUUID()) }
+  for (const registration of [alpha, beta])
+    selectClaude(dir, router, { event: "started", registration, key: keys[registration], directory: hash("cwd:all", registration) })
+  const sql = prepare.mock.calls.map(call => String(call.arguments[0])).find(text => text.includes("json_each"))!
+  prepare.mock.restore()
+
+  const db = new DatabaseSync(join(dir, "claude-rotation.db"))
+  t.after(() => db.close())
+  const now = Date.now()
+  const turn = db.prepare("INSERT OR REPLACE INTO selections VALUES (?, ?)")
+  const cooldown = db.prepare("INSERT OR REPLACE INTO cooldowns (profile, cooldown, known) VALUES (?, ?, 1)")
+  // Accounts that signed out leave rows behind.
+  for (let i = 0; i < 200; i++) {
+    turn.run(`gone-${i}`, now + i)
+    cooldown.run(`gone-${i}`, now + 600_000)
+  }
+  const states = (registrations: string[]) => db.prepare(sql).all(JSON.stringify(registrations)).map(row => ({ ...row }))
+  const resume = (registration: string) => selectClaude(dir, router, { key: keys[registration], resume: true, probe: true, model: "opus" })
+
+  assert.deepEqual(states([alpha, beta]), [alpha, beta].map(profile => ({ profile, turn: null, cooldown: null })))
+  assert.deepEqual([resume(alpha).registration, resume(beta).registration], [alpha, beta])
+
+  // Alpha has both rows and its limit has ended. Beta has only a cooldown, which still counts.
+  turn.run(alpha, 7)
+  cooldown.run(alpha, now - 1)
+  cooldown.run(beta, now + 600_000)
+  assert.deepEqual(states([alpha, beta]), [{ profile: alpha, turn: 7, cooldown: now - 1 }, { profile: beta, turn: null, cooldown: now + 600_000 }])
+  assert.equal(resume(alpha).registration, alpha)
+  assert.equal(resume(beta).error, "session_limited")
+
+  const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all("[]").map(row => String(row.detail))
+  assert.equal(plan.length, 3, plan.join(" | "))
+  assert.match(plan[0], /^SCAN json_each VIRTUAL TABLE/)
+  assert.match(plan[1], /^SEARCH selections USING INDEX sqlite_autoindex_selections_1 \(profile=\?\)/)
+  assert.match(plan[2], /^SEARCH cooldowns USING INDEX sqlite_autoindex_cooldowns_1 \(profile=\?\)/)
+})
+
+test("a pool with no accounts has no state to read and no capacity", t => {
+  const { dir } = claudeFixture(t, [])
+  const router = new Router()
+  assert.equal(selectClaude(dir, router, { model: "opus" }).error, "no_capacity")
+  assert.equal(selectClaude(dir, router, { key: hash("session", randomUUID()), resume: true, model: "opus" }).error, "unknown_session")
+})
+
 test("read-only rotation queries skip SQLite maintenance while writes still run it when due", t => {
   const { dir } = claudeFixture(t, ["alpha"])
   const router = new Router()

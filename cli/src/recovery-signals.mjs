@@ -36,6 +36,7 @@ function status(poolDir) {
   return new Promise((resolve, reject) => {
     const req = request({ socketPath: join(poolDir, "control.sock"), method: "POST", path: "/status", signal: AbortSignal.timeout(10_000) }, (res) => {
       let body = ""
+      res.setEncoding("utf8")
       res.on("data", chunk => { body += chunk })
       res.on("end", () => res.statusCode === 200 ? resolve(body) : reject(new Error("Control operation refused")))
       // A connection that drops partway ends here. Unheard, it leaves the watcher waiting on nothing and Node exits.
