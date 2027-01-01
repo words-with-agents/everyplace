@@ -547,17 +547,17 @@ function sharing(t: TestContext, shared: boolean) {
   return { ...page, answers, reads, details, tab, state: () => state.read() as Record<"draft" | "email", { value: string }> }
 }
 
-test("typing a teammate's email leaves the people with access alone, and a confirmation survives a change of tab", async (t) => {
+test("typing a teammate's email leaves the people with access alone, and switching tabs clears the revoke confirmation", async (t) => {
   const page = sharing(t, false)
   await settled()
   const grants = () => words(all(page.root, node => node.tag === "p" && words(node) === "People with access")[0]!.parent!)
   assert.deepEqual(await renders(() => { page.state().email.value = "new@x" }), [])
   await press(page.root, "Revoke", 1)
   assert.equal(grants(), "People with access g1@x Accepted · Can read Revoke g2@x Accepted · Can read Cancel Revoke access")
-  await press(page.root, "Cancel")
   for (let i = 0; i < 2; i++) {
     await page.tab("Versions")
     await page.tab("Access")
+    assert.equal(grants(), "People with access g1@x Accepted · Can read Revoke g2@x Accepted · Can read Revoke")
   }
   await press(page.root, "Revoke", 0)
   assert.match(grants(), /g1@x Accepted · Can read Cancel Revoke access g2@x Accepted · Can read Revoke$/)
