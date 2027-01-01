@@ -58,13 +58,18 @@ const summary = computed(() => ({
 }))
 
 const selected = ref<string[]>([])
+const checked = computed(() => new Set(selected.value))
+function check(id: string, on: boolean) {
+  if (!on) selected.value = selected.value.filter(other => other !== id)
+  else if (!checked.value.has(id)) selected.value = [...selected.value, id]
+}
 const cleanup = computed(() => props.machines.flatMap((machine) => {
   const categories = machine.skillsOnly ? undefined : machine.doctor?.result?.disk?.categories
   return (categories ?? []).filter(category => category.atLeast > 0).map(category => ({
     id: machine.id + ":" + category.source, name: machine.name, label: diskCategoryLabel(category.source), size: category.atLeast,
   }))
 }).sort((a, b) => b.size - a.size))
-const targets = computed(() => cleanup.value.filter(item => selected.value.includes(item.id)))
+const targets = computed(() => cleanup.value.filter(item => checked.value.has(item.id)))
 const prompt = computed(() => [
   "Check these cleanup estimates from Everyplace. Show me the files that are safe to remove and wait for confirmation before deleting anything.",
   ...targets.value.map(item => JSON.stringify([item.name, item.label, bytes(item.size)])),
@@ -191,8 +196,11 @@ function toggle(id: string) {
         <UiCopyButton v-if="targets.length" :value="prompt" :label="'Copy cleanup prompt · ' + bytes(targets.reduce((sum, item) => sum + item.size, 0))" variant="outline" />
       </div>
       <p class="my-2 text-xs text-muted">Select categories to ask your agent to check before removing files.</p>
-      <label v-for="item in cleanup" :key="item.id" class="grid cursor-pointer grid-cols-[auto_1fr_2fr_auto] items-center gap-3 border-b border-default py-3 text-sm">
-        <input v-model="selected" type="checkbox" :value="item.id">
+      <label
+        v-for="item in cleanup" :key="item.id" v-memo="[item.id, item.name, item.label, item.size, checked.has(item.id)]"
+        class="grid cursor-pointer grid-cols-[auto_1fr_2fr_auto] items-center gap-3 border-b border-default py-3 text-sm"
+      >
+        <input type="checkbox" :checked="checked.has(item.id)" :value="item.id" @change="check(item.id, ($event.target as HTMLInputElement).checked)">
         <span class="truncate">{{ item.name }}</span>
         <span>{{ item.label }}</span>
         <span class="tabular-nums">{{ bytes(item.size) }}</span>
