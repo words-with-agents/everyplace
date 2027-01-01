@@ -479,6 +479,24 @@ test("a catalog edited while Codex runs stays untouched", async t => {
   assert.equal(spawns(), 2)
 })
 
+for (const mode of ["synchronous", "asynchronous"]) {
+  test(`a provider switch during a ${mode} probe forces a new probe`, async t => {
+    const { home, store, source, file, sync } = setup(t)
+    const spawns = countingCodex(t, home, [astra, luna], `
+const file = ${JSON.stringify(file)}
+const config = fs.readFileSync(file, "utf8")
+if (!config.includes("model_provider")) fs.writeFileSync(file, 'model_provider = "other"\\n' + config)
+`)
+    assert.equal(sync(rules).status, "applied")
+    rmSync(source)
+    if (mode === "synchronous") assert.equal(sync(rules).status, "conflict")
+    else await refreshProviderModels({ home, store }, rules)
+    assert.equal(spawns(), 1)
+    assert.equal(sync(rules).status, "applied")
+    assert.equal(spawns(), 2)
+  })
+}
+
 test("detaching the catalog during a synchronous probe prevents replacement", t => {
   const { home, store, source, catalog, file, sync } = setup(t)
   countingCodex(t, home, [astra, luna], `fs.writeFileSync(${JSON.stringify(file)}, "")`)

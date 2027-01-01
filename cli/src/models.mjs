@@ -172,6 +172,7 @@ export async function refreshProviderModels({ home, agentEnv = {}, store, data }
         }
       }
       models ??= source?.models
+      if (readText(file) !== before) return
       if (!models?.length) return { probeFailed: true, cacheStamp: fileStamp(cache).stamp }
       writeFile(snapshot, JSON.stringify({ checkedAt: Date.now(), models }))
       return { refreshed: true }
@@ -218,9 +219,7 @@ function providerModels(home, snapshot, settings, prefetched, bundledCache) {
     }
     models ??= source?.models
     if (!models?.length) throw new Error("No Codex catalog")
-    const checkedAt = Date.now()
-    writeFile(snapshot, JSON.stringify({ checkedAt, models }))
-    return { models, fetchedAt: checkedAt }
+    return { models, fetchedAt: Date.now(), refreshed: true }
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -353,6 +352,7 @@ export function syncModels({ home, agentEnv = {}, store, data }, rules, prefetch
       fetchedAt = provider.fetchedAt
       ;({ text, report } = buildCatalog(provider.models, rules, config))
       if (readText(file) !== before) return conflict
+      if (provider.refreshed) writeFile(snapshot, JSON.stringify({ checkedAt: fetchedAt, models: provider.models }))
     } else {
       report = off
     }
