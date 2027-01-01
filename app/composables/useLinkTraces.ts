@@ -93,7 +93,10 @@ function record(span: Span, machineId: string | null) {
   }
   if (!inserted) next.push(item)
   if (next.length > LIMIT) {
-    for (let i = LIMIT; i < next.length; i++) byId.delete(next[i]!.id)
+    for (let i = LIMIT; i < next.length; i++) {
+      byId.delete(next[i]!.id)
+      machineSpans.value.delete(next[i]!.id)
+    }
     next.length = LIMIT
   }
   items.value = next
@@ -116,10 +119,15 @@ export function useLinkTraces() {
   async function load(traceId: string, connection: Connection | undefined) {
     if (!connection) return
     const turn = ++asked
+    const asking = byId.get(traceId)
     function save(entry: MachineSpans) {
+      // The trace left the list while the computer was answering, even if a later span brought it back.
+      if (asking && byId.get(traceId) !== asking) return
       const current = machineSpans.value
       if ((current.get(traceId)?.turn ?? 0) > turn) return
-      machineSpans.value = new Map(current).set(traceId, { ...entry, turn })
+      // A send in progress can be opened before its first span is recorded, so keep the latest such answer.
+      const next = new Map([...current].filter(([id]) => byId.has(id)))
+      machineSpans.value = next.set(traceId, { ...entry, turn })
     }
     try {
       const { spans } = await connection.request<{ spans: Span[] }>(TRACE_GET_METHOD, { traceId })

@@ -102,7 +102,7 @@ async function revoke() {
 
         <section class="space-y-2 border-t border-default pt-4">
           <h3 class="font-medium">CLI and agent access</h3>
-          <form v-if="!issued" class="space-y-2" @submit.prevent="issue">
+          <form v-if="!issued" v-memo="[library, scope, workspace.name, pending]" class="space-y-2" @submit.prevent="issue">
             <label class="block text-xs text-muted" for="skill-scope">Token permissions</label>
             <select id="skill-scope" v-model="scope" data-slot="select-trigger" class="pointer-coarse:min-h-11">
               <option value="">Manage all skills in {{ workspace.name }}</option>
@@ -124,7 +124,7 @@ async function revoke() {
 
         <section v-if="library.tokens.length">
           <h3 class="font-medium">Active tokens</h3>
-          <div v-for="token in library.tokens" :key="token.id" class="flex flex-wrap items-center gap-2 py-2">
+          <div v-for="token in library.tokens" :key="token.id" v-memo="[token, library, revoking === token.id]" class="flex flex-wrap items-center gap-2 py-2">
             <div class="min-w-32 flex-1">
               <p>{{ token.itemId ? library.skills.find(s => s.itemId === token.itemId)?.name ?? "Read only" : "Manage skills" }}</p>
               <p class="text-xs text-muted">{{ new Date(token.createdAt).toLocaleDateString() }} · {{ token.id.slice(-8) }}</p>

@@ -164,3 +164,82 @@ test("two traces read at once both keep what the computer answered", async () =>
   assert.equal(traces.machineError.value, null)
   assert.deepEqual(traces.merged.value, ["updated"])
 })
+
+/** Traces on their own copy of the composable's state. `machine` reads how many traces hold an answer from the computer. */
+function linkTraces() {
+  const { asks, request } = held()
+  const maps: { value: unknown }[] = []
+  const shallowRef = (value: unknown) => { const made = vue.shallowRef(value); maps.push(made); return made }
+  let record!: (span: object) => void
+  const { code } = transformSync(readFileSync(new URL("../app/composables/useLinkTraces.ts", import.meta.url), "utf8"), { loader: "ts", format: "cjs" })
+  const module = { exports: {} as { useLinkTraces: typeof useLinkTraces } }
+  const modules: Record<string, unknown> = {
+    "fleetlink/trace": { TRACE_GET_METHOD: "trace.get", createSpanRecorder: ({ sink }: { sink: typeof record }) => { record = sink } },
+    "../utils/link-trace": { mergeSpans: (_: unknown, spans: unknown) => spans, traceKind: () => null },
+  }
+  new Function("require", "module", "ref", "shallowRef", "computed", code)((id: string) => modules[id], module, vue.ref, shallowRef, vue.computed)
+  const traces = module.exports.useLinkTraces()
+  traces.recorder("studio")
+  let at = 0
+  return {
+    traces, asks,
+    record: (traceId: string, spanId = traceId) => record({ traceId, spanId, name: spanId, code: "ok", startMs: ++at }),
+    load: (traceId: string) => traces.load(traceId, { request } as never),
+    show(traceId: string) { traces.selectedId.value = traceId; return { spans: traces.merged.value, error: traces.machineError.value?.code } },
+    machine: () => maps.map(item => item.value).find(value => value instanceof Map)!,
+  }
+}
+
+test("the computer's half of a trace goes when the trace leaves the list", async () => {
+  const { traces, asks, record, load, show, machine } = linkTraces()
+  for (let i = 0; i < 200; i++) {
+    record(`t${i}`)
+    const reading = load(`t${i}`)
+    await (i % 3 ? asks[i]!.answer({ spans: [`on the computer ${i}`] }) : asks[i]!.refuse({ code: "timeout" }))
+    await reading
+    assert.ok(machine().size <= 50)
+    assert.equal(machine().size, traces.items.value.length)
+  }
+  assert.deepEqual([...machine().keys()].toSorted(), traces.items.value.map(item => item.id).toSorted())
+  assert.deepEqual(show("t199"), { spans: ["on the computer 199"], error: undefined })
+  assert.deepEqual(show("t198"), { spans: [], error: "timeout" })
+  assert.deepEqual(show("t100"), { spans: [], error: undefined })
+})
+
+test("an answer for a trace that left the list is dropped, also when a new span brought the trace back", async () => {
+  const { traces, asks, record, load, show, machine } = linkTraces()
+  for (const id of ["gone", "failed", "back"]) record(id)
+  const reads = ["gone", "failed", "back"].map(load)
+  for (let i = 0; i < 50; i++) record(`t${i}`)
+  await asks[0]!.answer({ spans: ["late"] })
+  await asks[1]!.refuse({ code: "timeout" })
+  assert.equal(machine().size, 0)
+
+  record("back", "new span")
+  await asks[2]!.answer({ spans: ["late"] })
+  await Promise.all(reads)
+  assert.equal(machine().size, 0)
+  assert.deepEqual(show("back"), { spans: [], error: undefined })
+  assert.deepEqual(traces.selected.value!.spans.map(span => span.spanId), ["new span"])
+
+  const again = load("back")
+  await asks[3]!.answer({ spans: ["current"] })
+  await again
+  assert.deepEqual(show("back"), { spans: ["current"], error: undefined })
+  const failing = load("back")
+  await asks[4]!.refuse({ code: "offline" })
+  await failing
+  assert.deepEqual(show("back"), { spans: ["current"], error: "offline" })
+})
+
+test("a trace opened before its first span arrives keeps the computer's answer, and only the latest such answer stays", async () => {
+  const { asks, record, load, show, machine } = linkTraces()
+  for (const [i, id] of ["never", "sending"].entries()) {
+    const reading = load(id)
+    await asks[i]!.answer({ spans: [id] })
+    await reading
+  }
+  assert.deepEqual([...machine().keys()], ["sending"])
+  record("sending")
+  assert.deepEqual(show("sending"), { spans: ["sending"], error: undefined })
+})
