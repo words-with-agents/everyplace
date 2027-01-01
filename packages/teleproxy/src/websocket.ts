@@ -36,9 +36,9 @@ export function upgradeResponses(
   })
 
   let pending = true
-  let deadlineStatus = 504
+  let drainingLimit = false
   const timer = setTimeout(() => {
-    settle(deadlineStatus)
+    settle(drainingLimit ? 429 : 504)
     upstream.destroy()
   }, timeoutMs)
   function settle(status: number) {
@@ -53,15 +53,15 @@ export function upgradeResponses(
       upstream.destroy()
     }
   })
-  upstream.on("error", () => settle(502))
+  upstream.on("error", () => settle(drainingLimit ? 429 : 502))
   upstream.on("response", async response => {
     const status = response.statusCode ?? 502
     if (status === 429 && options.onLimit && response.headers["content-type"]?.startsWith("application/json")) {
       const body = new Response(Readable.toWeb(response) as ReadableStream<Uint8Array>, {
         status, headers: { "content-type": "application/json" },
       })
-      // The deadline can interrupt a late body, but the pool still needs the 429 for cooldown.
-      deadlineStatus = 429
+      // A reset or deadline can interrupt the body, but the pool still needs the 429 for cooldown.
+      drainingLimit = true
       await discardLimitResponse(body, options.onLimit, AbortSignal.timeout(Math.min(200, Math.max(1, Math.floor(timeoutMs / 2)))))
     }
     response.destroy()

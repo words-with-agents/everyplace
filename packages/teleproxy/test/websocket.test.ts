@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto"
 import { once } from "node:events"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { createServer, request, type IncomingMessage, type Server } from "node:http"
-import type { AddressInfo } from "node:net"
+import { Socket, type AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { Duplex } from "node:stream"
@@ -318,7 +318,7 @@ test("honors upstream errors and deadlines, refusing redirects and invalid upgra
   assert.equal(attempts.length, cases.length + 1)
 })
 
-async function rejectedByPool(t: TestContext, timeoutMs: number, reply: string, delayMs = 0) {
+async function rejectedByPool(t: TestContext, timeoutMs: number, reply: string, { delayMs = 0, resetMs = 0 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "websocket-limit-"))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   writeFileSync(join(dir, "codex-a.json"), JSON.stringify({
@@ -334,6 +334,12 @@ async function rejectedByPool(t: TestContext, timeoutMs: number, reply: string, 
   pool.upstream = (...args) => ({ ...upstream(...args), target })
   const closed = new Promise<void>(resolve => mock.once("upgrade", (_, peer) => {
     t.after(() => { peer.destroy() })
+    if (resetMs) {
+      assert.ok(peer instanceof Socket)
+      peer.once("close", () => resolve())
+      peer.write(reply, () => setTimeout(() => peer.resetAndDestroy(), resetMs))
+      return
+    }
     // The server side stays half open, so the proxy closing its socket arrives as "end".
     peer.once("end", resolve).resume()
     if (delayMs) setTimeout(() => peer.write(reply), delayMs)
@@ -365,9 +371,16 @@ for (const timeoutMs of [3000, 100]) {
   })
 }
 
+test("a connection reset while draining a 429 still cools the account down", { timeout: 5000 }, async t => {
+  const { response, account } = await rejectedByPool(t, 3000,
+    "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{", { resetMs: 80 })
+  assert.equal(response.statusCode, 429)
+  assert.ok(account.blockedUntil > Date.now())
+})
+
 test("late 429 headers still trigger cooldown when the handshake deadline interrupts the body", { timeout: 5000 }, async t => {
   const { response, account } = await rejectedByPool(t, 500,
-    "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{", 400)
+    "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{", { delayMs: 400 })
   assert.equal(response.statusCode, 429)
   assert.ok(account.blockedUntil > Date.now())
 })
