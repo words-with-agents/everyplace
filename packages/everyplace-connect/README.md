@@ -32,5 +32,5 @@ A machine that may start sessions sends the names of up to 30 projects with each
 
 `memoryStore()` is the reference for a database store: each `ConnectStore` method maps to one SQL statement.
 On a retry, keep the previous holder and a decline flag alongside the current claim. Replace them on the next claim and clear them on release.
-Apply `declineBy` atomically. Release the current holder as usual, flag a decline from the previous holder without releasing the replacement, and ignore other listeners. Return only released notices.
+Apply `declineBy` atomically. Release the current holder and apply `cancelSupersededAt` in the same update. Flag a decline from the previous holder without releasing the replacement, and ignore other listeners. Return only released notices.
 When `restoreAt` rolls back a retry, a flagged holder goes into `declined` instead of regaining the claim. Clear the claim and apply the same superseded decision check as for a first release in that update.

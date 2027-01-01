@@ -221,8 +221,9 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
   /** The listener gave the notice back. Once everyone listening has, nobody has its session. */
   async function elsewhere(notice: Notice, listener: string): Promise<NoticeStatus> {
     const { owner, id } = notice
-    const [back] = await store.update(owner, { ids: [id], status: ["sent"] }, { declineBy: listener })
+    const [back] = await store.update(owner, { ids: [id], status: ["sent"] }, { declineBy: listener, cancelSupersededAt: Date.now() })
     if (!back || back.takenBy != null || !back.declined.includes(listener)) return notice.status
+    if (back.status === "cancelled") return back.status
     const declined = back.declined
     const now = Date.now()
     const heard = await store.heard(owner, now)

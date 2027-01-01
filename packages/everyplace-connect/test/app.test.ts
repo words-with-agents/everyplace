@@ -883,7 +883,7 @@ test("an aborted read cannot release a later claim by the same listener in the s
   assert.equal((await read(app, { id: "two" })).status, 204)
 })
 
-test("the previous holder can still say elsewhere after a retry aborts", async () => {
+for (const changed of [false, true]) test(`the previous holder declines after a retry aborts (changed answer: ${changed})`, async () => {
   const controller = new AbortController()
   const store = memoryStore()
   const app = createConnectApp({
@@ -892,7 +892,10 @@ test("the previous holder can still say elsewhere after a retry aborts", async (
       ...store,
       async update(owner, match, patch) {
         const updated = await store.update(owner, match, patch)
-        if (patch.takenBy === "replacement") controller.abort()
+        if (patch.takenBy === "replacement") {
+          if (changed) assert.ok(await app.add(decision({ id: "changed" })))
+          controller.abort()
+        }
         return updated
       },
     },
@@ -903,9 +906,11 @@ test("the previous holder can still say elsewhere after a retry aborts", async (
   await advance(RESEND_MS, 10_000)
   const request = new Request(`${ORIGIN}/api/agent/feed?id=replacement&after=0`, { signal: controller.signal })
   assert.equal((await app.feed(request)).status, 204)
-  await ack(app, { id: notice.id, status: "elsewhere", listener: "one" })
-  assert.equal((await read(app, { id: "one" })).status, 204)
-  assert.equal((await read(app, { id: "two" })).status, 200)
+  const result = await ack(app, { id: notice.id, status: "elsewhere", listener: "one" })
+  if (!changed) assert.equal((await read(app, { id: "one" })).status, 204)
+  const { body } = await read(app, { id: "two" })
+  assert.deepEqual(body.events.map((event: { id: string }) => event.id), [changed ? "changed" : notice.id])
+  assert.equal(result.body.status, changed ? "cancelled" : "sent")
 })
 
 for (const timing of ["before", "after"]) test(`a decline ${timing} the replacement update survives an aborted retry`, async () => {

@@ -38,7 +38,7 @@ export type NoticeRow = Omit<Notice, "seq">
 
 /** Fields `update` may change. `undefined` leaves a field as it is, `null` clears it. */
 export type NoticePatch = Partial<Pick<Notice, "status" | "via" | "session" | "ackedAt" | "takenAt" | "takenBy" | "claimId" | "declined">> & {
-  /** On first-claim rollback, atomically cancel decisions with a newer answer for the same subject and session.
+  /** On release, atomically cancel decisions with a newer answer for the same subject and session.
    * SQL stores should use CASE WHEN EXISTS in the release UPDATE, setting cancelled and ackedAt together. */
   cancelSupersededAt?: number
   /** Release and append a decline from the holder. For its immediate predecessor,
@@ -266,7 +266,10 @@ export function memoryStore(): ConnectStore {
             if (prior?.listener === patch.declineBy) prior.declined = true
             continue
           }
-          change = { takenAt: null, takenBy: null, claimId: null, declined: [...notice.declined, patch.declineBy] }
+          change = {
+            takenAt: null, takenBy: null, claimId: null,
+            declined: [...notice.declined, patch.declineBy], cancelSupersededAt: patch.cancelSupersededAt,
+          }
         } else if (patch.restoreAt !== undefined && prior?.declined && prior.listener === patch.takenBy) {
           change = {
             takenAt: null, takenBy: null, claimId: null,
