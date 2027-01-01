@@ -176,10 +176,14 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
     const ids = page.map((notice) => notice.id)
     const taken = await store.update(owner, { ...due, ids }, { takenAt: now, takenBy: listener })
     if (signal.aborted && taken.length) {
-      const retries = new Set(page.filter((notice) => (notice.takenAt ?? 0) > RELEASED_FIRST).map((notice) => notice.id))
+      // An intervening elsewhere appends a decline and clears takenAt. Compare
+      // against the declines returned atomically with the claim.
+      const retries = new Map(
+        page.filter((notice) => (notice.takenAt ?? 0) > RELEASED_FIRST).map((notice) => [notice.id, notice.declined.length]),
+      )
       let releasedId: string | undefined
       for (const retry of [false, true]) {
-        const batch = taken.filter((notice) => retries.has(notice.id) === retry)
+        const batch = taken.filter((notice) => (retries.get(notice.id) === notice.declined.length) === retry)
         if (!batch.length) continue
         // Guard against a newer claim by the same listener.
         const released = await store.update(owner, {

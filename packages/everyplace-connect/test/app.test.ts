@@ -808,6 +808,32 @@ test("aborted claims notify the room and only undelivered decisions suppress a c
   assert.equal((await read(app, { after: 3 })).body.events.length, 2)
 })
 
+test("aborting a retry after the previous holder says elsewhere keeps the decision pending", async () => {
+  const controller = new AbortController()
+  const store = memoryStore()
+  const app = createConnectApp({
+    authenticate: () => "ada",
+    store: {
+      ...store,
+      async update(owner, match, patch) {
+        if (patch.takenBy === "replacement") {
+          const result = await ack(app, { id: match.ids![0]!, status: "elsewhere", listener: "one" })
+          assert.deepEqual(result.body, { recorded: true, status: "sent" })
+          controller.abort()
+        }
+        return store.update(owner, match, patch)
+      },
+    },
+  })
+  await app.add(decision())
+  assert.equal((await read(app, { id: "one" })).status, 200)
+  await advance(RESEND_MS, 10_000)
+  const request = new Request(`${ORIGIN}/api/agent/feed?id=replacement&after=0`, { signal: controller.signal })
+  assert.equal((await app.feed(request)).status, 204)
+  assert.equal(await app.add(decision()), null)
+  assert.equal((await read(app, { id: "two" })).status, 200)
+})
+
 test("aborting during the retry lookup leaves the event for the next read", async () => {
   const controller = new AbortController()
   const store = memoryStore()
