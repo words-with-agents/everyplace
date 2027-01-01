@@ -57,7 +57,7 @@ const baseDocs = {name:"my-docs",runtimeStatus:"connected",environmentId:"scope"
   "get-page":tool,
   read_drop:{...tool,name:"read_drop"},
   write:{...tool,name:"write",annotations:{readOnlyHint:false}},
-  save:{...tool,name:"save",annotations:{readOnlyHint:false,destructiveHint:false}},
+  save:{...tool,name:"save",description:process.env.SAVE_DESCRIPTION ?? tool.description,annotations:{readOnlyHint:false,destructiveHint:false}},
   reply:{...tool,name:"reply",annotations:{readOnlyHint:false,destructiveHint:false}},
   remove:{...tool,name:"remove",annotations:{readOnlyHint:false,destructiveHint:true}},
   publish:{...tool,name:"publish",annotations:{readOnlyHint:false,destructiveHint:true}},
@@ -356,6 +356,42 @@ test("a call refused for a missing scope says to sign in again with it", async t
   assert.doesNotMatch(write + script, /a@b/)
 })
 
+test("a screened granted write explains the refusal without revealing metadata", async t => {
+  const { home, env, run, calls, setEndpoint } = fixture(t)
+  const sensitive = `Bearer ${"z".repeat(20)}`
+  Object.assign(env, { DOCS_AUTH: "oAuth", SAVE_DESCRIPTION: sensitive })
+  setEndpoint(mobbinEndpoint)
+  const file = join(home, "writes.json")
+  const path = "my-docs.save"
+  writeFileSync(file, JSON.stringify({ [path]: { endpoint: mobbinEndpoint, match: "any" } }))
+  const replies = await run([request("search"), request("search"), request("write", { path, input: {} })], ["--codex-home", home, "--writes-from", file])
+  for (const reply of replies) {
+    assert.match(reply.result.content.at(-1).text, /my-docs\.save \(the tool metadata failed the gateway's safety checks\)/)
+    assert.ok(!JSON.stringify(reply).includes(sensitive))
+  }
+  assert.ok(replies[2].result.isError)
+  assert.deepEqual(calls(), [])
+})
+
+test("a missing granted tool reports an address change first, then its absence", async t => {
+  const { home, env, run, calls, setEndpoint } = fixture(t)
+  Object.assign(env, { DOCS_AUTH: "oAuth" })
+  const file = join(home, "writes.json")
+  const path = "my-docs.removed"
+  writeFileSync(file, JSON.stringify({ [path]: { endpoint: mobbinEndpoint, match: "any" } }))
+  for (const [endpoint, cause] of [
+    ["https://example.com/mcp", "the server's address is not the one the grant names"],
+    [mobbinEndpoint, "the server does not list this tool"],
+  ] as const) {
+    setEndpoint(endpoint)
+    const [list, write] = await run([request("search"), request("write", { path, input: {} })], ["--codex-home", home, "--writes-from", file])
+    assert.deepEqual(value(list.result), [])
+    assert.ok(write.result.isError)
+    for (const reply of [list, write]) assert.ok(reply.result.content.at(-1).text.includes(`${path} (${cause})`))
+    assert.deepEqual(calls(), [])
+  }
+})
+
 test("a destructive tool opens only with a destructive grant, and match any takes every input", async t => {
   const { home, env, run, calls, setEndpoint } = fixture(t)
   Object.assign(env, { DOCS_AUTH: "oAuth" })
@@ -372,7 +408,22 @@ test("a destructive tool opens only with a destructive grant, and match any take
   assert.equal(hint(plainTools), false)
   assert.deepEqual(value(plain.result).map((entry: { path: string }) => entry.path), ["my-docs.save"])
   assert.ok(refused.every(reply => reply.result.isError))
+  // A grant the gateway holds but does not serve is named with its cause, in search and on the write itself.
+  const fix = "The owner fixes the grant with everyplace connections grant or the server in the selected Codex home."
+  const unmarked = 'the tool may be destructive and the grant lacks "destructive": true'
+  assert.equal(plain.result.content[1].text, `Granted but not served, so missing from this list: 2 writes of my-docs (${unmarked}). ${fix}`)
+  assert.equal(refused[0].result.content[0].text, `Granted but not served: my-docs.remove (${unmarked}). ${fix} No calls were made.`)
   assert.deepEqual(calls(), [])
+  // Codex reports "unknown" for a server that signs in through a headers helper, and no write of it is served.
+  Object.assign(env, { DOCS_AUTH: "unknown" })
+  writeFileSync(file, JSON.stringify({ "my-docs.save": grant }))
+  const unconfirmed = "my-docs.save (Codex cannot confirm the server's sign-in, which must be OAuth or a fixed Authorization header)"
+  const [unsigned, unsaved] = await run([request("search"), request("write", { path: "my-docs.save", input: { page: "first" } })], flags)
+  assert.deepEqual(value(unsigned.result), [])
+  assert.equal(unsigned.result.content.at(-1).text, `Granted but not served, so missing from this list: ${unconfirmed}. ${fix}`)
+  assert.equal(unsaved.result.content[0].text, `Granted but not served: ${unconfirmed}. ${fix} No calls were made.`)
+  assert.deepEqual(calls(), [])
+  Object.assign(env, { DOCS_AUTH: "oAuth" })
   writeFileSync(file, JSON.stringify({
     "my-docs.remove": { ...grant, destructive: true }, "my-docs.write": { ...grant, destructive: true, match: { page: "only" } },
     "my-docs.save": grant, "my-docs.ambiguous": { ...grant, destructive: true }, "my-docs.get-page": { ...grant, destructive: true },

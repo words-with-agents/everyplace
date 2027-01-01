@@ -2,7 +2,7 @@
  * Subscribe before admitting input. OpenCode 1 emits both part snapshots
  * and deltas. OpenCode 2 emits step and execution events on a global stream.
  */
-import { count, eventQueue, object, string } from "./shared.js"
+import { count, detachedSuffix, eventQueue, object, string } from "./shared.js"
 import type { Server } from "./opencode-server.js"
 import type { Turn } from "./index.js"
 
@@ -177,7 +177,7 @@ export function openCodeTurn(api: Server, session: string, model: unknown, text:
       if (blockType === "reasoning") {
         const prevLen = reasoningLengths.get(id) ?? 0
         if (snapshot !== undefined) {
-          if (snapshot.length > prevLen) emit({ type: "reasoning", id, text: snapshot.slice(prevLen) })
+          if (snapshot.length > prevLen) emit({ type: "reasoning", id, text: detachedSuffix(snapshot, prevLen) })
           reasoningLengths.set(id, snapshot.length)
         }
         else {
