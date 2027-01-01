@@ -71,6 +71,7 @@ function parseFinishedLine(line) {
   let remote = false
   for (let i = 0; i < attempts.length; i++) {
     const attempt = attempts[i]
+    if (!attempt || typeof attempt !== "object" || Array.isArray(attempt)) return null
     if (attempt.where !== "local") remote = true
     attemptRun += Number.isFinite(attempt.seconds) && attempt.seconds >= 0 ? ms(attempt.seconds)
       : i === attempts.length - 1 ? finalRun : 0

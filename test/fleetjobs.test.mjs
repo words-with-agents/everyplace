@@ -272,7 +272,10 @@ test("skips log lines that hold no finished job object", t => {
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const good = JSON.stringify(job)
   const { attempts: _, ...noAttempts } = job
-  const bad = [null, 42, "text", [], noAttempts, { ...job, attempts: null }, { ...job, attempts: {} }].map(row => JSON.stringify(row))
+  const bad = [
+    null, 42, "text", [], noAttempts,
+    ...[null, {}, [null], [42], [[]]].map(attempts => ({ ...job, attempts })),
+  ].map(row => JSON.stringify(row))
   writeFileSync(join(dir, "jobs.jsonl"), [...bad, good].join("\n") + "\nnull")
   writeFileSync(join(dir, `jobs.jsonl.${end}-1`), [good, ...bad].join("\n"))
   const { recent, days } = jobHistory(dir, 0)
