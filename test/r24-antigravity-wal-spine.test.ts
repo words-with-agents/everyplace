@@ -6,9 +6,9 @@ import { DatabaseSync } from "node:sqlite"
 import { test, type TestContext } from "node:test"
 import { setTimeout as delay } from "node:timers/promises"
 // @ts-expect-error plain JavaScript package
-import { antigravitySource } from "../cli/src/antigravity-sessions.mjs"
+import { antigravitySource, readAntigravityHead } from "../cli/src/antigravity-sessions.mjs"
 // @ts-expect-error plain JavaScript fixtures
-import { ANTIGRAVITY_SCHEMA, antigravityStep } from "./link-fixtures.mjs"
+import { ANTIGRAVITY_SCHEMA, antigravityStep, proto } from "./link-fixtures.mjs"
 
 const AUTO_VACUUM = ["NONE", "FULL", "INCREMENTAL"]
 
@@ -291,4 +291,138 @@ test("random writes give the same answers as a reader with no cache", async t =>
     }
   }
   assert.ok(fast > 200, `only ${fast} reads skipped the full check`)
+})
+
+type Step = [type: number, status: number, payload: Uint8Array | null]
+type Message = { role: string, blocks: { type: string, text?: string }[] }
+
+const DAY = 86_400_000
+const finished = ([type, payload]: [number, Uint8Array]): Step => [type, 3, payload]
+const prompt = (text: string, seconds = 0) => finished(antigravityStep(seconds, { prompt: text }))
+const texts = (messages: Message[]) => messages.map(message => message.blocks[0]!.text)
+
+function mixed(t: TestContext, steps: Step[]) {
+  const chat = conversation(t, { steps: 0, metadataRows: 20 })
+  const insert = chat.db.prepare("INSERT INTO steps (step_type, status, step_payload) VALUES (?, ?, ?)")
+  const append = (...rows: Step[]) => chat.transaction(() => {
+    for (const row of rows) insert.run(...row)
+  })
+  append(...steps)
+  chat.db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
+  /** A reader that stays open blocks the checkpoint. */
+  const released = (label: string) => assert.equal(chat.one("PRAGMA wal_checkpoint(TRUNCATE)").busy, 0, label)
+  return { ...chat, append, released }
+}
+
+/** Every way to read a conversation returns its own slice of `expected`. */
+async function readsAs(chat: ReturnType<typeof mixed>, expected: string[], source = antigravitySource(chat.root)) {
+  const { messages, position } = await antigravitySource(chat.root).resume(chat.path)
+  assert.deepEqual(texts(messages), expected)
+  assert.deepEqual(await Array.fromAsync(source.read({ sessionId: "c" })), messages)
+  for (const limit of [1, 2, 3, 50]) {
+    const skipped: Error[] = []
+    assert.deepEqual(readAntigravityHead(chat.path, { limit, skipped }), messages.slice(0, limit), `head ${limit}`)
+    assert.deepEqual(skipped, [])
+    assert.deepEqual(await source.tail(chat.path, limit), { messages: messages.slice(-limit), total: messages.length, position }, `tail ${limit}`)
+  }
+  for await (const first of source.read({ sessionId: "c" })) {
+    assert.deepEqual(first, messages[0])
+    break
+  }
+  chat.released("a read left its connection open")
+}
+
+/** Messages between steps that are not messages, empty payloads and tool results larger than a page. */
+const mixedSteps = (): Step[] => Array.from({ length: 40 }, (_, i): Step[] => [
+  prompt(`prompt ${i}`, i * 4),
+  [77, 3, Buffer.alloc(9000, 1)],
+  finished(antigravityStep(i * 4 + 1, { reply: `reply ${i}`, calls: [["c", "run_command", "{}"]] })),
+  [132, i % 2 ? 3 : 7, antigravityStep(i * 4 + 2, { result: ["c", `result ${i} ${"x".repeat(i === 3 ? 2_000_000 : 6000)}`] })[1]],
+  [14, 3, null],
+  [15, 3, Buffer.alloc(0)],
+  [101, 3, proto([[5, [[1, [[1, 1_700_000_000 + i]]]]], [114, [[1, `system ${i}`]]]])],
+]).flat()
+
+const mixedTexts = () => Array.from({ length: 40 }, (_, i) =>
+  [`prompt ${i}`, `reply ${i}`, `result ${i} ${"x".repeat(i === 3 ? 2_000_000 : 6000)}`, `system ${i}`]).flat()
+
+test("no read of the steps sorts them, with the indexes that the Antigravity CLI creates", async t => {
+  const chat = mixed(t, mixedSteps())
+  await delay(30)
+  const queries = new Set<string>()
+  const prepare = DatabaseSync.prototype.prepare
+  const spy = t.mock.method(DatabaseSync.prototype, "prepare", function (this: DatabaseSync, sql: string) {
+    if (/\bFROM steps\b/.test(sql)) queries.add(sql)
+    return prepare.call(this, sql)
+  })
+  const source = antigravitySource(chat.root)
+  const everyRead = async () => {
+    readAntigravityHead(chat.path)
+    await Array.fromAsync(source.read({ sessionId: "c" }))
+    const { position } = await antigravitySource(chat.root).resume(chat.path, { from: "end" })
+    for (const limit of [1, 2]) await source.tail(chat.path, limit)
+    for (const from of [undefined, "v3::0:0:0:0:0:00000000", position]) await antigravitySource(chat.root).resume(chat.path, { position: from })
+    chat.append(prompt("more"))
+    await antigravitySource(chat.root).resume(chat.path, { position })
+    await source.tail(chat.path, 2)
+  }
+  await everyRead()
+  chat.append([77, 2, null])
+  await everyRead()
+  spy.mock.restore()
+
+  const plans = new Map([...queries].map(sql => [sql, chat.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map(row => String(row.detail))]))
+  for (const [sql, plan] of plans) assert.ok(!plan.some(step => /TEMP B-TREE|MULTI-INDEX/.test(step)), `${sql}\n${plan.join("\n")}`)
+  // The lists of steps come from the indexes alone.
+  const lists = [...plans.values()].filter(plan => plan.some(step => step.startsWith("MERGE")))
+  assert.equal(lists.length, 2)
+  for (const step of lists.flat().filter(step => /^(SCAN|SEARCH)/.test(step))) assert.match(step, /^SEARCH steps USING COVERING INDEX/)
+})
+
+test("the head, the tail and the whole conversation agree around skipped, large and unfinished steps", async t => {
+  const chat = mixed(t, mixedSteps())
+  await delay(30)
+  const source = antigravitySource(chat.root)
+  const expected = mixedTexts()
+  await readsAs(chat, expected, source)
+
+  chat.append([77, 3, null], prompt("appended"), finished(antigravityStep(1, { reply: "answered" })))
+  await readsAs(chat, [...expected, "appended", "answered"], source)
+
+  // Nothing after an unfinished step is read, whatever its type.
+  chat.append([77, 2, null], prompt("later"))
+  await readsAs(chat, [...expected, "appended", "answered"], source)
+  chat.db.exec("UPDATE steps SET status = 3 WHERE status = 2")
+  await readsAs(chat, [...expected, "appended", "answered", "later"], source)
+})
+
+test("a step with a time that no Date can hold is skipped and the messages around it stay", async t => {
+  const LAST_SECOND = 100_000_000 * DAY / 1000
+  const body: [number, unknown][] = [
+    [14, [19, [[2, "bad"]]]],
+    [15, [20, [[1, "bad"]]]],
+    [101, [114, [[1, "bad"]]]],
+    [132, [140, [[2, [[1, "bad"]]]]]],
+  ]
+  const at = (time: [number, number][]) => body.map(([type, field]): Step =>
+    [type, 3, proto([[5, [[1, time], [4, [[1, "c"]]]]], field])])
+  const bad = [
+    ...at([[1, LAST_SECOND + 1]]),
+    ...at([[1, LAST_SECOND], [2, 1_000_000]]),
+    ...at([[1, 2 ** 60]]),
+  ]
+  const last: Step = [14, 3, proto([[5, [[1, [[1, LAST_SECOND]]]]], [19, [[2, "last moment"]]]])]
+  const chat = mixed(t, [prompt("before"), ...bad, prompt("between"), last, ...bad])
+  await delay(30)
+  const source = antigravitySource(chat.root)
+  await readsAs(chat, ["before", "between", "last moment"], source)
+
+  const { position } = await source.tail(chat.path)
+  chat.append(...bad, prompt("after"), ...bad)
+  const resumed = await source.resume(chat.path, { position })
+  assert.equal(resumed.restarted, false)
+  assert.deepEqual(texts(resumed.messages), ["after"])
+  const tail = await source.tail(chat.path)
+  assert.deepEqual([tail.total, tail.position], [4, resumed.position])
+  await readsAs(chat, ["before", "between", "last moment", "after"], source)
 })

@@ -22,17 +22,21 @@ const ERROR = 7
 const UNFINISHED = new Set([1, 2, 8, 9, 11])
 const UNFINISHED_SQL = "1, 2, 8, 9, 11"
 const MESSAGE_TYPES = new Set([USER_INPUT, PLANNER_RESPONSE, SYSTEM_MESSAGE, GENERIC])
-const MESSAGE_TYPES_SQL = `${USER_INPUT}, ${PLANNER_RESPONSE}, ${SYSTEM_MESSAGE}, ${GENERIC}`
-// Even an unrelated step stops the transcript while it is being written. Only read finished message payloads.
-const MESSAGE_STEPS_SQL = `SELECT step_type AS type, status,
+// These list only `idx`, one index range per value, which SQLite merges in order. With the payload in the same query,
+// it sorts every payload of the conversation before the first row.
+const stepsWhere = (column, values) => [...values].map(value => `SELECT idx FROM steps WHERE ${column} = ${value}`)
+// Even an unrelated step stops the transcript while it is being written.
+const MESSAGE_STEPS_SQL = `${[...stepsWhere("step_type", MESSAGE_TYPES), ...stepsWhere("status", UNFINISHED)].join(" UNION ")} ORDER BY idx`
+const TAIL_STEPS_SQL = `${stepsWhere("step_type", MESSAGE_TYPES).map(steps => `${steps} AND idx <= ?1`).join(" UNION ALL ")} ORDER BY idx DESC`
+// Only read finished message payloads.
+const STEP_SQL = `SELECT step_type AS type, status,
   CASE WHEN status IN (${UNFINISHED_SQL}) THEN NULL ELSE step_payload END AS payload
-  FROM steps WHERE step_type IN (${MESSAGE_TYPES_SQL}) OR status IN (${UNFINISHED_SQL}) ORDER BY idx`
+  FROM steps WHERE idx = ?`
 const TAIL_CACHE_MAX = 64
 const RACY_MS = 2000
 const TAIL_RACY_MS = 20
 const FULL_SWEEP_MS = 5 * 60_000
 const FS_CONCURRENCY = 16
-const TAIL_BATCH_MAX = 256
 const WAL_MAGIC_LE = 0x377f0682
 const WAL_MAGIC_BE = 0x377f0683
 const WAL_VERSION = 3007000
@@ -170,14 +174,19 @@ export function antigravitySummaries(dataDir, ids) {
   return out
 }
 
+/** When a step was created, in milliseconds, or undefined when it has no time that a `Date` can hold. */
+function messageTimestamp(fields) {
+  const time = child(child(fields, 5), 1)
+  const timestamp = number(time, 1) * 1000 + Math.floor((number(time, 2) ?? 0) / 1e6)
+  return Number.isNaN(new Date(timestamp).getTime()) ? undefined : timestamp
+}
+
 function decodeMessage(id, context, row, payload) {
   const fields = wireFields(payload)
   const [role, blocks] = turn({ type: row.type, status: row.status, fields }) ?? []
   if (!blocks?.length) return undefined
-  const time = child(child(fields, 5), 1)
-  const seconds = number(time, 1)
-  if (seconds === undefined) return undefined
-  const timestamp = seconds * 1000 + Math.floor((number(time, 2) ?? 0) / 1e6)
+  const timestamp = messageTimestamp(fields)
+  if (timestamp === undefined) return undefined
   return { source: "antigravity", sessionId: id, role, timestamp, timestampSource: "message", date: new Date(timestamp).toISOString().slice(0, 10), blocks, ...(Object.keys(context).length && { context }) }
 }
 
@@ -186,7 +195,7 @@ function hasMessage(row, payload) {
   if (!MESSAGE_TYPES.has(row.type) || payload.length === 0) return false
   const fields = wireFields(payload)
   if (fields.length === 0) return false
-  if (number(child(child(fields, 5), 1), 1) === undefined) return false
+  if (messageTimestamp(fields) === undefined) return false
   if (row.type === USER_INPUT) return hasText(child(fields, 19), 2)
   if (row.type === SYSTEM_MESSAGE) return hasText(child(fields, 114), 1)
   if (row.type === PLANNER_RESPONSE) {
@@ -197,6 +206,12 @@ function hasMessage(row, payload) {
   return false
 }
 
+/** Each listed step, read when the caller gets to it. */
+function* readSteps(db, listed) {
+  const step = db.prepare(STEP_SQL)
+  for (const { idx } of listed) yield step.get(idx)
+}
+
 /** Read up to `limit` finished messages from one conversation using pre-fetched `context`. */
 export function readAntigravityHead(path, { context = {}, limit = 20, skipped } = {}) {
   const id = basename(path, ".db")
@@ -204,7 +219,7 @@ export function readAntigravityHead(path, { context = {}, limit = 20, skipped } 
   try {
     db = new DatabaseSync(path, { readOnly: true })
     const messages = []
-    for (const row of db.prepare(MESSAGE_STEPS_SQL).iterate()) {
+    for (const row of readSteps(db, db.prepare(MESSAGE_STEPS_SQL).iterate())) {
       if (UNFINISHED.has(row.status)) break
       const message = decodeMessage(id, context, row, row.payload ?? new Uint8Array())
       if (message) {
@@ -681,24 +696,12 @@ function finishedSummary(db, stopIdx) {
 
 function readTailMessages(db, id, context, lastIdx, cap) {
   const collected = []
-  let beforeIdx = lastIdx + 1
-  let batchSize = Math.min(Math.max(cap * 2, 32), TAIL_BATCH_MAX)
-  const stmt = db.prepare(
-    `SELECT idx, step_type AS type, status, step_payload AS payload FROM steps WHERE idx < ? AND step_type IN (${MESSAGE_TYPES_SQL}) AND length(step_payload) > 0 ORDER BY idx DESC LIMIT ?`,
-  )
-  while (collected.length < cap) {
-    const rows = stmt.all(beforeIdx, batchSize)
-    if (rows.length === 0) break
-    for (const row of rows) {
-      const message = decodeMessage(id, context, row, row.payload ?? new Uint8Array())
-      if (message) {
-        collected.push(message)
-        if (collected.length === cap) break
-      }
+  for (const row of readSteps(db, db.prepare(TAIL_STEPS_SQL).iterate(lastIdx))) {
+    const message = decodeMessage(id, context, row, row.payload ?? new Uint8Array())
+    if (message) {
+      collected.push(message)
+      if (collected.length === cap) break
     }
-    if (collected.length === cap || rows.length < batchSize) break
-    beforeIdx = rows.at(-1).idx
-    batchSize = Math.min(batchSize * 2, TAIL_BATCH_MAX)
   }
   collected.reverse()
   return collected
@@ -734,7 +737,7 @@ export function antigravitySource(dataDir, { fullSweepMs = FULL_SWEEP_MS } = {})
     const context = summary(dataDir, id)
     const db = new DatabaseSync(path, { readOnly: true })
     try {
-      for (const row of db.prepare(MESSAGE_STEPS_SQL).iterate()) {
+      for (const row of readSteps(db, db.prepare(MESSAGE_STEPS_SQL).iterate())) {
         if (UNFINISHED.has(row.status)) break
         const message = decodeMessage(id, context, row, row.payload ?? new Uint8Array())
         if (message) yield message
