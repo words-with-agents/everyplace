@@ -553,9 +553,10 @@ export function sessionSearch({ project, home = homedir(), env = process.env, ca
         const { excerpt } = stmts.snippet.get(BigInt(id), phrase)
         const link = source === "t3" ? threadLink({ environmentId, threadId: session }) : source + ":" + session
         // A snippet with a very long word can be huge, and V8 keeps all of it alive while a slice
-        // is in use. `structuredClone` copies it and keeps a surrogate that the cut left alone.
+        // is in use. A UTF-16 buffer forces a copy and preserves lone surrogates.
         const short = excerpt.slice(0, 640)
-        matches.push({ source, link, turn, event, at, excerpt: excerpt.length > 4096 ? structuredClone(short) : short, tools: JSON.parse(tools) })
+        const text = excerpt.length > 4096 ? Buffer.from(short, "utf16le").toString("utf16le") : short
+        matches.push({ source, link, turn, event, at, excerpt: text, tools: JSON.parse(tools) })
         if (matches.length === limit) break
       }
       if (inWriteTx) {
