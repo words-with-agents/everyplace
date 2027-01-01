@@ -576,6 +576,7 @@ async function readOne(invoke, target, input, step, subject) {
 
 // What an online service answered goes through the same checks as what a local connection answers.
 function serviceReply(name, tool, answer) {
+  if (!isRecord(answer)) throw new UnreadableAnswer()
   if (["done", "failed"].includes(answer.status)) {
     if (!isRecord(answer.result)) throw new UnreadableAnswer()
     const { content, structuredContent } = answer.result
