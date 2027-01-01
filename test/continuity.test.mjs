@@ -90,3 +90,15 @@ test("watch skips low usage, supersedes pending work and validates cached excerp
   assert.equal(updated.prepared.text, "user: updated")
   assert.equal((await output.next()).done, true)
 })
+
+test("watch reads a snapshot with U+2028 and U+2029 in a message as one line", { timeout: 10000 }, t => {
+  const { cwd, env } = setup(t)
+  const text = "before\u2028middle\u2029after"
+  const { stdout } = spawnSync(process.execPath, [bin, "context", "--watch"], { cwd, env, encoding: "utf8", input: JSON.stringify({
+    provider: "local", model: "model", sessionId: "session", nativeId: "native",
+    windowTokens: 100000, estimatedTokens: 70000, messages: [{ role: "user", text }],
+  }) + "\n" })
+  const { state, prepared } = JSON.parse(stdout)
+  assert.equal(state, "ready")
+  assert.equal(prepared.text, "user: " + text)
+})

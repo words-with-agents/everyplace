@@ -3,7 +3,7 @@
  * immediately, including requests that arrive before a command is acknowledged.
  * A lost reply leaves command ownership uncertain, so close on timeout.
  */
-import { createInterface } from "node:readline"
+import { jsonLines } from "./json-lines.js"
 import { launchProcess, object, string, type EventQueue, type InspectOptions } from "./shared.js"
 
 export type Frame = Record<string, unknown>
@@ -28,7 +28,7 @@ export function stdioRpc(options: InspectOptions, provider: "pi" | "muse", args:
     process.child.stdin.write(JSON.stringify(frame) + "\n")
   }
   void process.spawned.catch(fail)
-  const lines = createInterface({ input: process.child.stdout, crlfDelay: Infinity })
+  const lines = jsonLines(process.child.stdout)
   lines.on("error", fail)
   lines.on("close", () => fail(new Error(`${provider} disconnected`)))
   lines.on("line", line => {
