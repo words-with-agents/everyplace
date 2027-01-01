@@ -36,8 +36,9 @@ export function upgradeResponses(
   })
 
   let pending = true
+  let deadlineStatus = 504
   const timer = setTimeout(() => {
-    settle(504)
+    settle(deadlineStatus)
     upstream.destroy()
   }, timeoutMs)
   function settle(status: number) {
@@ -59,7 +60,8 @@ export function upgradeResponses(
       const body = new Response(Readable.toWeb(response) as ReadableStream<Uint8Array>, {
         status, headers: { "content-type": "application/json" },
       })
-      // A stalled body must not outlast the handshake timer, which would turn this 429 into a 504.
+      // The deadline can interrupt a late body, but the pool still needs the 429 for cooldown.
+      deadlineStatus = 429
       await discardLimitResponse(body, options.onLimit, AbortSignal.timeout(Math.min(200, Math.max(1, Math.floor(timeoutMs / 2)))))
     }
     response.destroy()

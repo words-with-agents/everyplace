@@ -318,7 +318,7 @@ test("honors upstream errors and deadlines, refusing redirects and invalid upgra
   assert.equal(attempts.length, cases.length + 1)
 })
 
-async function rejectedByPool(t: TestContext, timeoutMs: number, reply: string) {
+async function rejectedByPool(t: TestContext, timeoutMs: number, reply: string, delayMs = 0) {
   const dir = mkdtempSync(join(tmpdir(), "websocket-limit-"))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   writeFileSync(join(dir, "codex-a.json"), JSON.stringify({
@@ -335,7 +335,9 @@ async function rejectedByPool(t: TestContext, timeoutMs: number, reply: string) 
   const closed = new Promise<void>(resolve => mock.once("upgrade", (_, peer) => {
     t.after(() => { peer.destroy() })
     // The server side stays half open, so the proxy closing its socket arrives as "end".
-    peer.once("end", resolve).resume().write(reply)
+    peer.once("end", resolve).resume()
+    if (delayMs) setTimeout(() => peer.write(reply), delayMs)
+    else peer.write(reply)
   }))
   const url = await listen(t, createTeleproxy(config, () => {}))
   const started = performance.now()
@@ -362,6 +364,13 @@ for (const timeoutMs of [3000, 100]) {
     assert.equal(account.usageBlockedUntil, undefined)
   })
 }
+
+test("late 429 headers still trigger cooldown when the handshake deadline interrupts the body", { timeout: 5000 }, async t => {
+  const { response, account } = await rejectedByPool(t, 500,
+    "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{", 400)
+  assert.equal(response.statusCode, 429)
+  assert.ok(account.blockedUntil > Date.now())
+})
 
 test("a complete 429 body still records the exact reset time", { timeout: 5000 }, async t => {
   const reset = Math.floor(Date.now() / 1000) + 86_400
