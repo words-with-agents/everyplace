@@ -638,12 +638,16 @@ test("one malformed Claude MCP entry is reported and the other servers are still
   const expected = await inventory()
   assert.deepEqual(doctorMcp(home).claude, { configured: 4, executor: 1 })
   for (const scope of [config, config.projects[join(home, "repo")]]) {
-    for (const bad of [null, 42, "text", [], { env: { TOKEN: { toString: null } } }]) {
+    for (const bad of [null, 42, "text", [], { type: { toString: null }, url: "https://example.com/mcp" }, { env: { TOKEN: { toString: null } } }]) {
       scope.mcpServers.bad = bad
       writeFileSync(file, JSON.stringify(config))
       const report = await inventory()
       assert.deepEqual(report.mcp, expected.mcp)
       assert.deepEqual(report.problems, [...expected.problems, "~/.claude.json has an invalid MCP server"])
+      const { code, text } = await run(env, "migrate")
+      assert.equal(code, 0)
+      assert.match(text, /claude-code user linear/)
+      assert.match(text, /has an invalid MCP server/)
       // The doctor counts only the user's servers, and a count it cannot trust is unknown.
       assert.deepEqual(doctorMcp(home).claude, scope === config ? null : { configured: 4, executor: 1 })
     }

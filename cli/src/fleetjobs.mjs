@@ -157,22 +157,22 @@ function cloneFileSummary(source) {
   return out
 }
 
-function addLines(fileSummary, text, minEndedAt = -Infinity) {
+function addLines(fileSummary, text, minEndedAt = -Infinity, maxEndedAt = Infinity) {
   let start = 0
   for (let nl = text.indexOf("\n"); nl !== -1; nl = text.indexOf("\n", start)) {
     const row = parseFinishedLine(text.slice(start, nl))
-    if (row && row.endedAt >= minEndedAt) addRow(fileSummary, row)
+    if (row && row.endedAt >= minEndedAt && row.endedAt <= maxEndedAt) addRow(fileSummary, row)
     start = nl + 1
   }
   if (start < text.length) {
     const row = parseFinishedLine(text.slice(start))
-    if (row && row.endedAt >= minEndedAt) addRow(fileSummary, row)
+    if (row && row.endedAt >= minEndedAt && row.endedAt <= maxEndedAt) addRow(fileSummary, row)
   }
 }
 
-function readFinished(file, minEndedAt = -Infinity) {
+function readFinished(file, minEndedAt = -Infinity, maxEndedAt = Infinity) {
   const fileSummary = newFileSummary()
-  addLines(fileSummary, readFileSync(file, "utf8"), minEndedAt)
+  addLines(fileSummary, readFileSync(file, "utf8"), minEndedAt, maxEndedAt)
   return fileSummary
 }
 
@@ -226,7 +226,9 @@ function readActive(file) {
 
 // Status only includes ten minutes of completions. Rotated logs are immutable.
 const rolled = new Map()
-function scanHistory(dir, since, names) {
+function scanHistory(dir, since, names, now) {
+  const until = now + 10 * 60_000 // Allow ten minutes of clock skew.
+  const untilDayStart = utcDayStart(until)
   const sinceDayStart = utcDayStart(since)
   const days = new Map()
   const projects = new Map()
@@ -242,11 +244,12 @@ function scanHistory(dir, since, names) {
       keep.add(file)
       rolled.set(file, cached)
     }
-    // A non-midnight cutoff can split one UTC day bucket; re-filter just that file.
-    const fileSummary = since !== sinceDayStart && cached.days.has(sinceDayStart)
-      ? readFinished(file, since) : cached
+    // Re-filter only files where a cutoff splits a cached day. Keep caches independent of the report time.
+    const splitStart = since !== sinceDayStart && cached.days.has(sinceDayStart)
+    const splitEnd = cached.days.get(untilDayStart)?.recent[0]?.endedAt > until
+    const fileSummary = splitStart || splitEnd ? readFinished(file, since, until) : cached
     for (const [dayStart, bucket] of fileSummary.days) {
-      if (dayStart < sinceDayStart) continue
+      if (dayStart < sinceDayStart || dayStart > untilDayStart) continue
       for (const [lane, t] of bucket.lanes) {
         const key = bucket.day + lane
         const dst = days.get(key)
@@ -303,7 +306,7 @@ function scanHistory(dir, since, names) {
   }
 }
 
-export function jobHistory(dir, since) {
+export function jobHistory(dir, since, now = Date.now()) {
   const active = join(dir, "jobs.jsonl")
   const identity = () => {
     const info = statSync(active, { throwIfNoEntry: false })
@@ -313,7 +316,7 @@ export function jobHistory(dir, since) {
     try {
       const before = identity()
       const names = statSync(dir, { throwIfNoEntry: false }) ? readdirSync(dir) : []
-      const result = scanHistory(dir, since, names)
+      const result = scanHistory(dir, since, names, now)
       if (before === identity()) return result
     } catch (error) {
       if (error.code !== "ENOENT") throw error
@@ -329,6 +332,6 @@ export async function jobReport(home, env, now = Date.now()) {
     ...summary(job), estimateMs: job.estimate == null ? undefined : ms(job.estimate),
   }))
   const dir = join(env.FLEETJOBS_DIR ?? join(home, ".local/state/fleetjobs"), "log")
-  const { recent, days, projects } = jobHistory(dir, Date.parse(utcDay(now)) - 6 * DAY_MS)
+  const { recent, days, projects } = jobHistory(dir, Date.parse(utcDay(now)) - 6 * DAY_MS, now)
   return { reportedAt: now, queue, liveCount: live.length, recent, days, projects }
 }

@@ -78,7 +78,8 @@ export function claudeServers(home, show, problems, env, checkPortable) {
   return scopes.flatMap(([scope, servers]) =>
     Object.entries(servers ?? {}).flatMap(([name, server]) => {
       try {
-        if (isRecord(server)) return [describeServer("claude-code", scope, name, server, checkPortable)]
+        if (isRecord(server) && (server.type === undefined || typeof server.type === "string"))
+          return [describeServer("claude-code", scope, name, server, checkPortable)]
       } catch {
         // A malformed nested value can fail string conversion.
       }

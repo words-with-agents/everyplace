@@ -275,6 +275,8 @@ test("skips log lines that hold no finished job object", t => {
   const bad = [
     null, 42, "text", [], noAttempts,
     { ...job, lane: { toString: null } }, { ...job, lane: "unknown" }, { ...job, lane: undefined },
+    { ...job, submittedAt: now - 10_000, startedAt: now - 2000, endedAt: now },
+    { ...job, endedAt: end + 601 },
     { ...job, submittedAt: -1 },
     { ...job, endedAt: 10_000_000_000_000 },
     { ...job, submittedAt: undefined }, { ...job, submittedAt: null }, { ...job, submittedAt: -10_000_000_000_000 },
@@ -284,8 +286,10 @@ test("skips log lines that hold no finished job object", t => {
   ].map(row => JSON.stringify(row))
   writeFileSync(join(dir, "jobs.jsonl"), [...bad, good].join("\n") + "\nnull")
   writeFileSync(join(dir, `jobs.jsonl.${end}-1`), [good, ...bad].join("\n"))
-  const { recent, days } = jobHistory(dir, 0)
+  const { recent, days } = jobHistory(dir, 0, now)
   assert.equal(recent.length, 2)
   assert.deepEqual(days.map(day => [day.runMs, day.waitMs]), [[4000, 16000]])
   assert.deepEqual(days.map(day => [day.count, day.failed, day.retried]), [[2, 2, 2]])
+  // Both cached logs now include the near-future job, but still exclude millisecond timestamps.
+  assert.equal(jobHistory(dir, 0, now + 1000).recent.length, 4)
 })
