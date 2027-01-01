@@ -137,7 +137,12 @@ function copyRows(source, schema) {
     // An optional reference to a row that is not in yet is filled in after every insert.
     const later = new Set(foreignKeys(check, to).filter(fk => !fk.required && sorted.findIndex(plan => plan.to === fk.table) >= position).map(fk => fk.column))
     counts[to] = 0
-    for (const row of source.prepare(`SELECT * FROM "${from}"`).iterate()) {
+    // Node 24.15 truncates SQLite text at the first NUL. Escape text inside SQLite
+    // before reading it, leaving blobs, numbers and NULL in their native types.
+    const fields = present.map(column =>
+      `CASE typeof("${column}") WHEN 'text' THEN json_quote("${column}") ELSE "${column}" END AS "${column}"`)
+    for (const row of source.prepare(`SELECT ${fields.join(", ")} FROM "${from}"`).iterate()) {
+      for (const column of present) if (typeof row[column] === "string") row[column] = JSON.parse(row[column])
       counts[to]++
       const where = () => {
         if (!key.length) throw new Error(`"${to}" has no primary key to update a copied row.`)
