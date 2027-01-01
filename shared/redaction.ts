@@ -3,16 +3,28 @@ export const SENSITIVE_FILE = /^(\.env(\..+)?|\.npmrc|\.netrc|\.pgpass|id_(rsa|d
 export const PRIVATE_KEY = /-----BEGIN [A-Z ]*PRIVATE KEY-----/
 
 // Block likely secrets and account identifiers from skill exports and connection labels.
-const SECRET_CASE_SENSITIVE = /-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk|rk|pk)-[A-Za-z0-9_-]{20,}|\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{30,}|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bAKIA[0-9A-Z]{16}\b|\bAIza[0-9A-Za-z_-]{35}\b|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/
+const SECRET_CASE_SENSITIVE = /-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk|rk|pk)-[A-Za-z0-9_-]{20,}|\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{30,}|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bAKIA[0-9A-Z]{16}\b|\bAIza[0-9A-Za-z_-]{35}\b/
+// A JWT is matched in two steps: the header takes its whole run of characters, so a run is read once however many times it holds "eyJ".
+const JWT_HEADER = /\beyJ[A-Za-z0-9_-]{10,}/g
+const JWT_REST = /\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/y
 const SECRET_CASE_INSENSITIVE = /\bep_(?:[a-f0-9-]{72}|[A-Za-z]{64})\b|\bacc_[a-z0-9_-]{8,}|\bbearer\s+[A-Za-z0-9._~+/-]{20,}|\b(?:api[_-]?key|secret|token|password|passwd)\b["']?\s*[:=]\s*["']?[^\s"'$<{]{8,}|[?&](?:token|key|secret|access_token|api_key|connection)=[^&\s"'${]{6,}|\baccount[_-]?id\b["']?\s*[:=]\s*["']?[\w-]{6,}/i
 
 // Serialized JSON writes a line break, a tab or a quote as a backslash and a character, which hides where a word starts or a value ends.
 const JSON_ESCAPE = /(?<!\\)\\+(?:([bfnrt]|u00[01][0-9a-fA-F])|")/g
-// Every branch above requires one of these substrings verbatim because JSON_ESCAPE only emits " " or '"'.
+// Every pattern above requires one of these substrings verbatim because JSON_ESCAPE only emits " " or '"'.
 const SECRET_TRIGGER = /KEY-----|(?:sk|rk|pk)-[A-Za-z0-9_-]{20}|(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{30}|xox[abprs]-[A-Za-z0-9-]{10}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|eyJ[A-Za-z0-9_-]{10}|ep_(?:[a-f0-9-]{72}|[A-Za-z]{64})|acc_[a-z0-9_-]{8}|bearer|api[_-]?key|secret|token|passw|key=|connection=|account[_-]?id/gi
 const MAX_WINDOW = 8192
 
-const looksSecret = (text: string) => SECRET_CASE_SENSITIVE.test(text) || SECRET_CASE_INSENSITIVE.test(text)
+function hasJwt(text: string) {
+  JWT_HEADER.lastIndex = 0
+  while (JWT_HEADER.test(text)) {
+    JWT_REST.lastIndex = JWT_HEADER.lastIndex
+    if (JWT_REST.test(text)) return true
+  }
+  return false
+}
+
+const looksSecret = (text: string) => SECRET_CASE_SENSITIVE.test(text) || hasJwt(text) || SECRET_CASE_INSENSITIVE.test(text)
 const unescapeJson = (text: string) => text.replace(JSON_ESCAPE, (_, space) => (space ? " " : '"'))
 const isWord = (c: number) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95
 const isPrivateKeyPrefix = (c: number) =>
