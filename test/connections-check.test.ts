@@ -587,6 +587,15 @@ test("a malformed config.toml fails with a fixed message that never quotes the s
   await assert.rejects(main(["connections", "login", "google_calendar"], { env, log: () => {} }), (error: Error) => fixed.test(error.message))
 })
 
+test("a 64-bit integer in config.toml does not make its servers unreadable", () => {
+  const text = `[mcp_servers.docs]
+url = "https://docs.example/mcp"
+startup_timeout_sec = 30
+limit = 9223372036854775807
+`
+  assert.deepEqual({ ...serversIn(text).docs }, { url: "https://docs.example/mcp", startup_timeout_sec: 30, limit: 9223372036854775807n })
+})
+
 test("offline access is appended to the address Codex printed without reserialising it", () => {
   const printed = "https://accounts.google.com/o/oauth2/v2/auth?client_id=a%2Bb&redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fcb&scope=x+y&state=s~1*"
   assert.equal(offline(printed), printed + "&access_type=offline&prompt=consent")

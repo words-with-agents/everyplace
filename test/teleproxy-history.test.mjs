@@ -56,6 +56,23 @@ test("notes early window resets, state and plan changes, and pages events", (t) 
   assert.equal(readEvents(db).length, 3)
 })
 
+test("a failed quota read keeps the last known plan, and a real upgrade is still an event", (t) => {
+  const db = openHistory(folder(t))
+  t.after(() => db.close())
+  const failed = { state: "unavailable", plan: undefined, session: null, week: null, credits: null }
+  const reports = [{}, failed, { ...failed, plan: null }, {}, failed, { plan: "pro" }]
+  for (const [hours, patch] of reports.entries()) recordReport(db, [account(patch)], { now: T0 + hours * HOUR })
+  const plans = readEvents(db).filter(e => e.kind === "plan_changed")
+  assert.deepEqual(plans.map(e => e.at), [T0 + 5 * HOUR])
+  // The hourly rows still say that the plan was unknown.
+  assert.deepEqual(readHistory(db, { to: T0 + DAY }).map(r => r.plan), ["plus", null, null, "plus", null, "pro"])
+  // The first plan an account reports is not a change.
+  const other = "b".repeat(32)
+  recordReport(db, [account({ id: other, ...failed })], { now: T0 })
+  recordReport(db, [account({ id: other })], { now: T0 + HOUR })
+  assert.deepEqual(readEvents(db, { account: other }).map(e => e.kind), ["state_changed"])
+})
+
 test("folds hourly rows older than 90 days into days and keeps events", (t) => {
   const db = openHistory(folder(t))
   t.after(() => db.close())
