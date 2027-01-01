@@ -227,7 +227,8 @@ function readActive(file) {
 // Status only includes ten minutes of completions. Rotated logs are immutable.
 const rolled = new Map()
 function scanHistory(dir, since, names, now) {
-  const until = now + 10 * 60_000 // Allow ten minutes of clock skew.
+  // Allow ten minutes of clock skew within the current UTC day.
+  const until = Math.min(now + 10 * 60_000, utcDayStart(now) + DAY_MS - 1)
   const untilDayStart = utcDayStart(until)
   const sinceDayStart = utcDayStart(since)
   const days = new Map()
