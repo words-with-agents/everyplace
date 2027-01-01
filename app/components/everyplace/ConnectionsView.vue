@@ -4,7 +4,7 @@ import LoadError from "./LoadError.vue"
 import { isLandingfolioMcp } from "~~/shared/connection-url"
 import { claudeConnector } from "~~/shared/chat"
 import { connectionConfig, logoStyle, searchCatalog, type CatalogApp } from "~/utils/connection-catalog"
-import { availableConnectionApps, canRecordDirectRead, connectionRows, inventoryDisplay, connectionHost as host, indexCatalog, linkedConnection, matchesConnection, recordDirectRead, type ConnectionInventoryApp, type ConnectionRow } from "~/utils/connection-migration"
+import { availableConnectionApps, canRecordDirectRead, connectionRows, connectionSearchIndex, filterConnections, inventoryDisplay, connectionHost as host, indexCatalog, linkedConnection, recordDirectRead, type ConnectionInventoryApp, type ConnectionRow } from "~/utils/connection-migration"
 import AgentMatrix from "./AgentMatrix.vue"
 import PluginTargets from "./PluginTargets.vue"
 import ConnectionAccountStatus from "./ConnectionAccountStatus.vue"
@@ -43,7 +43,8 @@ const term = computed(() => query.value.trim())
 const hasInventory = computed(() => !!inventory.value.length)
 const current = computed(() => props.workspace.machines.filter((m) => m.revision >= props.workspace.revision).length)
 
-const filtered = computed(() => term.value ? rows.value.filter(row => matchesConnection(row, term.value)) : rows.value)
+const searchIndex = computed(() => connectionSearchIndex(rows.value))
+const filtered = computed(() => term.value ? filterConnections(rows.value, searchIndex.value, term.value) : rows.value)
 const rowId = (row: ConnectionRow<Item>) => row.app?.slug ?? row.items[0]!.id
 const rowName = (row: ConnectionRow<Item>) => row.app?.name ?? row.items[0]!.name
 const selectedId = ref(props.itemId)
