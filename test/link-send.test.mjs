@@ -330,7 +330,7 @@ test("a send canceled before its command starts delivers nothing and frees the s
   ]
   for (const { result, ...session } of cases) {
     const before = calls().length
-    for (const step of ["entry", "follow"]) {
+    for (const step of ["entry", "follow", "timeout"]) {
       const request = new AbortController()
       let started = 0
       let stopped = 0
@@ -340,9 +340,10 @@ test("a send canceled before its command starts delivers nothing and frees the s
           return session
         },
         // T3 does not wait for the transcript, so the abort comes before the first await.
-        follow() {
+        follow(_id, turn) {
           started++
-          if (step === "follow") request.abort()
+          if (step === "timeout") turn.finish("timeout")
+          request.abort()
           return Promise.resolve({ settle() {}, stop: () => stopped++ })
         },
       }

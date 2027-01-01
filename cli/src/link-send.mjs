@@ -200,12 +200,10 @@ export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs
     const turn = {
       following: undefined,
       receipt: receipt.promise,
-      /** Takes the transcript once `read` has it. A turn that ended first stops following at once. */
-      follow(read) {
-        read.then((following) => {
-          turn.following = following
-          if (phase === "done") following.stop()
-        }, () => turn.finish("not_found"))
+      /** Takes the transcript when it is ready. A turn that ended first stops following at once. */
+      follow(following) {
+        turn.following = following
+        if (phase === "done") following.stop()
       },
       see(message) {
         if (phase === "done") return undefined
@@ -282,14 +280,14 @@ export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs
       checkCanceled(ctx.signal)
       if (how.via === "t3") {
         // T3 writes the transcript itself, so the message does not wait for a read that takes seconds on a long one.
-        turn.follow(sessions.follow(session.id, turn, { since: Date.now() - 1000 }))
+        sessions.follow(session.id, turn, { since: Date.now() - 1000 }).then(turn.follow, () => turn.finish("not_found"))
         const code = await runT3(session.t3.threadId, text, ctx.signal)
         call.annotate({ exitCode: code ?? -1 })
         if (code !== 0) throw refuse("adapter_failed", "T3 Code did not take the message.")
         call.end()
         return { accepted: true, via: "t3", threadId: session.t3.threadId }
       }
-      turn.following = await sessions.follow(session.id, turn)
+      turn.follow(await sessions.follow(session.id, turn))
       const native = session.id.slice(how.via.length + 1)
       const [command, args] = how.via === "claude"
         ? [claudeResume(session.path).command, ["-p", "--resume", native, ...(grant.ownerTools ? [OWNER_TOOLS] : [])]]
