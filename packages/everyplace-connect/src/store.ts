@@ -35,7 +35,11 @@ export interface Notice extends NewNotice {
 export type NoticeRow = Omit<Notice, "seq">
 
 /** Fields `update` may change. `undefined` leaves a field as it is, `null` clears it. */
-export type NoticePatch = Partial<Pick<Notice, "status" | "via" | "session" | "ackedAt" | "takenAt" | "takenBy" | "declined">>
+export type NoticePatch = Partial<Pick<Notice, "status" | "via" | "session" | "ackedAt" | "takenAt" | "takenBy" | "declined">> & {
+  /** On first-claim rollback, atomically cancel decisions with a newer answer for the same subject and session.
+   * SQL stores should use CASE WHEN EXISTS in the release UPDATE, setting cancelled and ackedAt together. */
+  cancelSupersededAt?: number
+}
 
 /** A filter every field of which must hold. Absent fields don't filter. */
 export interface Match {
@@ -243,7 +247,15 @@ export function memoryStore(): ConnectStore {
       for (const notice of changed) {
         const prevStatus = notice.status
         applyPatch(notice, patch)
-        if (patch.status !== undefined && patch.status !== prevStatus) {
+        if (patch.cancelSupersededAt !== undefined && notice.kind === "decision") {
+          const { dropId, version, questionId, actionId, session } = notice
+          const answers = of(notice.owner, { kinds: ["decision"], dropId, version, questionId, actionId, session })
+          if (answers.some((answer) => answer.seq > notice.seq)) {
+            notice.status = "cancelled"
+            notice.ackedAt = patch.cancelSupersededAt
+          }
+        }
+        if (notice.status !== prevStatus) {
           removeFromSet(byStatus, prevStatus, notice)
           removeFromSet(byOwnerStatus, `${notice.owner}\0${prevStatus}`, notice)
           addToSet(byStatus, notice.status, notice)

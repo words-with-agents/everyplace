@@ -188,8 +188,10 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
         // Guard against a newer claim by the same listener.
         const released = await store.update(owner, {
           ids: batch.map((notice) => notice.id), status: ["sent"], takenBy: listener, takenBefore: now,
-        }, { takenAt: retry ? now - RESEND_MS : RELEASED_FIRST, takenBy: null })
-        releasedId ??= released[0]?.id
+        }, retry
+          ? { takenAt: now - RESEND_MS, takenBy: null }
+          : { takenAt: RELEASED_FIRST, takenBy: null, cancelSupersededAt: now })
+        releasedId ??= released.find((notice) => notice.status === "sent")?.id
       }
       if (releasedId !== undefined) {
         wake(owner)

@@ -808,6 +808,31 @@ test("aborted claims notify the room and only undelivered decisions suppress a c
   assert.equal((await read(app, { after: 3 })).body.events.length, 2)
 })
 
+test("a changed answer during an aborted first claim replaces the original decision", async () => {
+  const controller = new AbortController()
+  const store = memoryStore()
+  const app = createConnectApp({
+    authenticate: () => "ada",
+    store: {
+      ...store,
+      async update(owner, match, patch) {
+        const updated = await store.update(owner, match, patch)
+        if (patch.takenBy === "first") {
+          assert.ok(await app.add(decision({ id: "changed" })))
+          controller.abort()
+        }
+        return updated
+      },
+    },
+  })
+  await app.add(decision({ id: "original" }))
+  const request = new Request(`${ORIGIN}/api/agent/feed?id=first&after=0`, { signal: controller.signal })
+  assert.equal((await app.feed(request)).status, 204)
+  assert.equal(await app.add(decision()), null)
+  const { body } = await read(app)
+  assert.deepEqual(body.events.map((event: { id: string }) => event.id), ["changed"])
+})
+
 test("aborting a retry after the previous holder says elsewhere keeps the decision pending", async () => {
   const controller = new AbortController()
   const store = memoryStore()
