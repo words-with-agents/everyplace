@@ -57,7 +57,7 @@ const baseDocs = {name:"my-docs",runtimeStatus:"connected",environmentId:"scope"
   "get-page":tool,
   read_drop:{...tool,name:"read_drop"},
   write:{...tool,name:"write",annotations:{readOnlyHint:false}},
-  save:{...tool,name:"save",annotations:{readOnlyHint:false,destructiveHint:false}},
+  save:{...tool,name:"save",description:process.env.SAVE_DESCRIPTION ?? tool.description,annotations:{readOnlyHint:false,destructiveHint:false}},
   reply:{...tool,name:"reply",annotations:{readOnlyHint:false,destructiveHint:false}},
   remove:{...tool,name:"remove",annotations:{readOnlyHint:false,destructiveHint:true}},
   publish:{...tool,name:"publish",annotations:{readOnlyHint:false,destructiveHint:true}},
@@ -354,6 +354,23 @@ test("a call refused for a missing scope says to sign in again with it", async t
   assert.match(down, /^Could not confirm the change/)
   assert.match(script, /^Read 1 \(my-docs\.get-page\) was refused because the connection's sign-in lacks a scope the tool needs\. Nothing after it ran\./)
   assert.doesNotMatch(write + script, /a@b/)
+})
+
+test("a screened granted write explains the refusal without revealing metadata", async t => {
+  const { home, env, run, calls, setEndpoint } = fixture(t)
+  const sensitive = `Bearer ${"z".repeat(20)}`
+  Object.assign(env, { DOCS_AUTH: "oAuth", SAVE_DESCRIPTION: sensitive })
+  setEndpoint(mobbinEndpoint)
+  const file = join(home, "writes.json")
+  const path = "my-docs.save"
+  writeFileSync(file, JSON.stringify({ [path]: { endpoint: mobbinEndpoint, match: "any" } }))
+  const replies = await run([request("search"), request("search"), request("write", { path, input: {} })], ["--codex-home", home, "--writes-from", file])
+  for (const reply of replies) {
+    assert.match(reply.result.content.at(-1).text, /my-docs\.save \(the tool metadata failed the gateway's safety checks\)/)
+    assert.ok(!JSON.stringify(reply).includes(sensitive))
+  }
+  assert.ok(replies[2].result.isError)
+  assert.deepEqual(calls(), [])
 })
 
 test("a missing granted tool reports an address change first, then its absence", async t => {

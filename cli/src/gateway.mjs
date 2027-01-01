@@ -399,7 +399,10 @@ function catalog(servers, paths, writes, refused) {
       }
       serverCache.set(name, screened)
     }
-    if (!screened) continue
+    if (!screened) {
+      if (grant) refused?.set(path, "the tool metadata failed the gateway's safety checks")
+      continue
+    }
     available.set(path, { server, name, ...screened, grant })
   }
   return available
