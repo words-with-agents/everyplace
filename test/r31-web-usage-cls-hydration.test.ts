@@ -96,10 +96,33 @@ test("the editor keeps its place while a body loads, and shows its footer and hi
   }
 })
 
+test("Home hydrates with the server quota before applying a reset that occurred in transit", async (t) => {
+  const reset = Date.now()
+  const account = { provider: "claude", state: "ready", checkedAt: reset - 1000, week: { left: 63, renews: reset }, models: [] }
+  const { default: Home } = await load<{ default: vue.ComponentOptions }>("components/everyplace/HomeView.vue", {
+    useNuxtApp: () => ({ isHydrating: true }),
+    useState: () => vue.ref(new Date(reset - 1)),
+    useClock: () => vue.ref(new Date(reset + 1)),
+    useRuntimeConfig: () => ({ public: {} }), useComputerScope: () => vue.ref(""),
+    useComputerSessions: () => ({ sessions: vue.ref([]), links: vue.ref(new Map()) }),
+    useLazyFetch: () => ({ data: vue.ref({ report: { machineId: "m1", accounts: [account] } }) }),
+  }, false)
+  const messages: string[] = []
+  Home.render = function () {
+    const state = (vue.getCurrentInstance() as unknown as { setupState: { quotaRows: { message: string }[] } }).setupState
+    messages.push(state.quotaRows[0]!.message)
+    return vue.h("div")
+  }
+  mount(t, () => vue.h(Home, { workspace: workspace(), views: ["home", "teleproxy"] }))
+  await vue.nextTick()
+  assert.deepEqual(messages, ["63% left", "Updating"])
+})
+
 test("the server sends Home with its quotas, and without them when they can't be read", async () => {
   const report = { machineId: "m1", accounts: [{ id: "a", provider: "claude", name: "Work", state: "ready", checkedAt: Date.now(), week: { left: 63, renews: null }, models: [] }] }
   const home = async (reply: object | undefined) => {
     const Home = component("HomeView.vue", {
+      useState: (_: string, init: () => Date) => vue.ref(init()),
       useRuntimeConfig: () => ({ public: {} }), useClock: () => vue.ref(new Date()), useComputerScope: () => vue.ref(""),
       useComputerSessions: () => ({ sessions: vue.ref([]), links: vue.ref(new Map()) }), injectHead: () => ({}), prioritizeText() {},
       defineAsyncComponent: vue.defineAsyncComponent,
