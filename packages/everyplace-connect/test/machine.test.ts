@@ -753,8 +753,8 @@ test("a wake whose queue can't be saved is not acknowledged until a later save w
   assert.match(connect.status()[0].error!, /ENOSPC/)
 
   disk.limit = Infinity
-  await until(() => acks.length === 2)
-  assert.ok(reads.length >= 2)
+  // Recovery flushes queued acknowledgements before the next feed request.
+  await until(() => acks.length === 2 && reads.length >= 2)
   assert.deepEqual(acks.map(({ id, status }) => [id, status]).toSorted(), [["a", "queued"], ["b", "queued"]])
   assert.deepEqual(read().queue.map((entry) => entry.event.id).toSorted(), ["a", "b"])
   assert.deepEqual(sent, [])
