@@ -689,6 +689,126 @@ test("a feed request aborted while checking room connections ends at once withou
   assert.equal((await pending).status, 204)
 })
 
+/** How many of ada's reads the app would wake during `run`. They are private, so this watches the lookup. */
+async function readersWoken(run: () => Promise<unknown>) {
+  const { get } = Map.prototype
+  let woken = 0
+  const spy = mock.method(Map.prototype, "get", function (this: Map<unknown, unknown>, key: unknown) {
+    const value: unknown = get.call(this, key)
+    if (key === "ada" && value instanceof Set) for (const one of value) if (typeof one === "function") woken++
+    return value
+  })
+  try {
+    await run()
+  } finally {
+    spy.mock.restore()
+  }
+  return woken
+}
+
+for (const sockets of [0, 1]) {
+  test(`an event added while a read counts ${sockets} open sockets wakes it at once and leaves no listener`, async () => {
+    const { channel } = fakeChannel()
+    let checks = 0
+    const { app } = setup({
+      channel: {
+        ...channel,
+        async connections() {
+          if (++checks === 1) await app.add(comment("m1"))
+          return sockets
+        },
+      },
+    })
+    let settled: Awaited<ReturnType<typeof read>> | undefined
+    const pending = read(app, { wait: 1 }).then((result) => (settled = result))
+    // The clock never moves here, so only the event itself can end the read.
+    await flush()
+    const early = settled
+    await advance(1000)
+    await pending
+    assert.equal(early?.status, 200)
+    assert.deepEqual(early.body.events.map((event: { messageId: string }) => event.messageId), ["m1"])
+    assert.equal(checks, 1)
+    assert.equal(await readersWoken(() => app.add(comment("m2"))), 0)
+  })
+}
+
+test("an event added while a read claims from the store wakes it at once", async () => {
+  const store = memoryStore()
+  let finds = 0
+  const late: ConnectStore = {
+    ...store,
+    async find(...args) {
+      const found = await store.find(...args)
+      if (++finds === 1) await app.add(comment("m1"))
+      return found
+    },
+  }
+  const app = createConnectApp({ store: late, authenticate: () => "ada" })
+  let status = 0
+  const pending = read(app, { wait: 1 }).then((result) => (status = result.status))
+  await flush()
+  const early = status
+  await advance(1000)
+  await pending
+  assert.equal(early, 200)
+})
+
+test("a read aborted as an event arrives leaves the event for the next read", async () => {
+  const { channel } = fakeChannel()
+  const controller = new AbortController()
+  let checks = 0
+  const { app } = setup({
+    channel: {
+      ...channel,
+      async connections() {
+        if (++checks === 1) {
+          await app.add(comment("m1"))
+          controller.abort()
+        }
+        return 1
+      },
+    },
+  })
+  const request = new Request(`${ORIGIN}/api/agent/feed?after=0&wait=10`, { headers: { authorization: "Bearer ada" }, signal: controller.signal })
+  assert.equal((await app.feed(request)).status, 204)
+  assert.equal((await read(app)).body.events.length, 1)
+})
+
+test("a read that is waiting is heard, and none is left once it answers, times out, is aborted or fails", async () => {
+  const { channel } = fakeChannel()
+  let broken = false
+  const { app } = setup({
+    channel: {
+      ...channel,
+      connections() {
+        if (broken) throw new Error("room is down")
+        return 1
+      },
+    },
+  })
+  const waiting = read(app, { wait: 5 })
+  await flush()
+  assert.equal(await readersWoken(() => app.add(comment("m1"))), 1)
+  assert.equal((await waiting).status, 200)
+
+  const silent = read(app, { wait: 1, after: 1 })
+  await flush()
+  await advance(1000)
+  assert.equal((await silent).status, 204)
+
+  const controller = new AbortController()
+  const aborted = app.feed(new Request(`${ORIGIN}/api/agent/feed?after=1&wait=5`, { headers: { authorization: "Bearer ada" }, signal: controller.signal }))
+  await flush()
+  controller.abort()
+  assert.equal((await aborted).status, 204)
+
+  broken = true
+  await assert.rejects(read(app, { wait: 5, after: 1 }), /room is down/)
+  broken = false
+  assert.equal(await readersWoken(() => app.add(comment("m2"))), 0)
+})
+
 test("normal acks take a single store update with zero find calls", async () => {
   const { app, calls } = setup()
   const { id } = (await app.add(comment("m1")))!

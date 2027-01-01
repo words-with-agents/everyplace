@@ -286,6 +286,9 @@ class StreamTranslator {
       this.#close(lane)
     }
     lane.done = true
+    // The queued ops hold what is left to send, and lanes live until the stream ends.
+    lane.text = ""
+    lane.signature = ""
   }
 
   #complete(reply: Payload): void {

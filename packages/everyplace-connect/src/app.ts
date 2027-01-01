@@ -132,22 +132,29 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
   const waiters = new Map<string, Set<() => void>>()
   const wake = (owner: string) => waiters.get(owner)?.forEach((done) => done())
 
+  /** Calls `woke` on each wake of the owner, until the returned function is called. */
+  function onWake(owner: string, woke: () => void) {
+    const mine = waiters.get(owner) ?? new Set()
+    waiters.set(owner, mine)
+    mine.add(woke)
+    return () => {
+      mine.delete(woke)
+      if (!mine.size) waiters.delete(owner)
+    }
+  }
+
   function nap(owner: string, ms: number, signal: AbortSignal) {
     if (signal.aborted) return Promise.resolve(false)
     return new Promise<boolean>((resolve) => {
-      const mine = waiters.get(owner) ?? new Set()
-      waiters.set(owner, mine)
       const finish = (woken: boolean) => {
         clearTimeout(timer)
-        mine.delete(woke)
-        if (!mine.size) waiters.delete(owner)
+        off()
         signal.removeEventListener("abort", slept)
         resolve(woken)
       }
-      const woke = () => finish(true)
+      const off = onWake(owner, () => finish(true))
       const slept = () => finish(false)
       const timer = setTimeout(slept, ms)
-      mine.add(woke)
       signal.addEventListener("abort", slept)
     })
   }
@@ -221,12 +228,26 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
       const until = Date.now() + wait * 1000
       let recheckMs = RECHECK_MS
       for (;;) {
-        const events = await take(owner, listener, after, mayStart)
-        if (events.length) return Response.json({ events: events.map(toEvent), cursor: Math.max(after, events.at(-1)!.seq) }, { headers })
-        const left = until - Date.now()
-        if (left <= 0 || request.signal.aborted) return new Response(null, { status: 204, headers })
-        // With a socket open, the room tells the machine about events other workers add, so only this process's wake counts.
-        const pushed = (await connections(owner)) > 0
+        let left: number
+        let pushed: boolean
+        // An event can arrive after `take` looked and before the nap starts, so wakes count from here.
+        let changed = false
+        const off = onWake(owner, () => { changed = true })
+        try {
+          const events = await take(owner, listener, after, mayStart)
+          if (events.length) return Response.json({ events: events.map(toEvent), cursor: Math.max(after, events.at(-1)!.seq) }, { headers })
+          left = until - Date.now()
+          if (left <= 0 || request.signal.aborted) return new Response(null, { status: 204, headers })
+          // With a socket open, the room tells the machine about events other workers add, so only this process's wake counts.
+          pushed = (await connections(owner)) > 0
+        } finally {
+          off()
+        }
+        // An aborted read must not take the event: nobody would get it until it is resent.
+        if (changed && !request.signal.aborted) {
+          recheckMs = RECHECK_MS
+          continue
+        }
         const woken = await nap(owner, pushed ? left : Math.min(left, recheckMs), request.signal)
         if (request.signal.aborted || (pushed && !woken)) return new Response(null, { status: 204, headers })
         recheckMs = woken ? RECHECK_MS : Math.min(recheckMs * 2, MAX_RECHECK_MS)

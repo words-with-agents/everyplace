@@ -27,8 +27,8 @@ test("object returns a shared frozen empty object for non-objects and arrays", (
 })
 
 test("detachedSuffix matches slice around its limits and for any UTF-16 text", () => {
-  const suffixes = ["", "a", "é", "é🔔".repeat(10), "\ud800", "\udc00\ud800", "\udc00 after a split pair", "i".repeat(1023), "i".repeat(1024), "🔔".repeat(600)]
-  for (const length of [0, 1, 16_383, 16_384, 16_385, 100_000]) {
+  const suffixes = ["", "a", "é", "é🔔".repeat(10), "\ud800", "\udc00\ud800", "\udc00 after a split pair", "i".repeat(1023), "i".repeat(1024), "🔔".repeat(600), "é".repeat(8192), "i".repeat(8193)]
+  for (const length of [0, 1, 1023, 1024, 8183, 8184, 8192, 65_535, 65_536, 100_000]) {
     for (const suffix of suffixes) {
       const value = "x".repeat(length) + suffix
       expect(detachedSuffix(value, length) === suffix).toBe(true)

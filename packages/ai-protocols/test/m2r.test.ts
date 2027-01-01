@@ -2,6 +2,8 @@
 // https://github.com/router-for-me/CLIProxyAPI internal/translator/codex/claude/*_test.go (MIT, see NOTICE).
 import assert from "node:assert/strict"
 import { describe, test } from "node:test"
+import { setFlagsFromString } from "node:v8"
+import { runInNewContext } from "node:vm"
 import { UnsupportedFeatureError } from "../src/contract.ts"
 import type { Payload } from "../src/contract.ts"
 import { request, response, stream } from "../src/m2r/index.ts"
@@ -717,6 +719,109 @@ describe("stream", () => {
 })
 
 describe("multi-turn", () => {
+  test("sends the same events when finished items are repeated by later snapshots", async () => {
+    const reasoning = { type: "reasoning", encrypted_content: "sig-0", summary: [{ type: "summary_text", text: "first" }, { type: "summary_text", text: "second" }] }
+    const message = { type: "message", content: [{ type: "output_text", text: "Hello" }, { type: "output_text", text: "again" }] }
+    const call = { type: "function_call", call_id: "call_1", name: "look", arguments: '{"a":1}' }
+    const later = { type: "reasoning", encrypted_content: "sig-3", summary: [{ type: "summary_text", text: "third" }] }
+    const hidden = { type: "reasoning", encrypted_content: "sig-4", summary: [] }
+    const events = await collect([
+      { type: "response.created", response: { id: "r", model: "g" } },
+      { type: "response.output_item.added", output_index: 0, item: { type: "reasoning", encrypted_content: "early" } },
+      { type: "response.reasoning_summary_part.added", output_index: 0, summary_index: 0 },
+      { type: "response.reasoning_summary_text.delta", output_index: 0, delta: "first" },
+      { type: "response.reasoning_summary_part.added", output_index: 0, summary_index: 1 },
+      // The message starts while the reasoning is open, so its events wait.
+      { type: "response.output_item.added", output_index: 1, item: { type: "message" } },
+      { type: "response.output_text.delta", output_index: 1, content_index: 0, delta: "Hel" },
+      { type: "response.output_text.done", output_index: 1, content_index: 0, text: "Hello" },
+      { type: "response.output_item.done", output_index: 1, item: message },
+      { type: "response.reasoning_summary_text.delta", output_index: 0, delta: "second" },
+      { type: "response.output_item.done", output_index: 0, item: reasoning },
+      // Repeats of items that already ended add nothing.
+      { type: "response.output_item.done", output_index: 0, item: reasoning },
+      { type: "response.output_text.done", output_index: 1, content_index: 1, text: "again" },
+      { type: "response.content_part.done", output_index: 1, content_index: 0, part: { type: "output_text", text: "Hello" } },
+      { type: "response.output_item.added", output_index: 2, item: { type: "function_call", call_id: "call_1", name: "look" } },
+      { type: "response.output_item.done", output_index: 2, item: call },
+      // No deltas: the text and the signature come from the finished item.
+      { type: "response.output_item.done", output_index: 3, item: later },
+      { type: "response.output_item.done", output_index: 4, item: hidden },
+      { type: "response.completed", response: { status: "completed", output: [reasoning, message, call, later, hidden] } },
+    ])
+    const start = (index: number, content_block: Payload) => ({ type: "content_block_start", index, content_block })
+    const delta = (index: number, value: Payload) => ({ type: "content_block_delta", index, delta: value })
+    const stop = (index: number) => ({ type: "content_block_stop", index })
+    const thinking = { type: "thinking", thinking: "", signature: "" }
+    assert.deepEqual(events.slice(1, -2), [
+      start(0, thinking),
+      delta(0, { type: "thinking_delta", thinking: "first" }),
+      delta(0, { type: "thinking_delta", thinking: "\n\n" }),
+      delta(0, { type: "thinking_delta", thinking: "second" }),
+      delta(0, { type: "signature_delta", signature: "sig-0" }),
+      stop(0),
+      start(1, { type: "text", text: "" }),
+      delta(1, { type: "text_delta", text: "Hel" }),
+      delta(1, { type: "text_delta", text: "lo" }),
+      stop(1),
+      start(2, { type: "text", text: "" }),
+      delta(2, { type: "text_delta", text: "again" }),
+      stop(2),
+      start(3, { type: "tool_use", id: "call_1", name: "look", input: {} }),
+      delta(3, { type: "input_json_delta", partial_json: '{"a":1}' }),
+      stop(3),
+      start(4, thinking),
+      delta(4, { type: "thinking_delta", thinking: "third" }),
+      delta(4, { type: "signature_delta", signature: "sig-3" }),
+      stop(4),
+      start(5, { type: "redacted_thinking", data: "sig-4" }),
+      stop(5),
+    ])
+    assert.equal((final(events).delta as Payload).stop_reason, "tool_use")
+  })
+
+  for (const type of ["message", "reasoning"]) {
+    test(`does not keep the text of finished ${type} items until the stream ends`, async () => {
+      setFlagsFromString("--expose-gc")
+      const gc = runInNewContext("gc") as () => void
+      const items = 8
+      const deltas = 2048
+      // The test runner tracks promises, and lets go of them a turn after the first collection.
+      const heap = async () => {
+        gc()
+        await new Promise((resolve) => setImmediate(resolve))
+        gc()
+        return process.memoryUsage().heapUsed
+      }
+      const run = async () => {
+        let bytes = 0
+        async function* events(): AsyncIterable<Payload> {
+          yield { type: "response.created", response: { id: "r", model: "g" } }
+          const before = await heap()
+          for (let index = 0; index < items; index++) {
+            yield { type: "response.output_item.added", output_index: index, item: { type, encrypted_content: `${index}`.padEnd(8192, "s") } }
+            for (let i = 0; i < deltas; i++) {
+              yield { type: type === "message" ? "response.output_text.delta" : "response.reasoning_summary_text.delta", output_index: index, delta: `${index}-${i} `.padEnd(16, "x") }
+            }
+            yield { type: "response.output_item.done", output_index: index, item: { type } }
+          }
+          bytes = await heap() - before
+          yield { type: "response.completed", response: { output: [] } }
+        }
+        let length = 0
+        for await (const event of stream(events())) {
+          const delta = event.delta as Payload | undefined
+          length += String(delta?.text ?? delta?.thinking ?? "").length
+        }
+        assert.equal(length, items * deltas * 16)
+        return bytes
+      }
+      await run()
+      const bytes = await run()
+      assert.ok(bytes < 256 * 1024, `${items} finished items keep ${bytes} bytes`)
+    })
+  }
+
   test("keeps tool ids stable from a streamed reply into the next request", async () => {
     const events = await collect([
       created,

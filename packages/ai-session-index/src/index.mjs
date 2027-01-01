@@ -552,7 +552,10 @@ export function sessionSearch({ project, home = homedir(), env = process.env, ca
         // Node binds numbers as REAL, but FTS5 needs an integer rowid alongside MATCH.
         const { excerpt } = stmts.snippet.get(BigInt(id), phrase)
         const link = source === "t3" ? threadLink({ environmentId, threadId: session }) : source + ":" + session
-        matches.push({ source, link, turn, event, at, excerpt: excerpt.slice(0, 640), tools: JSON.parse(tools) })
+        // A snippet with a very long word can be huge, and V8 keeps all of it alive while a slice
+        // is in use. `structuredClone` copies it and keeps a surrogate that the cut left alone.
+        const short = excerpt.slice(0, 640)
+        matches.push({ source, link, turn, event, at, excerpt: excerpt.length > 4096 ? structuredClone(short) : short, tools: JSON.parse(tools) })
         if (matches.length === limit) break
       }
       if (inWriteTx) {
