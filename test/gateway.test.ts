@@ -2406,9 +2406,13 @@ test("a computer with no connections of its own reads online services", async t 
   assert.equal(asked.length, before + 1, "a slow service is asked once")
   const interrupted = () => Object.assign(Response.json({}), { json: async () => { throw new TypeError("terminated") } })
   assert.match((await ask("read_service", { service: "sv_1", tool: "find_notes" }, interrupted)).content[0].text, /outcome is unknown/)
-  assert.match((await refused(502, "Bad Gateway")).content[0].text, /outcome is unknown/)
+  for (const status of [500, 502, 503, 504]) {
+    assert.match((await refused(status, "Server error")).content[0].text, /outcome is unknown/)
+  }
+  const missing = await ask("read_service", { service: "sv_1", tool: "find_notes" }, () => Response.json({ status: "done" }))
+  assert.equal(missing.isError, true)
+  assert.match(missing.content[0].text, /outcome is unknown/)
   assert.match((await ask("read_service", { service: "sv_1", tool: "find_notes" }, () => new Response("{"))).content[0].text, /outcome is unknown/)
-  assert.match((await refused(504, "Gateway Timeout")).content[0].text, /outcome is unknown/)
   assert.match((await ask("search_services", { query: "notes" }, interrupted)).content[0].text, /Retry once/)
   assert.match((await ask("search_services", { query: "notes" }, timeout)).content[0].text, /Retry once/)
 })

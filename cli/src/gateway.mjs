@@ -576,7 +576,8 @@ async function readOne(invoke, target, input, step, subject) {
 
 // What an online service answered goes through the same checks as what a local connection answers.
 function serviceReply(tool, answer) {
-  if (["done", "failed"].includes(answer.status) && isRecord(answer.result)) {
+  if (["done", "failed"].includes(answer.status)) {
+    if (!isRecord(answer.result)) throw new UnreadableAnswer()
     const { content, structuredContent } = answer.result
     const read = toolResult({ name: tool, server: {} }, {}, content, structuredContent)
     if (!read || (!read.screened && resultContainsSecret(read.result))) return sensitive
@@ -592,8 +593,8 @@ function serviceReply(tool, answer) {
 
 // The server says what to do next, such as which field is missing. It can also repeat the words of a service.
 function serviceFailure(name, error) {
-  // A 502 can mean the service received the call but its reply never reached Everyplace.
-  if (unreached(error) || error instanceof UnreadableAnswer || error?.status === 504 || (name === "read_service" && error?.status === 502)) {
+  // A server error can mean the service received the call but its reply never reached Everyplace.
+  if (unreached(error) || error instanceof UnreadableAnswer || error?.status === 504 || (name === "read_service" && error?.status >= 500 && error.status < 600)) {
     return failure(name === "read_service"
       ? "Everyplace did not return a complete answer. The outcome is unknown. Check the service before trying again."
       : "Everyplace did not return a complete answer. Nothing was changed. Retry once.")
