@@ -5,24 +5,48 @@ import { skillGithubProvider } from "./github.ts"
 import { formatSource, ImportError, LIMITS, limitStream, readLimited, skillsInArchive, type ImportedSkill, type Source } from "../../shared/skill-import.ts"
 
 const REGISTRY = "https://registry.npmjs.org/"
+const MANIFEST_TIMEOUT = 15_000
+const TARBALL_TIMEOUT = 30_000
 
-async function get(url: string, what: string, accept: string) {
+const unreachable = (what: string) => new ImportError(`Couldn't reach ${what}. Try again in a minute.`, 502)
+
+/** The same bytes. A connection that drops or times out on the way fails as unreachable, not as a corrupt archive. */
+function download(body: ReadableStream<Uint8Array>, what: string) {
+  const reader = body.getReader()
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read()
+        if (done) controller.close()
+        else controller.enqueue(value)
+      } catch {
+        controller.error(unreachable(what))
+      }
+    },
+    cancel: reason => reader.cancel(reason),
+  })
+}
+
+/** The timeout covers the whole answer, so reading the body can time out too. */
+async function get(url: string, what: string, accept: string, timeout: number) {
   let response: Response
   try {
-    response = await fetch(url, { redirect: "manual", headers: { accept, "user-agent": "everyplace-import" } })
+    response = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(timeout), headers: { accept, "user-agent": "everyplace-import" } })
   } catch {
-    throw new ImportError(`Couldn't reach ${what}. Try again in a minute.`, 502)
+    throw unreachable(what)
   }
+  if (response.ok) return response.body && download(response.body, what)
+  // An unread body keeps its connection open.
+  await response.body?.cancel().catch(() => {})
   if (response.status === 404) throw new ImportError(`${what} doesn't exist or isn't public.`, 404)
-  if (!response.ok) throw new ImportError(`${what} answered ${response.status}.`, 502)
-  return response
+  throw new ImportError(`${what} answered ${response.status}.`, 502)
 }
 
 export async function importNpm(source: Extract<Source, { kind: "npm" }>): Promise<ImportedSkill[]> {
   const what = `npm package ${source.name}`
   const name = source.name.replace("/", "%2f")
-  const manifest = await get(`${REGISTRY}${name}/${encodeURIComponent(source.version ?? "latest")}`, what, "application/json")
-  const parsed: unknown = JSON.parse(new TextDecoder().decode(await readLimited(manifest.body, LIMITS.index, what)))
+  const manifest = await get(`${REGISTRY}${name}/${encodeURIComponent(source.version ?? "latest")}`, what, "application/json", MANIFEST_TIMEOUT)
+  const parsed: unknown = JSON.parse(new TextDecoder().decode(await readLimited(manifest, LIMITS.index, what)))
   const dist = parsed && typeof parsed === "object" && "dist" in parsed && parsed.dist && typeof parsed.dist === "object"
     ? parsed.dist
     : undefined
@@ -32,8 +56,8 @@ export async function importNpm(source: Extract<Source, { kind: "npm" }>): Promi
     throw new ImportError(`${what} has a download Everyplace won't follow.`, 422)
   if (dist && "unpackedSize" in dist && typeof dist.unpackedSize === "number" && dist.unpackedSize > LIMITS.unpacked)
     throw new ImportError(`${what} is too large to import.`, 413)
-  const response = await get(tarball, what, "application/octet-stream")
-  return skillsInArchive(limitStream(response.body, LIMITS.download, what), { base: source.path, stripTop: true, source: (dir) => formatSource(source, dir) })
+  const archive = await get(tarball, what, "application/octet-stream", TARBALL_TIMEOUT)
+  return skillsInArchive(limitStream(archive, LIMITS.download, what), { base: source.path, stripTop: true, source: (dir) => formatSource(source, dir) })
 }
 
 export async function importGithub(source: Extract<Source, { kind: "github" }>): Promise<ImportedSkill[]> {
