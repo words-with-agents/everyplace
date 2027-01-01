@@ -850,7 +850,9 @@ test("a changed answer during an aborted first claim replaces the original decis
   assert.deepEqual(body.events.map((event: { id: string }) => event.id), ["changed"])
 })
 
-test("an aborted read cannot release a later claim by the same listener in the same millisecond", async () => {
+for (const declines of [false, true]) test(declines
+  ? "a delayed claim skips a notice the same listener just declined"
+  : "an aborted read cannot release a later claim by the same listener in the same millisecond", async () => {
   const controller = new AbortController()
   const store = memoryStore()
   const resume = Promise.withResolvers<void>()
@@ -866,9 +868,13 @@ test("an aborted read cannot release a later claim by the same listener in the s
           return store.update(owner, match, patch)
         }
         const updated = await store.update(owner, match, patch)
-        await ack(app, { id: updated[0]!.id, status: "elsewhere", listener: "one" })
+        if (declines) await ack(app, { id: updated[0]!.id, status: "elsewhere", listener: "one" })
+        else {
+          // Simulate another rollback releasing the claim before the delayed update.
+          await store.update(owner, { ids: match.ids! }, { takenAt: null, takenBy: null, claimId: null })
+        }
         resume.resolve()
-        assert.equal((await delayed).status, 200)
+        assert.equal((await delayed).status, declines ? 204 : 200)
         controller.abort()
         return updated
       },
@@ -880,7 +886,7 @@ test("an aborted read cannot release a later claim by the same listener in the s
   await flush()
   const request = new Request(`${ORIGIN}/api/agent/feed?id=one&after=0`, { signal: controller.signal })
   assert.equal((await app.feed(request)).status, 204)
-  assert.equal((await read(app, { id: "two" })).status, 204)
+  assert.equal((await read(app, { id: "two" })).status, declines ? 200 : 204)
 })
 
 for (const changed of [false, true]) test(`the previous holder declines after a retry aborts (changed answer: ${changed})`, async () => {
@@ -913,7 +919,7 @@ for (const changed of [false, true]) test(`the previous holder declines after a 
   assert.equal(result.body.status, changed ? "cancelled" : "sent")
 })
 
-for (const timing of ["before", "after"]) test(`a decline ${timing} the replacement update survives an aborted retry`, async () => {
+for (const timing of ["before", "after", "after with goodbye"]) test(`a decline ${timing} the replacement update survives an aborted retry`, async () => {
   const controller = new AbortController()
   const store = memoryStore()
   const app = createConnectApp({
@@ -922,9 +928,10 @@ for (const timing of ["before", "after"]) test(`a decline ${timing} the replacem
       ...store,
       async update(owner, match, patch) {
         if (patch.takenBy === "replacement") {
-          const claimed = timing === "after" ? await store.update(owner, match, patch) : undefined
+          const claimed = timing !== "before" ? await store.update(owner, match, patch) : undefined
           const result = await ack(app, { id: match.ids![0]!, status: "elsewhere", listener: "one" })
           assert.deepEqual(result.body, { recorded: true, status: "sent" })
+          if (timing === "after with goodbye") await post(app, "bye", { id: "replacement" })
           controller.abort()
           if (claimed) return claimed
         }
@@ -937,7 +944,12 @@ for (const timing of ["before", "after"]) test(`a decline ${timing} the replacem
   await advance(RESEND_MS, 10_000)
   const request = new Request(`${ORIGIN}/api/agent/feed?id=replacement&after=0`, { signal: controller.signal })
   assert.equal((await app.feed(request)).status, 204)
-  assert.deepEqual((await store.find("ada", {}))[0]!.declined, ["one"])
+  const [notice] = await store.find("ada", {})
+  assert.deepEqual(notice!.declined, ["one"])
+  if (timing === "after with goodbye") {
+    assert.equal(notice!.status, "gone")
+    return
+  }
   assert.equal(await app.add(decision()), null)
   assert.equal((await read(app, { id: "two" })).status, 200)
 })

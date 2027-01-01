@@ -68,6 +68,8 @@ export interface Match {
   takenBefore?: number
   takenBy?: string
   claimId?: string
+  /** Exclude notices already returned by this listener. */
+  notDeclinedBy?: string
   createdSince?: number
   createdBefore?: number
   ackedBefore?: number
@@ -117,6 +119,7 @@ export function matches(notice: Notice, match: Match): boolean {
     equal(match.session, notice.session) &&
     equal(match.takenBy, notice.takenBy ?? undefined) &&
     equal(match.claimId, notice.claimId ?? undefined) &&
+    (match.notDeclinedBy === undefined || !notice.declined.includes(match.notDeclinedBy)) &&
     (!match.untaken || taken === null) &&
     (match.takenBefore === undefined || taken === null || taken <= match.takenBefore) &&
     (match.createdSince === undefined || notice.createdAt >= match.createdSince) &&

@@ -175,7 +175,7 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
     if (!page.length || signal.aborted) return []
     const ids = page.map((notice) => notice.id)
     const claimId = randomId()
-    const taken = await store.update(owner, { ...due, ids }, { takenAt: now, takenBy: listener, claimId })
+    const taken = await store.update(owner, { ...due, ids, notDeclinedBy: listener }, { takenAt: now, takenBy: listener, claimId })
     if (signal.aborted && taken.length) {
       // An intervening elsewhere appends a decline and clears takenAt. Compare
       // against the declines returned atomically with the claim.
@@ -202,7 +202,11 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
         const released = await store.update(owner, {
           ids: batch.ids, status: ["sent"], takenBy: listener, claimId,
         }, batch.patch)
-        releasedId ??= released.find((notice) => notice.status === "sent")?.id
+        for (const notice of released) {
+          if (notice.status !== "sent") continue
+          if (batch.patch.restoreAt !== undefined && notice.takenBy == null && await finishDecline(notice)) continue
+          releasedId ??= notice.id
+        }
       }
       if (releasedId !== undefined) {
         wake(owner)
@@ -224,7 +228,16 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
     const [back] = await store.update(owner, { ids: [id], status: ["sent"] }, { declineBy: listener, cancelSupersededAt: Date.now() })
     if (!back || back.takenBy != null || !back.declined.includes(listener)) return notice.status
     if (back.status === "cancelled") return back.status
-    const declined = back.declined
+    const finished = await finishDecline(back)
+    if (finished) return finished
+    wake(owner)
+    await channel?.notify(owner, { type: "feed", id })
+    return "sent"
+  }
+
+  /** A deferred decline applied on rollback can also be the last one. */
+  async function finishDecline(notice: Notice): Promise<NoticeStatus | undefined> {
+    const { owner, id, declined } = notice
     const now = Date.now()
     const heard = await store.heard(owner, now)
     const able = heard.filter((one) => notice.kind !== "start" || one.starts).map((one) => one.id)
@@ -236,9 +249,6 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
       if (gone) return "gone"
       return (await statusOf(owner, id)) ?? "sent"
     }
-    wake(owner)
-    await channel?.notify(owner, { type: "feed", id })
-    return "sent"
   }
 
   return {
