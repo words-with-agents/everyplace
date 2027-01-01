@@ -14,7 +14,9 @@ export default defineHandler(async event => {
   // fresh request so it can clone the body to plan its release query.
   const body = await event.req.arrayBuffer()
   const { method, headers, signal, runtime, ip, context } = req
-  event.req = Object.assign(new Request(req.url, { method, headers, signal, body }), {
+  const replay: typeof req = Object.assign(new Request(req.url, { method, headers, signal, body }), {
     runtime, ip, context, waitUntil: req.waitUntil?.bind(req),
   })
+  // Like H3’s assertBodySize, replace the request on the event shared with downstream handlers.
+  Object.assign(event, { req: replay })
 })
