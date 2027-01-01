@@ -1,6 +1,6 @@
 const appKeys = ["auth_error", "account", "changelog", "pair", "view", "workspace", "item"]
 
-const publicPages = ["docs", "privacy", "terms", "landing", "catalog"] as const
+const publicPages = ["docs", "privacy", "terms", "landing", "catalog", "shared-skill"] as const
 const assetRoots = ["/table", "/guide", "/guides/migrate-from-executor", "/everyplace-cli"]
 
 export function staticPublicRoute(url: URL) {

@@ -31,6 +31,7 @@ export interface SkillUpdates {
   invitations: number
 }
 export interface SkillDetails extends SkillSummary {
+  link?: { id: string; version: number; token: string }
   grantId?: string
   from?: string
   organizationInstall?: boolean

@@ -76,6 +76,7 @@ const preloadWorkspace = () => import("./components/Workspace.vue").catch(() => 
   <UiApp v-if="entry !== 'redirect'">
     <ClientOnly v-if="linkEmbed"><LinkEmbed /></ClientOnly>
     <ClientOnly v-else-if="dropConnect"><DropConnectView /></ClientOnly>
+    <ClientOnly v-else-if="entry === 'shared-skill'"><LazyEveryplaceSharedSkill :key="router.currentRoute.value.hash" /></ClientOnly>
     <LazyLandingHome v-else-if="entry === 'landing' && !error" />
     <LazyEveryplacePluginCatalog v-else-if="entry === 'catalog'" />
     <LazyEveryplaceGuide v-else-if="entry === 'docs' || entry === 'privacy' || entry === 'terms'" :page="entry" />

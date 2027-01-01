@@ -317,6 +317,13 @@ export const skillProposals = sqliteTable("skill_proposals", {
   index("skill_proposals_grant_idx").on(t.grantId),
 ])
 
+// One active link per skill, removed on revocation or when the skill is deleted.
+export const skillLinks = sqliteTable("skill_links", {
+  itemId: skillId().primaryKey(),
+  id: text("id").notNull().unique(),
+  version: integer("version").notNull(),
+})
+
 export const publicSkills = sqliteTable("public_skills", {
   itemId: skillId().primaryKey(),
   name: text("name").notNull().unique(),
