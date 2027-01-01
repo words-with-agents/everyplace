@@ -6,6 +6,21 @@ type Files = Record<string, string> | null | undefined
 export const isDesign = (files: Files) =>
   Object.keys(files ?? {}).some(path => path === DESIGN_SHEET || path.toLowerCase() === "design.md")
 
+/** The attributes and text of each closed `<script>`, in one pass: an unclosed one ends the search, as nothing after it can close. */
+function* scripts(sheet: string): Generator<[attributes: string, text: string]> {
+  const open = /<script\b/gi
+  const close = /<\/script>/gi
+  while (open.test(sheet)) {
+    const end = sheet.indexOf(">", open.lastIndex)
+    if (end < 0) return
+    close.lastIndex = end + 1
+    const closing = close.exec(sheet)
+    if (!closing) return
+    yield [sheet.slice(open.lastIndex, end), sheet.slice(end + 1, closing.index)]
+    open.lastIndex = close.lastIndex
+  }
+}
+
 /**
  * What changed since the sheet was drawn. The sheet carries a copy of each text file it was drawn from, with "</" written
  * as "<\/" and "<!--" as "<\!--". SKILL.md can be newer than the sheet, so it counts only when the sheet has a copy.
@@ -13,9 +28,9 @@ export const isDesign = (files: Files) =>
 export function changedSinceDrawn(sheet: string, current: ReadonlyMap<string, string>) {
   const text = (value?: string) => value?.replaceAll("\r\n", "\n").replace(/<\\([/!])/g, "<$1").trim()
   const drawn = new Map<string, string>()
-  for (const [, attributes, copy] of sheet.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
-    const path = attributes!.match(/\bdata-file=(["'])(.*?)\1/)?.[2]
-    if (path) drawn.set(path.replaceAll("&amp;", "&"), copy!)
+  for (const [attributes, copy] of scripts(sheet)) {
+    const path = attributes.match(/\bdata-file=(["'])(.*?)\1/)?.[2]
+    if (path) drawn.set(path.replaceAll("&amp;", "&"), copy)
   }
   const changed = [...current.keys()].filter(path =>
     path !== DESIGN_SHEET && (path !== "SKILL.md" || drawn.has(path)) && text(current.get(path)) !== text(drawn.get(path)))

@@ -4,7 +4,7 @@ import LoadError from "./LoadError.vue"
 import { isLandingfolioMcp } from "~~/shared/connection-url"
 import { claudeConnector } from "~~/shared/chat"
 import { connectionConfig, logoStyle, searchCatalog, type CatalogApp } from "~/utils/connection-catalog"
-import { availableConnectionApps, canRecordDirectRead, connectionHost as host, indexCatalog, linkedConnection, matchesConnection, recordDirectRead, type ConnectionInventoryApp, type ConnectionRow } from "~/utils/connection-migration"
+import { availableConnectionApps, canRecordDirectRead, connectionRows, inventoryDisplay, connectionHost as host, indexCatalog, linkedConnection, matchesConnection, recordDirectRead, type ConnectionInventoryApp, type ConnectionRow } from "~/utils/connection-migration"
 import AgentMatrix from "./AgentMatrix.vue"
 import PluginTargets from "./PluginTargets.vue"
 import ConnectionAccountStatus from "./ConnectionAccountStatus.vue"
@@ -24,8 +24,6 @@ const props = defineProps<{
   workspace: WorkspaceDetail
   itemId?: string
   linkedAppId?: string | null
-  inventory: ConnectionInventoryApp[]
-  rows: ConnectionRow<Item>[]
   catalog?: CatalogApp[]
   catalogStatus: "idle" | "pending" | "success" | "error"
   /** An app to add, or a term to find in all apps, chosen in the search. */
@@ -36,12 +34,16 @@ const toast = useToast()
 
 const items = computed(() => props.workspace.items)
 const connections = computed(() => items.value.filter((item) => item.kind === "connection"))
+const inventory = computed(() => inventoryDisplay(props.workspace.inventory, connections.value))
+const catalogIndex = computed(() => props.catalog ? indexCatalog(props.catalog) : undefined)
+// Made here, not in Workspace, so the server sends the list instead of "No connections yet".
+const rows = computed(() => connectionRows(connections.value, inventory.value, catalogIndex.value ?? []))
 const query = ref("")
 const term = computed(() => query.value.trim())
-const hasInventory = computed(() => !!props.inventory?.length)
+const hasInventory = computed(() => !!inventory.value.length)
 const current = computed(() => props.workspace.machines.filter((m) => m.revision >= props.workspace.revision).length)
 
-const filtered = computed(() => term.value ? props.rows.filter(row => matchesConnection(row, term.value)) : props.rows)
+const filtered = computed(() => term.value ? rows.value.filter(row => matchesConnection(row, term.value)) : rows.value)
 const rowId = (row: ConnectionRow<Item>) => row.app?.slug ?? row.items[0]!.id
 const rowName = (row: ConnectionRow<Item>) => row.app?.name ?? row.items[0]!.name
 const selectedId = ref(props.itemId)
@@ -70,7 +72,7 @@ const categories = computed(() => {
   const values = new Set(props.catalog?.map(app => app.category))
   return ["All categories", "Direct MCP", ...Array.from(values).sort()]
 })
-const available = computed(() => availableConnectionApps(props.catalog ?? [], connections.value, props.inventory))
+const available = computed(() => availableConnectionApps(props.catalog ?? [], connections.value, inventory.value))
 const matches = computed(() => term.value ? searchCatalog(available.value, term.value, category.value) : [])
 const pageSize = 48
 const page = ref(1)
@@ -85,11 +87,10 @@ function changePage(next: number) {
   browse.value?.scrollIntoView({ block: "start" })
 }
 
-const catalogIndex = computed(() => props.catalog ? indexCatalog(props.catalog) : undefined)
 const rowLogos = computed(() => {
   const index = catalogIndex.value
   const logos = new Map<ConnectionRow<Item>, ReturnType<typeof logoStyle>>()
-  for (const row of props.rows) {
+  for (const row of rows.value) {
     const item = row.items[0]
     const icon = row.icon ?? (item
       ? (index?.byHost.get(host(item.body)) ?? index?.byName.get(item.name))?.icon
@@ -153,7 +154,7 @@ onMounted(() => {
   const item = connections.value.find(item => item.id === props.itemId)
   if (item) edit({ item })
 })
-const linkedApp = computed(() => linkedConnection(props.linkedAppId, props.rows, catalogIndex.value ?? props.catalog))
+const linkedApp = computed(() => linkedConnection(props.linkedAppId, rows.value, catalogIndex.value ?? props.catalog))
 const linkedAppReady = computed(() => !!linkedApp.value && (props.catalogStatus === "success" || !!linkedApp.value.app))
 watch([() => props.linkedAppId, linkedAppReady], ([id, ready]) => {
   if (id === undefined) return

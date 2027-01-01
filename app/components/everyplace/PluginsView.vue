@@ -3,26 +3,27 @@ const collator = new Intl.Collator()
 </script>
 
 <script setup lang="ts">
-import type { Item, View, WorkspaceDetail } from "../../../shared/workspace"
+import type { View, WorkspaceDetail } from "../../../shared/workspace"
 import { viewPath } from "../../../shared/workspace-routes"
 import { skillFields } from "../../../shared/skill-fields"
 import { logoStyle, type CatalogApp } from "../../utils/connection-catalog"
 import { chats } from "~~/shared/chat"
 import ChatSetup from "./ChatSetup.vue"
-import type { ConnectionInventoryApp, ConnectionRow } from "../../utils/connection-migration"
+import { connectionRows, indexCatalog, inventoryDisplay } from "../../utils/connection-migration"
 
 const loadPicker = () => import("./AddConnections.vue")
 const AddConnections = defineAsyncComponent(loadPicker)
 
 const props = defineProps<{
   workspace: WorkspaceDetail
-  rows: ConnectionRow<Item>[]
   views: readonly View[]
-  inventory: ConnectionInventoryApp[]
   catalog?: CatalogApp[]
   catalogStatus: string
 }>()
 defineEmits<{ add: [view: View]; loadCatalog: []; refresh: [] }>()
+const connections = computed(() => props.workspace.items.filter(item => item.kind === "connection"))
+const inventory = computed(() => inventoryDisplay(props.workspace.inventory, connections.value))
+const rows = computed(() => connectionRows(connections.value, inventory.value, props.catalog ? indexCatalog(props.catalog) : []))
 const picker = useTemplateRef("picker")
 const pickerMounted = ref(false)
 let pickerApp: string | undefined
@@ -52,7 +53,7 @@ type Kind = keyof typeof icons
 type Plugin = { name: string; detail: string; view: Kind; item?: string; appId?: string; icon?: number; issue?: boolean }
 const cards = computed(() => {
   const list: Plugin[] = []
-  for (const row of props.rows) {
+  for (const row of rows.value) {
     const item = row.items[0]
     const app = row.app
     const issue = app?.status === "attention" ? "Check account sign-in"
@@ -83,7 +84,7 @@ const tabs = computed(() => groups.value.filter(group => props.views.includes(gr
 const tab = computed(() => tabs.value.find(group => group.id === route.query.tab)?.id ?? "all")
 const showAll = ref(false)
 const simple = computed(() => !showAll.value && !searching.value && tab.value === "all" && props.workspace.machines.length <= 1
-  && props.views.includes("connections") && props.workspace.items.every(item => item.kind === "connection") && props.rows.length <= limit)
+  && props.views.includes("connections") && props.workspace.items.every(item => item.kind === "connection") && rows.value.length <= limit)
 const sections = computed(() => tabs.value.filter(group => !simple.value || group.id === "connections").filter(group => tab.value === "all" || tab.value === group.id).flatMap(group => {
   const attention = group.list.filter(card => card.issue)
   return [
