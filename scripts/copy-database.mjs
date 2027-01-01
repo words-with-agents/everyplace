@@ -47,7 +47,16 @@ function literal(value) {
   if (value === null) return "NULL"
   if (typeof value === "number" || typeof value === "bigint") return String(value)
   if (value instanceof Uint8Array) return `X'${Buffer.from(value).toString("hex")}'`
-  if (value.split("\0", NULS + 2).length > NULS + 1) return `CAST(X'${Buffer.from(value).toString("hex")}' AS TEXT)`
+  if (value.split("\0", NULS + 2).length > NULS + 1) {
+    // Keep plain text outside the NULs compact so a single INSERT can still fit.
+    const first = value.indexOf("\0")
+    const after = value.lastIndexOf("\0") + 1
+    // Each quoted piece costs six extra bytes for its quotes and concatenation.
+    const start = Buffer.byteLength(value.slice(0, first).replaceAll("'", "")) > 6 ? first : 0
+    const end = Buffer.byteLength(value.slice(after).replaceAll("'", "")) > 6 ? after : value.length
+    const hex = `CAST(X'${Buffer.from(value.slice(start, end)).toString("hex")}' AS TEXT)`
+    return [start && literal(value.slice(0, start)), hex, end < value.length && literal(value.slice(end))].filter(Boolean).join(" || ")
+  }
   return `'${value.replaceAll("'", "''").replaceAll("\0", "' || char(0) || '")}'`
 }
 

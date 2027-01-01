@@ -119,6 +119,8 @@ test("NUL-heavy keys and deferred references fit D1 expression limits", () => {
   add.run(key, "x".repeat(100_000), key)
   add.run(null, "\0".repeat(41), null)
   add.run(null, "\0".repeat(46_000), null)
+  add.run(null, "x".repeat(60_000) + "\0".repeat(41), null)
+  add.run(null, "\0".repeat(41) + "it's 🧭".repeat(8_000), null)
   const copy = new DatabaseSync(":memory:", { limits: { exprDepth: 100, sqlLength: 100_000 } })
   copy.exec(schema[0])
   for (const statement of copyDatabase(source, schema).sql.split(";\n")) copy.exec(statement)
