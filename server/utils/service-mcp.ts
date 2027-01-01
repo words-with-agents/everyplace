@@ -32,16 +32,20 @@ async function readReply(response: Response, id: number) {
     throw refused(`The service answered ${response.status}.`)
   }
   if (!response.headers.get("content-type")?.includes("text/event-stream")) return v.parse(replySchema, await response.json())
-  let buffer = ""
+  let event = "", end = ""
   // Leaving the loop cancels the stream, which a service may keep open.
   for await (const chunk of response.body!.pipeThrough(new TextDecoderStream())) {
-    const events = (buffer + chunk).split(/\r?\n\r?\n/)
-    buffer = events.pop()!
-    for (const event of events) {
-      const data = event.split(/\r?\n/).filter(line => line.startsWith("data:")).map(line => line.slice(5)).join("\n")
+    // The blank line after an event can be cut between chunks, so its last 3 characters are read again. The rest is read once.
+    const parts = (end + chunk).split(/\r?\n\r?\n/)
+    const open = parts.pop()!
+    for (const part of parts) {
+      const data = (event + part).split(/\r?\n/).filter(line => line.startsWith("data:")).map(line => line.slice(5)).join("\n")
+      event = ""
       const reply = data.trim() ? v.safeParse(replySchema, JSON.parse(data)) : undefined
       if (reply?.success && reply.output.id === id) return reply.output
     }
+    event += open.slice(0, -3)
+    end = open.slice(-3)
   }
   throw refused("The service ended the connection without an answer.")
 }
