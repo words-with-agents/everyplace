@@ -579,6 +579,7 @@ function serviceReply(tool, answer) {
   if (["done", "failed"].includes(answer.status)) {
     if (!isRecord(answer.result)) throw new UnreadableAnswer()
     const { content, structuredContent } = answer.result
+    if (!Array.isArray(content) && !isRecord(structuredContent)) throw new UnreadableAnswer()
     const read = toolResult({ name: tool, server: {} }, {}, content, structuredContent)
     if (!read || (!read.screened && resultContainsSecret(read.result))) return sensitive
     return { result: { ...read.result, ...(answer.status === "failed" && { isError: true }) } }
