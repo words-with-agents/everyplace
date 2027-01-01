@@ -19,9 +19,14 @@ const MAX_CACHE_ENTRIES = 64
 const syncCache = new Map()
 
 function readModels(text) {
+  return readCatalog(text)?.models
+}
+
+function readCatalog(text) {
   try {
-    const models = JSON.parse(text)?.models
-    if (Array.isArray(models) && models.length && models.every(model => typeof model?.slug === "string")) return models
+    const catalog = JSON.parse(text)
+    const models = catalog?.models
+    if (Array.isArray(models) && models.length && models.every(model => typeof model?.slug === "string")) return catalog
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error
   }
@@ -95,12 +100,8 @@ function writeBundledCache(cacheFile, stamp, models) {
 }
 
 function readSnapshot(file) {
-  try {
-    return JSON.parse(readText(file) ?? "null")
-  } catch (error) {
-    if (!(error instanceof SyntaxError)) throw error
-    return null
-  }
+  const saved = readCatalog(readText(file))
+  return Number.isFinite(saved?.checkedAt) ? saved : undefined
 }
 
 function providerState(home, snapshot) {
@@ -145,7 +146,8 @@ export async function refreshProviderModels({ home, agentEnv = {}, store, data }
     if (fresh) return
     // syncModels reports an unowned or edited catalog as a conflict, and checks again under the lock.
     const installed = readText(path)
-    if (installed !== undefined && hash(installed) !== (readText(receipt) ?? readText(legacy))) return
+    const scoped = readText(receipt)
+    if (installed === undefined ? scoped : hash(installed) !== (scoped ?? readText(legacy))) return
     const before = readText(file)
     const original = manageTomlString(before ?? "", "model_catalog_json", path, false)
     if ("refused" in original) return
@@ -354,6 +356,8 @@ export function syncModels({ home, agentEnv = {}, store, data }, rules, prefetch
     }
     const edit = text === undefined ? original : manageTomlString(before ?? "", "model_catalog_json", path, true)
     if ("refused" in edit) return conflict
+    // Only replacements use replaceIfUnchanged. A probe can also race a no-op or removal.
+    if (enabled && (text === previous || text === undefined) && readText(path) !== previous) return conflict
     let mutated = false
     if (text !== undefined) {
       if (text !== previous) {

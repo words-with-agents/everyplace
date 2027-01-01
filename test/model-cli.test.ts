@@ -429,6 +429,11 @@ test("a locally edited catalog never starts Codex until its ownership is restore
   assert.equal(readFileSync(file, "utf8"), config)
   assert.equal(readFileSync(receipt, "utf8"), hash(owned))
 
+  rmSync(catalog)
+  const missing = await refreshProviderModels(where, rules)
+  assert.equal(syncModels(where, rules, missing).status, "conflict")
+  assert.equal(spawns(), 0)
+
   writeFileSync(catalog, owned)
   const prefetched = await refreshProviderModels(where, rules)
   assert.deepEqual(prefetched, { refreshed: true })
@@ -460,6 +465,31 @@ test("a catalog edited while Codex runs stays untouched", async t => {
   assert.equal(sync(rules).status, "conflict")
   assert.equal(readFileSync(catalog, "utf8"), `${owned} `)
   assert.equal(spawns(), 2)
+})
+
+for (const [outcome, models] of [["unchanged", [astra, sol]], ["removed", [sol]]] as const) {
+  test(`an edit during a synchronous probe survives when the catalog would be ${outcome}`, t => {
+    const { home, store, source, catalog, file, sync } = setup(t)
+    countingCodex(t, home, [...models], `fs.appendFileSync(${JSON.stringify(catalog)}, " ")`)
+    assert.equal(sync(rules).status, "applied")
+    const owned = readFileSync(catalog, "utf8")
+    const config = readFileSync(file, "utf8")
+    rmSync(source)
+    assert.equal(sync(rules).status, "conflict")
+    assert.equal(readFileSync(catalog, "utf8"), `${owned} `)
+    assert.equal(readFileSync(file, "utf8"), config)
+    assert.equal(readFileSync(join(store, `codex-models-${hash(catalog)}.json`), "utf8"), hash(owned))
+  })
+}
+
+test("invalid snapshot fields cannot hide a valid native catalog", t => {
+  const { store, catalog, sync } = setup(t)
+  mkdirSync(store)
+  const snapshot = join(store, `codex-provider-${hash(catalog)}.json`)
+  for (const saved of [{ checkedAt: Date.now() + 1000, models: [{}] }, { models: [sol] }]) {
+    writeFileSync(snapshot, JSON.stringify(saved))
+    assert.equal(sync(rules).status, "applied")
+  }
 })
 
 test("a corrupt provider snapshot counts as absent, and an unreadable one is still reported", async t => {
