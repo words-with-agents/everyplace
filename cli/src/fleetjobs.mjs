@@ -62,7 +62,7 @@ function parseFinishedLine(line) {
   }
   if (job?.schema !== "fleetjobs/job@1" || job.state !== "done" || !Array.isArray(job.attempts)) return null
   const endedAt = ms(job.endedAt)
-  if (!Number.isFinite(endedAt)) return null
+  if (!Number.isFinite(new Date(endedAt).getTime())) return null
   const submittedAt = ms(job.submittedAt)
   const startedAt = job.startedAt == null ? undefined : ms(job.startedAt)
   const finalRun = startedAt == null ? 0 : endedAt - startedAt

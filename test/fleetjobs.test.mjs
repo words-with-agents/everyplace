@@ -274,6 +274,7 @@ test("skips log lines that hold no finished job object", t => {
   const { attempts: _, ...noAttempts } = job
   const bad = [
     null, 42, "text", [], noAttempts,
+    { ...job, endedAt: 10_000_000_000_000 },
     ...[null, {}, [null], [42], [[]]].map(attempts => ({ ...job, attempts })),
   ].map(row => JSON.stringify(row))
   writeFileSync(join(dir, "jobs.jsonl"), [...bad, good].join("\n") + "\nnull")
