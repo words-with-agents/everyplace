@@ -594,6 +594,14 @@ export function retryAt(header: string | null, now: number) {
   return time > now ? time : now + 60_000
 }
 
+function shareRead<K>(inFlight: Map<K, Promise<unknown>>, key: K, read: () => Promise<unknown>) {
+  const existing = inFlight.get(key)
+  if (existing) return existing
+  const pending = read().finally(() => { inFlight.delete(key) })
+  inFlight.set(key, pending)
+  return pending
+}
+
 export class Pool {
   readonly accounts: Account[]
   readonly router: Router
@@ -606,6 +614,8 @@ export class Pool {
   readonly #claudeChecks = new Map<string, number>()
   readonly #creditRetryAt = new WeakMap<Account, number>()
   readonly #quotaInFlight = new Map<Account, Promise<unknown>>()
+  // Keyed by the credentials object, which a new sign-in or renewal replaces, so a read never answers for an older session.
+  readonly #creditsInFlight = new Map<Account["credentials"], Promise<unknown>>()
   readonly warmHours?: Set<number>
   readonly history: Record<string, Tick>
   readonly stateFile: string
@@ -642,16 +652,11 @@ export class Pool {
   }
 
   async quota(account: Account, operation = "usage", requestId?: string) {
-    if (operation === "usage") {
-      const existing = this.#quotaInFlight.get(account)
-      if (existing) return existing
-      const pending = this.#fetchQuota(account, operation, requestId).finally(() => {
-        this.#quotaInFlight.delete(account)
-      })
-      this.#quotaInFlight.set(account, pending)
-      return pending
-    }
-    return this.#fetchQuota(account, operation, requestId)
+    const read = () => this.#fetchQuota(account, operation, requestId)
+    if (operation === "usage") return shareRead(this.#quotaInFlight, account, read)
+    if (operation === "rate-limit-reset-credits") return shareRead(this.#creditsInFlight, account.credentials, read)
+    // Every redemption spends a credit, so each one is sent.
+    return read()
   }
 
   async #fetchQuota(account: Account, operation: string, requestId?: string) {
@@ -684,7 +689,11 @@ export class Pool {
       if (credits) this.#creditRetryAt.set(account, retry)
       else account.checkAfter = retry
     }
-    if (!response.ok) throw new Error("Quota unavailable")
+    if (!response.ok) {
+      // An unread body keeps its socket open until the provider closes it or the request times out.
+      await response.body?.cancel().catch(() => {})
+      throw new Error("Quota unavailable")
+    }
     const value = await response.json()
     if (operation === "usage") {
       account.checkAfter = undefined
