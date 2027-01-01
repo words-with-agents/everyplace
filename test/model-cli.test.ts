@@ -502,16 +502,35 @@ test("a failed provider switch detaches the old owned catalog", async t => {
   assert.equal(existsSync(catalog), false)
 })
 
-test("an offline upgrade can reuse a legacy snapshot newer than the config", t => {
-  const { home, file, store, sync, catalog, source } = setup(t)
-  countingCodex(t, home, [], "process.exit(1)")
-  rmSync(source)
-  mkdirSync(store)
-  const snapshot = join(store, `codex-provider-${hash(catalog)}.json`)
-  writeFileSync(snapshot, JSON.stringify({ checkedAt: Math.ceil(statSync(file).mtimeMs), models: [astra] }))
-  assert.equal(sync(rules).status, "applied")
-  assert.equal(JSON.parse(readFileSync(snapshot, "utf8")).configHash, hash(original))
+test("a failed retry after a provider switch during a stale native probe ignores old models", async t => {
+  const { home, file, store, source, catalog, sync } = setup(t)
+  utimesSync(source, 1, 1)
+  const spawns = countingCodex(t, home, [], `
+fs.writeFileSync(${JSON.stringify(file)}, ${JSON.stringify('model_provider = "other"\n' + original)})
+process.exit(1)
+`)
+  await refreshProviderModels({ home, store }, rules)
+  assert.equal(sync(rules).status, "unavailable")
+  assert.equal(existsSync(catalog), false)
+  assert.equal(spawns(), 2)
 })
+
+for (const native of ["missing", "older"]) {
+  test(`an offline upgrade can reuse a legacy snapshot when the native cache is ${native}`, t => {
+    const { home, file, store, sync, catalog, source } = setup(t)
+    countingCodex(t, home, [], "process.exit(1)")
+    if (native === "missing") rmSync(source)
+    else {
+      writeFileSync(source, JSON.stringify({ models: [sol] }))
+      utimesSync(source, 1, 1)
+    }
+    mkdirSync(store)
+    const snapshot = join(store, `codex-provider-${hash(catalog)}.json`)
+    writeFileSync(snapshot, JSON.stringify({ checkedAt: Math.ceil(statSync(file).mtimeMs), models: [astra] }))
+    assert.equal(sync(rules).status, "applied")
+    assert.equal(JSON.parse(readFileSync(snapshot, "utf8")).configHash, hash(original))
+  })
+}
 
 test("a provider switch retries a failed prefetch with an unchanged cache", async t => {
   const { home, store, source, file } = setup(t)

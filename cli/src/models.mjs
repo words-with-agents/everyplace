@@ -131,7 +131,7 @@ function providerState(home, snapshot, settings) {
   let saved = readSnapshot(snapshot)
   if (saved?.legacy) {
     // Pre-hash snapshots are fallback only when the config predates the probe.
-    if (!local && stat(join(home, "config.toml"))?.mtimeMs <= saved.checkedAt) return { source: saved, fresh: false }
+    if ((!local || local.mtimeMs <= saved.checkedAt) && stat(join(home, "config.toml"))?.mtimeMs <= saved.checkedAt) return { source: saved, fresh: false }
     saved = undefined
   }
   const identity = probeIdentity(settings)
@@ -144,7 +144,7 @@ function providerState(home, snapshot, settings) {
   const fetchedAt = native && source?.fetched_at ? Date.parse(source.fetched_at) : checkedAt
   const fresh = Boolean(!changed && source && Date.now() - fetchedAt < 300_000)
   // Record only identity for native hits. Codex owns the models and their freshness timestamp.
-  if (fresh && native && !saved && validModels(source.models)) {
+  if (native && !saved && validModels(source.models)) {
     writeFile(snapshot, JSON.stringify({ ...identity, native: true }))
   }
   return { source, fetchedAt, fresh }
