@@ -1810,7 +1810,7 @@ export async function saveItem(db: Db, userId: string, workspaceId: string, inpu
           checkPreference ? undefined : isNull(everyplaceItems.readPreference),
           checkPreference ? undefined : sql`NOT (${everyplaceItems.optIn} = 1 AND ${everyplaceItems.name} = ${readPreferenceName})`,
         ))
-        .returning(), { workspaceId, type: "item.updated", data: { kind: input.kind, from: input.version!, to: input.version! + 1 }, subject: `item:${input.id}`, label: input.name, at: now }, actor)
+        .returning({ files: everyplaceItems.files, grantId: everyplaceItems.grantId, optIn: everyplaceItems.optIn }), { workspaceId, type: "item.updated", data: { kind: input.kind, from: input.version!, to: input.version! + 1 }, subject: `item:${input.id}`, label: input.name, at: now }, actor)
       if (!row) {
         const [current] = await db
           .select()
@@ -1827,7 +1827,7 @@ export async function saveItem(db: Db, userId: string, workspaceId: string, inpu
           data: { current: toItem(current) },
         })
       }
-      saved = toItem(row)
+      saved = toItem({ ...row, id: input.id, kind: input.kind, name: input.name, body: input.body, source, version: input.version + 1, updatedAt: now })
     }
   } catch (error) {
     if (isUniqueViolation(error)) throw new HTTPError({ status: 409, message: nameInUse(input) })

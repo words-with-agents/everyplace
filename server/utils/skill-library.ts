@@ -314,18 +314,44 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
     return { itemId, version: original.version, name: original.name, body: original.body, files: original.files ?? {} }
   }
 
-  async function publish(access: Access, version: number, folder: SkillFolder, action: "skill.updated" | "skill.restored" | { proposalId: string }, historyEvent?: HistoryInput | null) {
-    const { item, original, role } = access
+  /** Refuses an edit this person cannot make, and returns the match that refuses it again inside the write. */
+  function editableAt({ item, original, role }: Access, version: number) {
     if (role !== "owner" && role !== "publish") throw forbidden()
     if (original.version !== version) throw stale()
-    await validateEdit(original, folder)
-    const permission = item.grantId
+    return and(eq(items.id, original.id), eq(items.kind, "skill"), eq(items.version, version), item.grantId
       ? sql`exists (select 1 from skill_grants where id = ${item.grantId} and role = 'publish' and item_id = ${original.id})`
-      : isNull(items.grantId)
+      : isNull(items.grantId))
+  }
+
+  async function publish(access: Access, version: number, folder: SkillFolder, action: "skill.updated" | "skill.restored" | { proposalId: string }, historyEvent?: HistoryInput | null) {
+    const { original } = access
+    const editable = editableAt(access, version)
+    await validateEdit(original, folder)
     const authorship = typeof action === "string" ? record(action, original.id) : record("skill.approved", action.proposalId)
     const published = await publication(folder, authorship)
     const update = () => db.update(items).set({ ...published, source: "", version: version + 1 })
-      .where(and(eq(items.id, original.id), eq(items.kind, "skill"), eq(items.version, version), permission))
+      .where(editable)
+      .returning({ version: items.version, digest: items.digest })
+    const [updated] = historyEvent ? await withHistory(db, update, historyEvent, historyActor) : await update()
+    if (!updated) throw stale()
+    return updated
+  }
+
+  /** Publishes an earlier release again. The database copies it, so its text and files never travel. */
+  async function restore(access: Access, version: number, from: number, historyEvent: HistoryInput | null) {
+    const { original } = access
+    const release = and(eq(releases.itemId, original.id), eq(releases.version, from))
+    const [found] = await db.select({ name: releases.name, digest: releases.digest }).from(releases).where(release)
+    if (!found) throw missing()
+    // These need the checks that publishing a folder makes.
+    if (!found.digest || !original.digest || found.name !== original.name)
+      return publish(access, version, await releaseAt(original.id, from), "skill.restored", historyEvent)
+    const editable = editableAt(access, version)
+    const authorship = record("skill.restored", original.id)
+    const update = () => db.update(items).set({
+      name: sql`${releases.name}`, body: sql`${releases.body}`, files: sql`${releases.files}`, digest: sql`${releases.digest}`,
+      publisher: email, authorship, updatedAt: authorship.at, source: "", version: version + 1,
+    }).from(releases).where(and(release, editable))
       .returning({ version: items.version, digest: items.digest })
     const [updated] = historyEvent ? await withHistory(db, update, historyEvent, historyActor) : await update()
     if (!updated) throw stale()
@@ -560,14 +586,17 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
       case "review": {
         if (role !== "owner" && role !== "publish") throw forbidden()
         const match = and(eq(proposals.itemId, original.id), eq(proposals.id, input.proposalId))
-        const [proposal] = await db.select().from(proposals).where(match)
-        if (!proposal) throw missing()
-        if (input.approve) await publish(access, proposal.version, proposal, { proposalId: proposal.id })
-        await writeWithAction(() => db.delete(proposals).where(match), input, item.id, recordAction)
+        if (input.approve) {
+          const [proposal] = await db.select().from(proposals).where(match)
+          if (!proposal) throw missing()
+          await publish(access, proposal.version, proposal, { proposalId: proposal.id })
+        }
+        const removed = await writeWithAction(() => db.delete(proposals).where(match).returning({ id: proposals.id }), input, item.id, recordAction)
+        if (!input.approve && !removed[0]) throw missing()
         break
       }
       case "rollback":
-        await publish(access, input.version, await releaseAt(original.id, input.restore), "skill.restored", actionHistory(input, item.id, recordAction))
+        await restore(access, input.version, input.restore, actionHistory(input, item.id, recordAction))
         break
       case "visibility": {
         if (role !== "owner") throw forbidden()

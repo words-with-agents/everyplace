@@ -1,57 +1,16 @@
 import assert from "node:assert/strict"
-import type { SQLInputValue } from "node:sqlite"
 import { test } from "node:test"
 import { drizzle } from "drizzle-orm/node-sqlite"
 import { eq } from "drizzle-orm"
 import * as v from "valibot"
-import { user } from "../server/databases/default/auth.ts"
 import { webhookDeliveries, webhooks } from "../server/databases/default/everyplace.ts"
 import { history } from "../server/databases/default/history.ts"
-import { createWorkspace } from "../server/utils/everyplace.ts"
 import { historyPage, HistoryQuery, recordHistory, workspaceHistoryResponse } from "../server/utils/history.ts"
 import { installOrganizationSkill } from "../server/utils/organization-install.ts"
 import { organizationRequest } from "../server/utils/organizations.ts"
 import { serveCatalog } from "../server/utils/skill-catalog.ts"
-import { skillLibrary } from "../server/utils/skill-library.ts"
 import { claimDeliveries, createWebhook, receiveWebhook, WebhookBody } from "../server/utils/webhooks.ts"
-import { testAuth, testD1 } from "./helpers.ts"
-
-/** Production's D1 driver with its trips, the bytes it returned and the bytes it was sent. `before` runs ahead of each trip. */
-async function setup() {
-  const seen = { trips: 0, read: 0, sent: 0, statements: [] as string[], before: undefined as ((trip: number) => unknown) | undefined }
-  const { db, sqlite } = testD1(async () => {
-    seen.trips++
-    await seen.before?.(seen.trips)
-  })
-  const prepare = sqlite.prepare.bind(sqlite)
-  sqlite.prepare = (query: string) => {
-    const statement = prepare(query)
-    const all = statement.all.bind(statement) as (...params: SQLInputValue[]) => Record<string, unknown>[]
-    statement.all = ((...params: SQLInputValue[]) => {
-      const rows = all(...params)
-      seen.statements.push(query)
-      seen.read += JSON.stringify(rows).length
-      seen.sent += params.reduce<number>((sum, value) => sum + String(value).length, 0)
-      return rows
-    }) as typeof statement.all
-    return statement
-  }
-  const track = async <T>(run: () => T, before = (_trip: number): unknown => undefined) => {
-    Object.assign(seen, { trips: 0, read: 0, sent: 0, statements: [], before })
-    try {
-      return { result: await run(), ...seen, statements: [...seen.statements] }
-    } finally {
-      seen.before = undefined
-    }
-  }
-  const account = async (id: string) => {
-    const email = `${id}@example.test`
-    await db.insert(user).values({ id, name: id, email, emailVerified: true })
-    const { id: workspace } = await createWorkspace(db, id, "Work")
-    return { id, workspace, library: await skillLibrary(db, id, workspace, { email, emailVerified: true }) }
-  }
-  return { db, sqlite, track, account, prepare }
-}
+import { measuredD1, testAuth } from "./helpers.ts"
 
 const folder = (name = "review", extra = "") => ({
   name, body: `---\nname: ${name}\ndescription: Check a page\n---\n${extra}`, files: { "refs/a.md": "one" } as Record<string, string>,
@@ -64,7 +23,7 @@ const runners = { t3: true, claude: true, codex: true }
 const secret = "s".repeat(32)
 
 async function hooks() {
-  const env = await setup()
+  const env = await measuredD1()
   const owner = await env.account("owner")
   env.sqlite.prepare("INSERT INTO machines(id,workspace_id,name,token_hash,last_seen,created_at) VALUES ('mc_1',?,'pc','x',1,1)").run(owner.workspace)
   const create = async (name: string, extra: Partial<v.InferInput<typeof WebhookBody>> = {}) => {
@@ -151,7 +110,7 @@ test("an incoming request does not read the webhook's prompt", async () => {
 // --- Shared skills ------------------------------------------------------------------------------
 
 async function organization() {
-  const env = await setup()
+  const env = await measuredD1()
   const owner = await env.account("owner")
   const auth = testAuth(env.db).as("owner")
   const run = (input: Parameters<typeof organizationRequest>[4]) => organizationRequest(env.db, auth, "owner", owner.workspace, input)
@@ -224,7 +183,7 @@ test("an organization install reports a recipient that belongs to another member
 })
 
 test("a shared skill changes version without its contents leaving the database, and only a change is recorded", async () => {
-  const { db, sqlite, track, account } = await setup()
+  const { db, sqlite, track, account } = await measuredD1()
   const owner = await account("owner")
   const guest = await account("guest")
   const { itemId } = await owner.library.run({ action: "publish", ...folder("review", heavy) })
@@ -266,7 +225,7 @@ test("a shared skill changes version without its contents leaving the database, 
 // --- Public catalog -----------------------------------------------------------------------------
 
 test("an unchanged catalog is confirmed from its digests, and a changed or legacy one is read in full", async () => {
-  const { db, sqlite, track, account } = await setup()
+  const { db, sqlite, track, account } = await measuredD1()
   const { library } = await account("owner")
   const url = "https://example.test/.well-known/agent-skills/index.json"
   const read = (etag?: string) => track(async () => (await serveCatalog(db, new Request(url, etag ? { headers: { "if-none-match": etag } } : {})))!)
@@ -305,7 +264,7 @@ test("an unchanged catalog is confirmed from its digests, and a changed or legac
 // --- History ------------------------------------------------------------------------------------
 
 test("a changed history page is read by the IDs just found, and again if one of them merged meanwhile", async () => {
-  const { db, sqlite, track, account } = await setup()
+  const { db, sqlite, track, account } = await measuredD1()
   const { workspace } = await account("owner")
   const at = Date.now() - 1_000_000
   for (let i = 0; i < 12; i++) await recordHistory(db, {

@@ -45,12 +45,15 @@ function withoutSheet<T extends { files: Record<string, string> | null }>(item: 
   return { ...item, files, ...(sheet !== undefined && { omitted: [DESIGN_SHEET] }) }
 }
 
+// The other files can be large, so an edit reads the sheet alone.
+const sheetOf = (files: unknown) => sql<string | null>`json_extract(${files}, ${`$."${DESIGN_SHEET}"`})`
+
 // An agent that never saw the sheet cannot send it back, so leaving it out must not delete it.
 // Everyplace finds the sheet by its exact name, so another casing would be saved as an ordinary file.
-function keepSheet(files: Record<string, string>, current: Record<string, string> | null) {
+function keepSheet(files: Record<string, string>, sheet: string | null) {
   const miscased = Object.keys(files).find(path => path !== DESIGN_SHEET && path.toLowerCase() === DESIGN_SHEET)
   if (miscased) throw new HTTPError({ status: 400, message: `Name the design sheet ${DESIGN_SHEET}, in lowercase, not ${miscased}.` })
-  return current?.[DESIGN_SHEET] === undefined ? files : { [DESIGN_SHEET]: current[DESIGN_SHEET], ...files }
+  return sheet === null ? files : { [DESIGN_SHEET]: sheet, ...files }
 }
 
 const publishAccessMessage = "Nothing changed. Ask the profile owner to choose Read and publish under Agent access in Everyplace."
@@ -104,14 +107,14 @@ export function agentLibrary(db: Db, userId: string, client?: string, preloaded?
       digest: items.digest,
       grantId: items.grantId,
       source: items.source,
-      files: sql<Record<string, string> | null>`case when ${items.grantId} is null then ${items.files} else null end`.mapWith(items.files).as("files"),
+      sheet: sql<string | null>`case when ${items.grantId} is null then ${sheetOf(items.files)} end`.as("sheet"),
       grantRole: sql<typeof grants.$inferSelect.role | null>`g.role`.as("grant_role"),
       origId: sql<string | null>`${original.id}`.as("orig_id"),
       origName: sql<string | null>`${original.name}`.as("orig_name"),
       origVersion: sql<number | null>`${original.version}`.mapWith(original.version).as("orig_version"),
       origDigest: sql<string | null>`${original.digest}`.as("orig_digest"),
       origSource: sql<string | null>`${original.source}`.as("orig_source"),
-      origFiles: sql<Record<string, string> | null>`${original.files}`.mapWith(original.files).as("orig_files"),
+      origSheet: sheetOf(original.files).as("orig_sheet"),
       ownerSpaceId: sql<string | null>`${ownerSpace.id}`.as("owner_space_id"),
     }).from(items)
       .leftJoin(grantTable, eq(sql`g.id`, items.grantId))
@@ -254,16 +257,16 @@ export function agentLibrary(db: Db, userId: string, client?: string, preloaded?
       }
       if (!resolvedUser) throw skillActionForbidden()
       if (!row) throw skillMissing()
-      let orig: { id: string; name: string; version: number; digest: string | null; source: string; files: Record<string, string> | null }
+      let orig: { id: string; name: string; version: number; digest: string | null; source: string; sheet: string | null }
       if (!row.grantId) {
-        orig = { id: row.id, name: row.name, version: row.version, digest: row.digest, source: row.source, files: row.files }
+        orig = { id: row.id, name: row.name, version: row.version, digest: row.digest, source: row.source, sheet: row.sheet }
       } else {
         if (row.origId === null || row.origName === null || row.origVersion === null
           || row.origSource === null || row.ownerSpaceId === null || row.grantRole === null) throw skillMissing()
         if (row.grantRole === "read") throw skillActionForbidden()
-        orig = { id: row.origId, name: row.origName, version: row.origVersion, digest: row.origDigest, source: row.origSource, files: row.origFiles }
+        orig = { id: row.origId, name: row.origName, version: row.origVersion, digest: row.origDigest, source: row.origSource, sheet: row.origSheet }
       }
-      const files = keepSheet(proposal.files, orig.files)
+      const files = keepSheet(proposal.files, orig.sheet)
       if (proposal.version !== orig.version) throw skillStale()
       const folder = { name: proposal.name, body: proposal.body, files }
       await validateSkillEdit(orig, folder)
@@ -277,13 +280,14 @@ export function agentLibrary(db: Db, userId: string, client?: string, preloaded?
     },
     async publish(id: string, name: string, body: string, edit?: { itemId: string; version: number }, files?: Record<string, string>, agent?: Agent) {
       let source: string | undefined
-      let current: Record<string, string> | null = null
-      let skillRow: { name: string; version: number; digest: string | null; source: string; grantId: string | null; files: Record<string, string> | null } | undefined
+      let sheet: string | null = null
+      let skillRow: { name: string; version: number; digest: string | null; source: string; grantId: string | null; sheet: string | null; paths: number } | undefined
       let resolvedUser = preloaded?.user
       if (edit) {
         const skillQuery = () => db.select({
           name: items.name, version: items.version, digest: items.digest,
-          source: items.source, grantId: items.grantId, files: items.files,
+          source: items.source, grantId: items.grantId, sheet: sheetOf(items.files).as("sheet"),
+          paths: sql<number>`(select count(*) from json_each(${items.files}))`.mapWith(Number).as("paths"),
         }).from(items)
           .where(and(eq(items.workspaceId, id), eq(items.id, edit.itemId), eq(items.kind, "skill")))
         if (preloaded?.workspaces) {
@@ -308,14 +312,14 @@ export function agentLibrary(db: Db, userId: string, client?: string, preloaded?
         if (!skillRow) throw new HTTPError({ status: 404, message: "Skill unavailable." })
         if (skillRow.grantId) throw new HTTPError({ status: 403, message: "Use propose_skill to edit a shared skill." })
         source = skillRow.source
-        current = skillRow.files
+        sheet = skillRow.sheet
         // get_skill shows this skill without files, so an agent edits it without files.
-        if (current?.[DESIGN_SHEET] !== undefined && Object.keys(current).length === 1) files ??= {}
+        if (sheet !== null && skillRow.paths === 1) files ??= {}
       } else {
         await requirePublishing(id)
       }
       if (files) {
-        const nextFiles = keepSheet(files, current)
+        const nextFiles = keepSheet(files, sheet)
         if (edit && skillRow) {
           if (!resolvedUser) throw skillActionForbidden()
           if (skillRow.version !== edit.version) throw skillStale()
