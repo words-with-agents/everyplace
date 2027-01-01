@@ -2,7 +2,7 @@
 import assert from "node:assert/strict"
 import { once } from "node:events"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
-import { createServer } from "node:http"
+import { createServer, IncomingMessage } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough } from "node:stream"
@@ -68,6 +68,24 @@ test("Teleproxy's answer gives the pool's capacity", async t => {
   const dir = folder(t)
   await listen(t, (_req, res) => { res.end(JSON.stringify([{ provider: "codex", state: "ready" }])) }, join(dir, "control.sock"))
   assert.equal((await poolCapacity(dir, "codex")).available, true)
+})
+
+test("an account label stays whole when Teleproxy's answer splits one of its characters", async t => {
+  const dir = folder(t)
+  const accounts = [{ provider: "codex", label: "Málaga", state: "ready" }]
+  const answer = Buffer.from(JSON.stringify(accounts))
+  const middle = answer.indexOf("á") + 1
+  let parts = 0
+  await listen(t, (_req, res) => { res.write(answer.subarray(0, middle)); setTimeout(() => res.end(answer.subarray(middle)), 20) }, join(dir, "control.sock"))
+  const on = IncomingMessage.prototype.on
+  t.mock.method(IncomingMessage.prototype, "on", function (event, run) {
+    return on.call(this, event, event === "data" && this.statusCode ? chunk => { parts++; run(chunk) } : run)
+  })
+  // The capacity has no labels in it, so look at the answer where it is parsed.
+  const parse = t.mock.method(JSON, "parse")
+  assert.equal((await poolCapacity(dir, "codex")).available, true)
+  assert.ok(parts > 1, "the answer arrived in parts")
+  assert.deepEqual(parse.mock.calls.map(call => call.result), [accounts])
 })
 
 for (const [name, answer] of Object.entries(poolAnswers)) {

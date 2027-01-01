@@ -681,8 +681,8 @@ function createStore(dir: string): RotationStore {
     const continuation = db.prepare("SELECT session FROM continuations WHERE directory = ?")
     const owner = db.prepare("SELECT profile FROM owners WHERE key = ?")
     const handoff = db.prepare("SELECT profile FROM handoffs WHERE session = ?")
-    const states = db.prepare(`SELECT profile, turn, cooldown FROM selections LEFT JOIN cooldowns USING (profile)
-      UNION ALL SELECT profile, NULL, cooldown FROM cooldowns WHERE profile NOT IN (SELECT profile FROM selections)`)
+    const states = db.prepare(`SELECT value AS profile, turn, cooldown FROM json_each(?)
+      LEFT JOIN selections ON selections.profile = value LEFT JOIN cooldowns ON cooldowns.profile = value`)
     const recordHandoff = db.prepare("INSERT OR REPLACE INTO handoffs VALUES (?, ?)")
     const recordSelection = db.prepare("INSERT OR REPLACE INTO selections (profile, turn) SELECT ?, MAX(?, COALESCE(MAX(turn), 0) + 1) FROM selections")
     const idleStmt = db.prepare(`SELECT 1 FROM selections WHERE profile = ? AND turn >= ?
@@ -1036,7 +1036,7 @@ function planSelection(
   if (active && !resume) return { done: { error: "unknown_session" } }
   if (active && !input.handoff) return { done: { error: "session_limited" } }
   const stateByProfile = new Map<string, { turn: number, cooldown: number }>()
-  for (const row of store.states.all()) {
+  for (const row of store.states.all(JSON.stringify(profiles.map(p => p.registration)))) {
     if (typeof row.profile !== "string") continue
     stateByProfile.set(row.profile, { turn: Number(row.turn ?? 0), cooldown: Number(row.cooldown ?? 0) })
   }
