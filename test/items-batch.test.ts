@@ -483,6 +483,100 @@ test("instruction creates run keepInstructionsOff across batches and safely skip
   await assertHistoryUsageExact(db, ws.id)
 })
 
+/** What each instruction has off per computer and agent, by name, since ids differ between databases. */
+function instructionsOff(sqlite: DatabaseSync) {
+  return sqlite.prepare(`SELECT items.name, machines.name AS computer, agent, enabled, automatic FROM skill_exclusions
+    JOIN items ON items.id = item_id JOIN machines ON machines.id = machine_id ORDER BY 1, 2, 3`).all()
+    .map(row => Object.values(row).join(" "))
+}
+
+/** Saves the same entries through the batch and one at a time, and checks both leave the same exclusions. */
+async function batchLikeSingles(
+  seed: (db: Db, workspaceId: string, machineIds: string[]) => Promise<Record<string, Item>>,
+  entries: (seeded: Record<string, Item>) => ItemInput[],
+) {
+  const run = async (batched: boolean) => {
+    const env = trackedD1()
+    const ws = await createWorkspace(env.db, "owner", "Personal")
+    const machineIds: string[] = []
+    for (const name of ["Desktop", "Laptop"]) {
+      const { machineId, token } = await pairComputer(env.rawDb, "owner", ws.id, name)
+      await deviceSyncFromToken(env.db, `Bearer ${token}`, { applied: -1, since: -1, agentFiles: [] })
+      machineIds.push(machineId)
+    }
+    const items = entries(await seed(env.db, ws.id, machineIds))
+    env.reset()
+    const saved: boolean[] = []
+    if (batched) {
+      saved.push(...(await saveItemsBatch(env.db, "owner", ws.id, { items })).results.map(result => result.ok))
+    } else {
+      for (const item of items) saved.push(await saveItem(env.db, "owner", ws.id, item).then(() => true, () => false))
+    }
+    const statements = env.queries.filter(query => /^\s*insert or ignore into skill_exclusions/i.test(query.sql)).length
+    await assertHistoryUsageExact(env.db, ws.id)
+    return { saved, off: instructionsOff(env.sqlite), statements }
+  }
+  const batch = await run(true)
+  const singles = await run(false)
+  assert.deepEqual(batch.saved, singles.saved)
+  assert.deepEqual(batch.off, singles.off)
+  return batch
+}
+
+test("a run of new instructions reads what is off once per chunk", async () => {
+  const batch = await batchLikeSingles(async (db, workspaceId, [desktop, laptop]) => {
+    const base = await saveItem(db, "owner", workspaceId, { kind: "instruction", name: "base.md", body: "Base" })
+    await setSkillTarget(db, "owner", workspaceId, desktop!, { itemId: base.id, agent: "claude", enabled: false })
+    await setSkillTarget(db, "owner", workspaceId, laptop!, { itemId: base.id, agent: "codex", enabled: false })
+    return {}
+  }, () => Array.from({ length: 30 }, (_, i): ItemInput => ({ kind: "instruction", name: `new-${i}.md`, body: "New" })))
+  assert.ok(batch.saved.every(Boolean))
+  assert.equal(batch.off.length, 31 * 2)
+  assert.equal(batch.statements, 2, "30 new instructions in two chunks take 2 statements, not 30")
+})
+
+test("an update between new instructions changes only what the later ones inherit", async () => {
+  const batch = await batchLikeSingles(async (db, workspaceId, [desktop, laptop]) => {
+    const base = await saveItem(db, "owner", workspaceId, { kind: "instruction", name: "base.md", body: "Base" })
+    const note = await saveItem(db, "owner", workspaceId, { kind: "script", name: "note.md", body: "Note" })
+    await setSkillTarget(db, "owner", workspaceId, desktop!, { itemId: base.id, agent: "codex", enabled: false })
+    await setSkillTarget(db, "owner", workspaceId, laptop!, { itemId: base.id, agent: "codex", enabled: false })
+    return { base, note }
+  }, ({ note }) => [
+    { kind: "instruction", name: "before-1.md", body: "New" },
+    { kind: "instruction", name: "base.md", body: "Name in use" },
+    { kind: "skill", name: "between", body: "---\nname: between\ndescription: Between\n---\n" },
+    { kind: "instruction", name: "before-2.md", body: "New" },
+    { kind: "instruction", name: "before-2.md", body: "Name repeated in the batch" },
+    // Codex now has one instruction on, so nothing created after this starts off.
+    { id: note!.id, version: note!.version, kind: "instruction", name: "note.md", body: "Note" },
+    { kind: "instruction", name: "after-1.md", body: "New" },
+    { kind: "instruction", name: "after-2.md", body: "New" },
+    // Back to a script, so Codex has every instruction off only if the two above do too.
+    { id: note!.id, version: note!.version + 1, kind: "script", name: "note.md", body: "Note" },
+    { kind: "instruction", name: "last.md", body: "New" },
+  ])
+  assert.deepEqual(batch.saved, [true, false, true, true, false, true, true, true, true, true])
+  assert.deepEqual([...new Set(batch.off.map(row => row.split(" ")[0]))], ["base.md", "before-1.md", "before-2.md"])
+  assert.equal(batch.statements, 3, "one statement per run of creates between updates")
+})
+
+test("new instructions inherit from instructions limited to one computer when nothing else is shared", async () => {
+  const batch = await batchLikeSingles(async (db, workspaceId, [desktop]) => {
+    const local = await saveItem(db, "owner", workspaceId, { kind: "instruction", name: "local.md", body: "Local", machineId: desktop! })
+    await setSkillTarget(db, "owner", workspaceId, desktop!, { itemId: local.id, agent: "gemini", enabled: false })
+    return {}
+  }, () => [
+    { kind: "instruction", name: "one.md", body: "New" },
+    { kind: "instruction", name: "local.md", body: "Name in use" },
+    { kind: "instruction", name: "two.md", body: "New" },
+  ])
+  assert.deepEqual(batch.saved, [true, false, true])
+  assert.ok(batch.off.some(row => row.startsWith("one.md Desktop gemini")), batch.off.join("\n"))
+  assert.ok(batch.off.some(row => row.startsWith("two.md Desktop gemini")), batch.off.join("\n"))
+  assert.equal(batch.statements, 1)
+})
+
 test("empty, >200 items, oversized body, and invalid item batches are rejected with 400", async () => {
   const db = testDb()
   const ws = await createWorkspace(db, "owner", "Personal")

@@ -1,4 +1,4 @@
-import fs, { lstatSync, readFileSync, statSync } from "node:fs"
+import { lstatSync, readFileSync, statSync, type Stats } from "node:fs"
 import fsp from "node:fs/promises"
 import { join } from "node:path"
 import { maintain, openLocalStore } from "@everyplace/ai-recovery/local-store"
@@ -321,38 +321,10 @@ async function readdirWithTypesSafe(path: string) {
   }
 }
 
-function readdirSyncSafe(path: string) {
-  try { return fs.readdirSync(path) } catch (error) {
-    if (isMissingError(error)) return undefined
-    throw error
-  }
-}
-
-function readdirSyncWithTypesSafe(path: string) {
-  try { return fs.readdirSync(path, { withFileTypes: true }) } catch (error) {
-    if (isMissingError(error)) return undefined
-    throw error
-  }
-}
-
 async function resolveProjectsRootAsync(home: string) {
   const root = join(home, "projects")
   try {
     return await fsp.realpath(root)
-  } catch (error) {
-    if (isMissingError(error)) {
-      detachHome(home)
-      deleteRootIndex(root)
-      return undefined
-    }
-    return root
-  }
-}
-
-function resolveProjectsRootSync(home: string) {
-  const root = join(home, "projects")
-  try {
-    return fs.realpathSync(root)
   } catch (error) {
     if (isMissingError(error)) {
       detachHome(home)
@@ -451,45 +423,6 @@ function refreshTranscriptIndexAsync(realRoot: string, homes: string[]): Promise
   return nextPromise
 }
 
-function scanTranscriptRootSync(realRoot: string, homes: string[]): HomeTranscriptIndex | undefined {
-  const rootStat = fs.statSync(realRoot, { throwIfNoEntry: false })
-  if (!rootStat?.isDirectory()) {
-    for (const home of homes) detachHome(home)
-    deleteRootIndex(realRoot)
-    return undefined
-  }
-  let index = transcriptIndex.get(realRoot)
-  if (!index || !isFreshMs(rootStat, index)) {
-    const scannedAt = Date.now()
-    const dirents = readdirSyncWithTypesSafe(realRoot)
-    if (!dirents) {
-      for (const home of homes) detachHome(home)
-      deleteRootIndex(realRoot)
-      return undefined
-    }
-    index = syncRootIndex(realRoot, rootStat, dirents.filter(d => d.isDirectory()).map(d => d.name), scannedAt)
-  }
-  for (const home of homes) attachHome(home, realRoot, index)
-
-  for (const [name, folder] of Array.from(index.folders.entries())) {
-    const stat = fs.lstatSync(folder.path, { throwIfNoEntry: false })
-    if (!stat?.isDirectory()) {
-      removeFolderIndex(index, name, folder)
-      continue
-    }
-    if (!isFreshMs(stat, folder)) {
-      const scannedAt = Date.now()
-      const files = readdirSyncSafe(folder.path)
-      if (!files) {
-        removeFolderIndex(index, name, folder)
-        continue
-      }
-      updateFolderIndex(index, name, folder, stat, scannedAt, files)
-    }
-  }
-  return index
-}
-
 function uniqueRelMatch(index: HomeTranscriptIndex | undefined, key: string) {
   const hit = index?.byKey.get(key)
   return typeof hit === "string" ? hit : undefined
@@ -519,7 +452,7 @@ async function probeTranscriptRootAsync(realRoot: string, sessionId: string): Pr
   const folders = dirents.filter(d => d.isDirectory()).map(d => d.name)
   if (!folders.length) return undefined
   const filename = `${sessionId}.jsonl`
-  let match: { rel: string, stat: fs.Stats } | undefined
+  let match: { rel: string, stat: Stats } | undefined
   let duplicate = false
   const workerCount = Math.min(FOLDER_SCAN_CONCURRENCY, folders.length)
   let cursor = 0
@@ -547,24 +480,6 @@ async function probeTranscriptRootAsync(realRoot: string, sessionId: string): Pr
   return !duplicate && match && validTranscriptStat(match.stat) ? match.rel : undefined
 }
 
-function probeTranscriptRootSync(realRoot: string, sessionId: string): string | undefined {
-  const rootStat = fs.statSync(realRoot, { throwIfNoEntry: false })
-  if (!rootStat?.isDirectory()) return undefined
-  const dirents = readdirSyncWithTypesSafe(realRoot)
-  if (!dirents) return undefined
-  const filename = `${sessionId}.jsonl`
-  let match: { rel: string, stat: fs.Stats } | undefined
-  for (const dirent of dirents) {
-    if (!dirent.isDirectory()) continue
-    const rel = join(dirent.name, filename)
-    const stat = fs.lstatSync(join(realRoot, rel), { throwIfNoEntry: false })
-    if (!stat) continue
-    if (match) return undefined
-    match = { rel, stat }
-  }
-  return match && validTranscriptStat(match.stat) ? match.rel : undefined
-}
-
 async function transcriptPathAsync(home: string, key: string, sessionId?: string) {
   // Accounts that share transcripts reach them through a link.
   const root = join(home, "projects")
@@ -579,21 +494,6 @@ async function transcriptPathAsync(home: string, key: string, sessionId?: string
   if (!rel) return undefined
   const full = join(root, rel)
   return validTranscriptStat(await lstatOnlySafe(full)) ? full : undefined
-}
-
-function transcriptPathSync(home: string, key: string, sessionId?: string) {
-  const root = join(home, "projects")
-  const realRoot = resolveProjectsRootSync(home)
-  if (!realRoot) return undefined
-  const direct = directSessionId(sessionId, key)
-  if (direct) {
-    const rel = probeTranscriptRootSync(realRoot, direct)
-    return rel ? join(root, rel) : undefined
-  }
-  const rel = uniqueRelMatch(scanTranscriptRootSync(realRoot, [home]), key)
-  if (!rel) return undefined
-  const full = join(root, rel)
-  return validTranscriptStat(fs.lstatSync(full, { throwIfNoEntry: false })) ? full : undefined
 }
 
 async function findTranscriptHoldersAsync(profiles: ClaudeProfile[], key: string, sessionId?: string) {
@@ -613,26 +513,6 @@ async function findTranscriptHoldersAsync(profiles: ClaudeProfile[], key: string
     if (!validTranscriptStat(await lstatOnlySafe(join(realRoot, rel)))) return
     for (const idx of group.indices) matched[idx] = true
   }))
-  return profiles.filter((_, i) => matched[i])
-}
-
-function findTranscriptHoldersSync(profiles: ClaudeProfile[], key: string, sessionId?: string) {
-  const direct = directSessionId(sessionId, key)
-  const roots = profiles.map(p => resolveProjectsRootSync(p.home))
-  const byRealRoot = groupProfilesByRealRoot(profiles, roots)
-  const matched = Array.from({ length: profiles.length }, () => false)
-  for (const [realRoot, group] of byRealRoot) {
-    if (direct) {
-      const rel = probeTranscriptRootSync(realRoot, direct)
-      if (!rel) continue
-      for (const idx of group.indices) matched[idx] = true
-      continue
-    }
-    const rel = uniqueRelMatch(scanTranscriptRootSync(realRoot, group.homes), key)
-    if (!rel) continue
-    if (!validTranscriptStat(fs.lstatSync(join(realRoot, rel), { throwIfNoEntry: false }))) continue
-    for (const idx of group.indices) matched[idx] = true
-  }
   return profiles.filter((_, i) => matched[i])
 }
 
@@ -1177,24 +1057,7 @@ function commitSelection(
   return writeSelection(store, router, plan, now, transcript)
 }
 
-export function selectClaude(dir: string, router: Router, input: ClaudeSelection): ClaudeSelectionResult {
-  validateInput(input)
-  if (input.event && !(input.probe && !input.resume)) return handleEvent(dir, input)
-  const profiles = claudeProfiles(dir)
-  if (input.probe && !input.resume) return { name: profiles[0]?.name }
-  const now = Date.now()
-  const store = openStore(dir)
-  const unknown = unowned(store, input)
-  const holders = unknown ? findTranscriptHoldersSync(profiles, unknown, input.sessionId) : []
-  const plan = holders.length
-    ? planSelection(store, router, holders, { ...input, resume: false }, now)
-    : planSelection(store, router, profiles, input, now)
-  if ("done" in plan) return plan.done
-  const transcript = plan.needsTranscript ? transcriptPathSync(plan.sourceHome!, plan.session!, input.sessionId) : undefined
-  return commitSelection(store, router, plan, now, transcript)
-}
-
-export async function selectClaudeAsync(dir: string, router: Router, input: ClaudeSelection): Promise<ClaudeSelectionResult> {
+export async function selectClaude(dir: string, router: Router, input: ClaudeSelection): Promise<ClaudeSelectionResult> {
   validateInput(input)
   if (input.event && !(input.probe && !input.resume)) return handleEvent(dir, input)
   let profiles = claudeProfiles(dir)

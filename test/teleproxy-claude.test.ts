@@ -698,7 +698,7 @@ test("a reset-less hook report cannot replace a known active reset", { skip: pro
   const { Router } = await import(new URL("../packages/teleproxy/src/routing.ts", import.meta.url).href)
   const readCooldown = () => db.prepare("SELECT cooldown FROM cooldowns WHERE profile = ?").get(registration)?.cooldown
   assert.equal(readCooldown(), resetsAt * 1000)
-  selectClaude(dir, new Router(), { event: "limited", registration })
+  await selectClaude(dir, new Router(), { event: "limited", registration })
   assert.equal(readCooldown(), resetsAt * 1000)
 })
 

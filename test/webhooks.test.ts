@@ -4,7 +4,10 @@ import { test } from "node:test"
 import { eq, sql } from "drizzle-orm"
 import { webhookDeliveries, teleproxyReports, everyplaceWorkspaces } from "../server/databases/default/everyplace.ts"
 import { deviceSync, machineFromToken, setPrimary } from "../server/utils/everyplace.ts"
-import { claimDeliveriesFromToken, createWebhook, deleteWebhook, listWebhooks, providerHasQuota, readLimited, receiveWebhook, reportDeliveryFromToken, rotateWebhookToken, setWebhookEnabled, WebhookBody } from "../server/utils/webhooks.ts"
+import {
+  claimDeliveriesFromToken, createWebhook, deleteWebhook, listWebhooks, passesFilters, providerHasQuota, readLimited, receiveWebhook,
+  reportDeliveryFromToken, rotateWebhookToken, setWebhookEnabled, WebhookBody,
+} from "../server/utils/webhooks.ts"
 import * as v from "valibot"
 import { privateWorkspaces, testDb, pairComputer, byId } from "./helpers.ts"
 
@@ -69,6 +72,30 @@ test("the token is stored hashed, shown once and checked on every request", asyn
   await assert.rejects(receiveWebhook(db, hook.params, post({})), { status: 404 })
   assert.equal((await receiveWebhook(db, { id: hook.id, token: new URL(rotated.url).pathname.split("/")[4]! }, post({}))).status, 202)
   await assert.rejects(rotateWebhookToken(db, "stranger", ws.id, hook.id), { status: 404 })
+})
+
+test("a filter compares every kind of value and reads it once however many options it has", () => {
+  let serialized = 0
+  const counted = { id: 7, toJSON: () => { serialized++; return { id: 7 } } }
+  const source = { header: {}, body: { text: "x", empty: "", zero: 0, off: false, none: null, list: [1, 2], object: { a: 1 }, counted } }
+  const passes = (path: string, equals?: unknown, not?: true) => passesFilters([{ path: `body.${path}`, equals, not } as Parameters<typeof passesFilters>[0][number]], source)
+  const cases: [path: string, equals: unknown, matches: boolean][] = [
+    ["text", undefined, true], ["empty", undefined, true], ["zero", undefined, true], ["off", undefined, true],
+    ["none", undefined, false], ["missing", undefined, false], ["object", undefined, true],
+    ["text", "x", true], ["text", ["y", "x"], true], ["text", ["y", "z"], false], ["text", [], false], ["missing", [], false],
+    ["zero", 0, true], ["zero", "0", true], ["off", false, true], ["off", ["true", "false"], true],
+    ["none", "", true], ["missing", "", true], ["missing", "x", false],
+    ["list", "[1,2]", true], ["list", ["1", "2"], false], ["list.0", ["2", 1], true],
+    ["object", "{\"a\":1}", true], ["object", ["a", "b"], false],
+  ]
+  for (const [path, equals, matches] of cases) {
+    assert.equal(passes(path, equals), matches, `${path} ${JSON.stringify(equals)}`)
+    assert.equal(passes(path, equals, true), !matches, `not ${path} ${JSON.stringify(equals)}`)
+  }
+  assert.equal(passes("counted"), true)
+  assert.equal(serialized, 0, "a filter without options does not serialize the value")
+  assert.equal(passes("counted", Array.from({ length: 16 }, (_, i) => `n${i}`)), false)
+  assert.equal(serialized, 1)
 })
 
 test("a delivery has one outcome: accepted, duplicate, filtered, rate limited or disabled", async () => {
