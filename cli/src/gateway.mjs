@@ -592,7 +592,11 @@ function serviceReply(tool, answer) {
 
 // The server says what to do next, such as which field is missing. It can also repeat the words of a service.
 function serviceFailure(name, error) {
-  if (error?.name === "TimeoutError") return failure("The service did not answer in time. Nothing was changed. Retry once.")
+  if (error?.name === "TimeoutError") {
+    return failure(name === "read_service"
+      ? "The service did not answer in time. The outcome is unknown. Check the service before trying again."
+      : "The service did not answer in time. Nothing was changed. Retry once.")
+  }
   if ([400, 403, 404, 409, 413, 429, 502].includes(error?.status) && !containsSecret(error.message)) return failure(error.message)
   return failure(answerFailure(name, error))
 }

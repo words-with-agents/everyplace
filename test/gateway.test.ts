@@ -2401,8 +2401,10 @@ test("a computer with no connections of its own reads online services", async t 
   assert.equal((await refused(409, "The sign-in to this service ended.")).content[0].text, "The sign-in to this service ended.")
   assert.match((await refused(401, "Removed")).content[0].text, /not paired/)
   const before = asked.length
-  assert.match((await ask("read_service", { service: "sv_1", tool: "find_notes" }, () => { throw new DOMException("late", "TimeoutError") })).content[0].text, /did not answer in time/)
+  const timeout = () => { throw new DOMException("late", "TimeoutError") }
+  assert.equal((await ask("read_service", { service: "sv_1", tool: "find_notes" }, timeout)).content[0].text, "The service did not answer in time. The outcome is unknown. Check the service before trying again.")
   assert.equal(asked.length, before + 1, "a slow service is asked once")
+  assert.match((await ask("search_services", { query: "notes" }, timeout)).content[0].text, /Retry once/)
 })
 
 test("list_computers reads current preferences only for the paired profile and never controls a desktop", async t => {
