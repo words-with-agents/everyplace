@@ -908,7 +908,7 @@ test("the previous holder can still say elsewhere after a retry aborts", async (
   assert.equal((await read(app, { id: "two" })).status, 200)
 })
 
-test("aborting a retry after the previous holder says elsewhere keeps the decision pending", async () => {
+for (const timing of ["before", "after"]) test(`a decline ${timing} the replacement update survives an aborted retry`, async () => {
   const controller = new AbortController()
   const store = memoryStore()
   const app = createConnectApp({
@@ -917,9 +917,11 @@ test("aborting a retry after the previous holder says elsewhere keeps the decisi
       ...store,
       async update(owner, match, patch) {
         if (patch.takenBy === "replacement") {
+          const claimed = timing === "after" ? await store.update(owner, match, patch) : undefined
           const result = await ack(app, { id: match.ids![0]!, status: "elsewhere", listener: "one" })
           assert.deepEqual(result.body, { recorded: true, status: "sent" })
           controller.abort()
+          if (claimed) return claimed
         }
         return store.update(owner, match, patch)
       },
@@ -930,6 +932,7 @@ test("aborting a retry after the previous holder says elsewhere keeps the decisi
   await advance(RESEND_MS, 10_000)
   const request = new Request(`${ORIGIN}/api/agent/feed?id=replacement&after=0`, { signal: controller.signal })
   assert.equal((await app.feed(request)).status, 204)
+  assert.deepEqual((await store.find("ada", {}))[0]!.declined, ["one"])
   assert.equal(await app.add(decision()), null)
   assert.equal((await read(app, { id: "two" })).status, 200)
 })

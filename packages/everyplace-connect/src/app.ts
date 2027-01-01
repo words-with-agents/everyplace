@@ -188,7 +188,7 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
       for (const notice of taken) {
         const prior = previous.get(notice.id)
         const patch = prior && prior.takenAt != null && prior.takenAt > RELEASED_FIRST && prior.declined.length === notice.declined.length
-          ? { takenAt: prior.takenAt, takenBy: prior.takenBy ?? null, claimId: prior.claimId ?? null }
+          ? { takenAt: prior.takenAt, takenBy: prior.takenBy ?? null, claimId: prior.claimId ?? null, restoreAt: now }
           : first
         const key = JSON.stringify(patch)
         const batch = batches.get(key)
@@ -221,9 +221,9 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
   /** The listener gave the notice back. Once everyone listening has, nobody has its session. */
   async function elsewhere(notice: Notice, listener: string): Promise<NoticeStatus> {
     const { owner, id } = notice
-    const declined = [...notice.declined, listener]
-    const [back] = await store.update(owner, { ids: [id], status: ["sent"], takenBy: listener }, { takenAt: null, takenBy: null, claimId: null, declined })
-    if (!back) return notice.status
+    const [back] = await store.update(owner, { ids: [id], status: ["sent"] }, { declineBy: listener })
+    if (!back || back.takenBy != null || !back.declined.includes(listener)) return notice.status
+    const declined = back.declined
     const now = Date.now()
     const heard = await store.heard(owner, now)
     const able = heard.filter((one) => notice.kind !== "start" || one.starts).map((one) => one.id)

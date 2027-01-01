@@ -41,6 +41,12 @@ export type NoticePatch = Partial<Pick<Notice, "status" | "via" | "session" | "a
   /** On first-claim rollback, atomically cancel decisions with a newer answer for the same subject and session.
    * SQL stores should use CASE WHEN EXISTS in the release UPDATE, setting cancelled and ackedAt together. */
   cancelSupersededAt?: number
+  /** Release and append a decline from the holder. For its immediate predecessor,
+   * defer the decline until rollback. Return only released notices. */
+  declineBy?: string
+  /** Restore the prior claim unless it declined. In that case release it as
+   * untaken and check for superseding answers atomically at this time. */
+  restoreAt?: number
 }
 
 /** A filter every field of which must hold. Absent fields don't filter. */
@@ -159,6 +165,8 @@ function applyPatch(notice: Notice, patch: NoticePatch): void {
 
 /** Keeps everything in this process. For tests and as the reference for a database-backed store. */
 export function memoryStore(): ConnectStore {
+  // One previous holder per live claim, replaced on retry and cleared on release.
+  const previous = new WeakMap<Notice, { listener: string, declined: boolean }>()
   const notices: Notice[] = []
   const byId = new Map<string, Notice[]>()
   const byOwner = new Map<string, Notice[]>()
@@ -248,16 +256,36 @@ export function memoryStore(): ConnectStore {
       return of(owner, match).map(cloneNotice)
     },
     async update(owner, match, patch) {
-      const changed = of(owner, match)
-      for (const notice of changed) {
+      const changed: Notice[] = []
+      for (const notice of of(owner, match)) {
         const prevStatus = notice.status
-        applyPatch(notice, patch)
-        if (patch.cancelSupersededAt !== undefined && notice.kind === "decision") {
+        const prior = previous.get(notice)
+        let change = patch
+        if (patch.declineBy !== undefined) {
+          if (notice.takenBy !== patch.declineBy) {
+            if (prior?.listener === patch.declineBy) prior.declined = true
+            continue
+          }
+          change = { takenAt: null, takenBy: null, claimId: null, declined: [...notice.declined, patch.declineBy] }
+        } else if (patch.restoreAt !== undefined && prior?.declined && prior.listener === patch.takenBy) {
+          change = {
+            takenAt: null, takenBy: null, claimId: null,
+            declined: [...notice.declined, prior.listener], cancelSupersededAt: patch.restoreAt,
+          }
+        }
+        if (change.takenBy !== undefined) {
+          if (change.takenBy && notice.takenBy && change.restoreAt === undefined) {
+            previous.set(notice, { listener: notice.takenBy, declined: false })
+          } else previous.delete(notice)
+        }
+        changed.push(notice)
+        applyPatch(notice, change)
+        if (change.cancelSupersededAt !== undefined && notice.kind === "decision") {
           const { dropId, version, questionId, actionId, session } = notice
           const answers = of(notice.owner, { kinds: ["decision"], dropId, version, questionId, actionId, session })
           if (answers.some((answer) => answer.seq > notice.seq)) {
             notice.status = "cancelled"
-            notice.ackedAt = patch.cancelSupersededAt
+            notice.ackedAt = change.cancelSupersededAt
           }
         }
         if (notice.status !== prevStatus) {
