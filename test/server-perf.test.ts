@@ -8,7 +8,7 @@ import * as v from "valibot"
 import { doctorReport } from "../shared/doctor.ts"
 import { readPreference, readPreferenceName } from "../shared/read-preference.ts"
 import { apikey, user } from "../server/databases/default/auth.ts"
-import { everyplaceItems, publicSkills, skillActivity } from "../server/databases/default/everyplace.ts"
+import { everyplaceItems, everyplaceMachines, publicSkills, skillActivity } from "../server/databases/default/everyplace.ts"
 import { batchQueries, bindDevice, createWorkspace, deviceSyncFromToken, getDoctorWorkspace, getItem, getWorkspace, getWorkspaceSummary, getWorkspaceWithInventory, listConnections, machineFromToken, removeMachine, requestDoctor, restrictToSkillsFromToken, saveItem, setPrimary, setSkillTarget, setTargetDefault, teleproxyPrimary, teleproxyServer, updateMachine, type Db } from "../server/utils/everyplace.ts"
 import { claudeFallback } from "../server/utils/claude-fallback.ts"
 import { proxyEndpoint } from "../server/utils/teleproxy-endpoint.ts"
@@ -229,12 +229,13 @@ test("narrow workspace helpers match full getWorkspace output and cut redundant 
   assert.equal(queries.length, 1)
   await assert.rejects(listConnections(db, "stranger", ws.id), { status: 404 })
 
-  // getWorkspaceSummary matches getWorkspace without item bodies
+  // getWorkspaceSummary matches getWorkspace without item bodies, icons, model reports and agent files
   const full = await getWorkspace(db, "owner", ws.id)
   const summary = await getWorkspaceSummary(db, "owner", ws.id)
   assert.deepEqual(summary, {
     ...full,
     items: full.items.map(({ id, name, kind, version, updatedAt }) => ({ id, name, kind, version, updatedAt })),
+    machines: full.machines.map(({ icon: _icon, modelReport: _modelReport, agentFiles: _agentFiles, ...machine }) => machine),
   })
 
   // getDoctorWorkspace produces the exact same doctorReport as getWorkspace
@@ -251,6 +252,51 @@ test("narrow workspace helpers match full getWorkspace output and cut redundant 
   }))
   assert.equal(res.status, 200)
   assert.equal(queries.length, 2)
+})
+
+test("getWorkspaceSummary never reads or returns icons, model reports and agent files", async () => {
+  const { db: sqlite, queries, reset } = trackedDb()
+  const { d1Like: db, batchSizes } = trackedBatches(sqlite)
+  await db.insert(user).values({ id: "owner", name: "Owner", email: "owner@example.org", emailVerified: true })
+  const ws = await createWorkspace(db, "owner", "Personal")
+  const skill = await saveItem(db, "owner", ws.id, { kind: "skill", name: "notes", body: "---\nname: notes\ndescription: Take notes\n---\nBody" })
+  const ids: string[] = []
+  for (const [at, name] of ["Zeta", "Alpha", "Mid"].entries()) {
+    const { machineId } = await pairComputer(db, "owner", ws.id, name)
+    ids.push(machineId)
+    await db.update(everyplaceMachines).set({
+      createdAt: at + 1,
+      skillTargets: true,
+      icon: `data:image/png;base64,${"A".repeat(20_000)}`,
+      modelReport: { models: "x".repeat(4_000) } as never,
+      agentFiles: [{ agent: "claude", instructions: { text: "y".repeat(20_000) } }] as never,
+      doctor: { id: `dc_${at}`, requestedAt: at + 1, result: { completedAt: at + 2, changed: at } },
+    }).where(eq(everyplaceMachines.id, machineId))
+  }
+  await setSkillTarget(db, "owner", ws.id, ids[1]!, { itemId: skill.id, agent: "codex", enabled: false })
+  await saveJobsFromToken(db, byId(ids[2]!), { epoch: true })
+  await setPrimary(db, "owner", ws.id, ids[0]!, null)
+
+  const full = await getWorkspace(db, "owner", ws.id)
+  assert.ok(full.machines.every(machine => machine.icon && machine.modelReport && machine.agentFiles))
+
+  reset()
+  batchSizes.length = 0
+  const summary = await getWorkspaceSummary(db, "owner", ws.id)
+  assert.deepEqual(batchSizes, [4])
+  assert.equal(queries.length, 4)
+  for (const sql of queries) assert.doesNotMatch(sql, /"(?:icon|agent_files|model_report)"/)
+
+  assert.deepEqual(summary.machines.map(machine => machine.id), ids)
+  for (const machine of summary.machines) {
+    for (const field of ["icon", "modelReport", "agentFiles"]) assert.equal(field in machine, false, field)
+  }
+  assert.deepEqual(summary, {
+    ...full,
+    items: full.items.map(({ id, name, kind, version, updatedAt }) => ({ id, name, kind, version, updatedAt })),
+    machines: full.machines.map(({ icon: _icon, modelReport: _modelReport, agentFiles: _agentFiles, ...machine }) => machine),
+  })
+  await assert.rejects(getWorkspaceSummary(db, "stranger", ws.id), { status: 404 })
 })
 
 test("operationUser uses index-only queries with zero SCAN user in EXPLAIN QUERY PLAN and 1 batch RPC", async () => {
