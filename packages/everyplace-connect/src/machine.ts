@@ -662,7 +662,8 @@ async function runConcurrent<T>(
   const outcomes = await Promise.allSettled(
     Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, run),
   )
-  const rejection = outcomes.find((outcome) => outcome.status === "rejected")
+  const failures = outcomes.filter((outcome) => outcome.status === "rejected")
+  const rejection = failures.find((failure) => failure.reason?.halt) ?? failures[0]
   if (rejection) throw rejection.reason
 }
 
@@ -978,13 +979,14 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
     polledWith = tokens
     poll = new AbortController()
     const asking = Boolean(joinRoom) && !roomAsked && now() >= restUntil
-    pollLong = !live && !asking
-    const query = new URLSearchParams({ after: String(cursor), wait: String(live || asking || refused ? 0 : waiting ? 2 : waitSeconds), ...self, starts: String(starts) })
+    const wait = live || asking || refused ? 0 : waiting ? 2 : waitSeconds
+    pollLong = wait > 0
+    const query = new URLSearchParams({ after: String(cursor), wait: String(wait), ...self, starts: String(starts) })
     if (starts) {
       // Older apps reject the entire read if a project contains a slash, but ignore unknown parameters.
       for (const project of projectNames((await host.projects?.()) ?? [])) query.append(project.includes("/") ? "repo" : "project", project)
     }
-    if (pollLong && !refused) {
+    if (pollLong) {
       // Transient failures retry next turn. Loss of permission stops even an open poll.
       tellEnds = () => {
         telling = telling.then(flushEnds).catch((error) => {
@@ -996,26 +998,45 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       // A turn may have ended since the flush above.
       tellEnds()
     }
-    const res = await send(`${FEED_PATH}?${query}`, { signal: AbortSignal.any([signal, poll.signal]) })
-      .catch((error) => {
-        if (signal.aborted || !poll?.signal.aborted) throw error
-      })
-      .finally(() => (tellEnds = () => {}))
-    poll = undefined
-    if (!res) {
-      await telling
-      if (refused) throw refused
-      return 0
+    const readPage = async (controller: AbortController) => {
+      const res = await send(`${FEED_PATH}?${query}`, { signal: AbortSignal.any([signal, controller.signal]) })
+        .catch((error) => {
+          if (signal.aborted || !poll?.signal.aborted) throw error
+        })
+        .finally(() => (tellEnds = () => {}))
+      poll = undefined
+      if (!res) {
+        await telling
+        if (refused) throw refused
+        return undefined
+      }
+      if (!res.ok) {
+        await res.body?.cancel()
+        throw new Error(`The app answered ${res.status}. Retrying.`)
+      }
+      sentStarts = starts
+      roomAsked = true
+      roomId = res.headers.get(ROOM_HEADER)
+      syncRoom()
+      return res.status === 204 ? null : v.parse(PageSchema, await res.json())
     }
-    if (!res.ok) {
-      await res.body?.cancel()
-      throw new Error(`The app answered ${res.status}. Retrying.`)
+    let page = await readPage(poll)
+    // Backoff can last as long as the resend interval. Look past full pages of pending
+    // replays now, while the app still holds them, without retrying their acks.
+    if (refused && page && page.events.length >= FEED_PAGE) {
+      const remaining = new Set(pendingAcks.keys())
+      while (page && page.events.length >= FEED_PAGE && page.events.every((raw) => {
+        const parsed = v.safeParse(FeedEventSchema, raw)
+        return parsed.success && remaining.delete(parsed.output.id)
+      })) {
+        checkConnection()
+        cursor = Math.max(cursor, page.cursor)
+        query.set("after", String(cursor))
+        poll = new AbortController()
+        page = await readPage(poll)
+      }
     }
-    sentStarts = starts
-    roomAsked = true
-    roomId = res.headers.get(ROOM_HEADER)
-    syncRoom()
-    const page = res.status === 204 ? null : v.parse(PageSchema, await res.json())
+    if (page === undefined) return 0
     checkConnection()
     record({ lastPollAt: new Date(now()).toISOString(), error: null })
     // Read again within a minute, whether or not this turn gets to the end. An empty read keeps a recheck already set for events.

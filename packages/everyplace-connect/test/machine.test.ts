@@ -895,7 +895,7 @@ function refusing(t: TestContext, status: number, bad: string[], events: ReturnT
     const { pathname, search } = new URL(input)
     if (pathname === FEED_PATH) {
       reads.push(search)
-      const page = events.splice(0)
+      const page = events.splice(0, 20)
       return page.length ? Response.json({ events: page, cursor: page.at(-1)!.seq }) : new Response(null, { status: 204 })
     }
     if (pathname !== `${FEED_PATH}/ack`) return new Response(null, { status: 204 })
@@ -937,6 +937,19 @@ for (const [kind, status, left] of [
     await until(() => !read().pending && read().queue.length === 0 && (kind !== "turns" || !read().turns.some((turn) => turn.id === "bad")))
   })
 }
+
+test("a full page of refused replays leaves newer wakes reachable before retrying", async (t) => {
+  const events = Array.from({ length: 20 }, (_, i) => queued(`bad-${i}`, "claude:bad", i + 1))
+  const ids = events.map((event) => event.id)
+  const { dir } = leftover(t, "https://app.test", { pending: ids.map((id) => ({ id, status: "delivered" })) })
+  const app = refusing(t, 503, ids, [...events, queued("good", "claude:good", 21)])
+  const { host, sent } = fakeHost(["claude:good"])
+  run(t, dir, host, { backoffMs: 60_000 })
+  await until(() => app.of("good").length === 1)
+  assert.deepEqual(sent, ["good"])
+  assert.equal(app.acks.length, 21)
+  assert.equal(app.reads.length, 2)
+})
 
 test("more refused acknowledgements than are sent side by side don't starve the ones behind them", async (t) => {
   const bad = Array.from({ length: 8 }, (_, i) => `bad-${i}`)
@@ -1102,9 +1115,38 @@ test("a second end during a poll does not retry a refused end", async (t) => {
   assert.deepEqual(acks, ["a", "b"])
 })
 
+test("a reconnect leaves a zero-wait read after a refusal intact", async (t) => {
+  const { dir } = leftover(t, "https://app.test", { pending: [{ id: "bad", status: "delivered" }] })
+  let roomStatus = "connecting"
+  let changed: (status: string) => void
+  const joinRoom: JoinRoom = () => ({
+    status: () => roomStatus,
+    onStatus(listener) { changed = listener },
+    onNotice() {},
+    destroy() {},
+  })
+  let reads = 0
+  let aborted: boolean | undefined
+  t.mock.method(globalThis, "fetch", async (input: URL, init: RequestInit) => {
+    if (input.pathname === FEED_PATH) {
+      if (++reads === 2) {
+        changed(roomStatus = "connected")
+        aborted = init.signal!.aborted
+      }
+      return new Response(null, { status: 204, headers: { "agent-feed-room": "room" } })
+    }
+    return new Response(null, { status: 429 })
+  })
+  run(t, dir, fakeHost().host, { joinRoom })
+  await until(() => aborted !== undefined)
+  assert.equal(aborted, false)
+})
+
 for (const status of [403, 429]) {
   test(`an ended turn answered ${status} during a poll still ${status === 403 ? "stops the reader" : "backs off across a room reconnect"}`, async (t) => {
-    const { dir } = leftover(t, "https://app.test", { turns: [{ id: "a", session: "claude:a", pid: 1 }] })
+    const turns = [{ id: "a", session: "claude:a", pid: 1 }]
+    if (status === 403) turns.push({ id: "b", session: "claude:b", pid: 2 })
+    const { dir } = leftover(t, "https://app.test", { turns })
     const ended = Promise.withResolvers<boolean>()
     const answer = Promise.withResolvers<Response>()
     let roomStatus = "connecting"
@@ -1124,16 +1166,17 @@ for (const status of [403, 429]) {
       }
       if (input.pathname !== `${FEED_PATH}/ack`) return new Response(null, { status: 204 })
       ends++
+      if (status === 403 && ends === 1) throw new TypeError("offline")
       return answer.promise
     })
     const connect = run(t, dir, { ...fakeHost().host, turnEnded: () => ended.promise }, { joinRoom, backoffMs: 60_000 })
     await until(() => reads === 2)
     ended.resolve(true)
-    await until(() => ends === 1)
+    await until(() => ends === turns.length)
     if (status === 429) changed!(roomStatus = "connected")
     answer.resolve(new Response(null, { status }))
     await until(() => status === 403 ? connect.status()[0].stopped === "not_admin" : connect.status()[0].error?.includes("429"))
-    assert.equal(ends, 1)
+    assert.equal(ends, turns.length)
     assert.equal(reads, 2)
   })
 }
