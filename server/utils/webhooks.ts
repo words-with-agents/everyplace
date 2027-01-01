@@ -549,6 +549,14 @@ function dueTaskStatements(db: Db, due: { id: string; rowVersion: number; schedu
   if (!due.length) return []
   const cutoff = now - KEEP_DELIVERIES_MS
   const statements: (() => unknown)[] = []
+  const slots = new Map<string, number>()
+  // Many tasks share a schedule, and finding its next slot formats several dates in its time zone.
+  const nextSlot = (schedule: TaskSchedule) => {
+    const key = JSON.stringify(schedule)
+    let slot = slots.get(key)
+    if (slot === undefined) slots.set(key, slot = nextRun(schedule, now))
+    return slot
+  }
   for (let i = 0; i < due.length; i += DUE_TASK_BATCH_SIZE) {
     const chunk = due.slice(i, i + DUE_TASK_BATCH_SIZE)
     // An edit since eligibility was checked must neither queue a run nor consume its slot.
@@ -565,7 +573,7 @@ function dueTaskStatements(db: Db, due: { id: string; rowVersion: number; schedu
       () => db.run(sql`INSERT INTO ${deliveries} (id, webhook_id, at, outcome, state, replay_key)
         ${sql.join(rows, sql` UNION ALL `)} ON CONFLICT DO NOTHING`),
     )
-    const cases = chunk.map(({ id, schedule }) => sql`WHEN ${id} THEN ${nextRun(schedule!, now)}`)
+    const cases = chunk.map(({ id, schedule }) => sql`WHEN ${id} THEN ${nextSlot(schedule!)}`)
     statements.push(
       () => db.update(webhooks)
         .set({ nextRunAt: sql`CASE ${webhooks.id} ${sql.join(cases, sql` `)} END` })
