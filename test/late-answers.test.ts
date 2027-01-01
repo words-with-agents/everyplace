@@ -267,3 +267,18 @@ test("eviction invalidates a request made before the first span", async () => {
   await sending
   assert.equal(show("sending").error, undefined)
 })
+
+test("pruning a pending retry's answer cannot revive an earlier timeout", async () => {
+  const { asks, record, load, show } = linkTraces()
+  const slow = load("sending")
+  const retry = load("sending")
+  await asks[1]!.answer({ spans: ["updated"] })
+  await retry
+  const other = load("other")
+  await asks[2]!.answer({ spans: ["other"] })
+  await other
+  record("sending")
+  await asks[0]!.refuse({ code: "timeout" })
+  await slow
+  assert.deepEqual(show("sending"), { spans: [], error: undefined })
+})
