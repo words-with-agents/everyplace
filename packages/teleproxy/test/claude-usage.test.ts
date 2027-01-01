@@ -91,9 +91,9 @@ test("Claude skips overage, used quota, disallowed hours, recent sessions and co
   }
   report()
   const pool = new Pool(dir, env)
-  const { registration } = selectClaude(dir, pool.router, {})
+  const { registration } = await selectClaude(dir, pool.router, {})
   await pool.tick()
-  selectClaude(dir, pool.router, { registration, event: "limited" })
+  await selectClaude(dir, pool.router, { registration, event: "limited" })
   await new Pool(dir, env).tick()
   assert.equal(readFileSync(reads, "utf8").length, 7)
   assert.equal(existsSync(attempts), false)
@@ -104,10 +104,10 @@ test("an exhausted model bucket only blocks Claude launches requesting that mode
   report({ seven_day_opus: { utilization: 100, resets_at: new Date(renews) } })
   const pool = new Pool(dir, { TELEPROXY_CLAUDE_USAGE: "1" })
   await pool.tick()
-  const blocked = selectClaude(dir, pool.router, { model: "claude-opus-4-6" })
+  const blocked = await selectClaude(dir, pool.router, { model: "claude-opus-4-6" })
   assert.equal(blocked.error, "no_capacity")
   assert.match(blocked.message!, /^The only Claude account is out of quota for claude-opus-4-6 or cooling down\. It is back in 1 d 0 h \(.+\)\. Sonnet, Haiku, and Fable still have quota — switch models to continue\.$/)
-  assert.equal(selectClaude(dir, pool.router, { model: "sonnet" }).name, "studio")
+  assert.equal((await selectClaude(dir, pool.router, { model: "sonnet" })).name, "studio")
 })
 
 test("a launch with no usable profile says why and when the first one is back", async t => {
@@ -120,12 +120,12 @@ test("a launch with no usable profile says why and when the first one is back", 
   writeFileSync(join(home, "everyplace-quota.json"), quota(renews))
   writeFileSync(join(second, "everyplace-quota.json"), quota(Date.now() + 90 * 60_000))
   const { router } = new Pool(dir, {})
-  const result = selectClaude(dir, router, {})
+  const result = await selectClaude(dir, router, {})
   assert.equal(result.error, "no_capacity")
   assert.match(result.message!, /^All 2 Claude accounts are out of quota or cooling down\. The first one is back in 1 h 30 min \(.+\)\.$/)
   const empty = mkdtempSync(join(tmpdir(), "claude-none-"))
   t.after(() => rmSync(empty, { recursive: true, force: true }))
-  assert.equal(selectClaude(empty, router, {}).message, "No Claude account is registered. Run `everyplace teleproxy login claude <name>` to add one.")
+  assert.equal((await selectClaude(empty, router, {})).message, "No Claude account is registered. Run `everyplace teleproxy login claude <name>` to add one.")
 })
 
 test("Claude keeps active short and model limits without an active weekly reading", async t => {
@@ -140,7 +140,7 @@ test("Claude keeps active short and model limits without an active weekly readin
     assert.deepEqual(profile.session, { left: 100 - utilization, renews })
     assert.deepEqual(profile.models?.get("opus"), { left: 0, renews })
     assert.equal(profile.week, undefined)
-    assert.equal(selectClaude(dir, pool.router, { model: seven_day ? "opus" : "haiku" }).error, "no_capacity")
+    assert.equal((await selectClaude(dir, pool.router, { model: seven_day ? "opus" : "haiku" })).error, "no_capacity")
     assert.equal(existsSync(attempts), false)
   }
 })
@@ -158,7 +158,7 @@ test("partial Claude polls retain unexpired quota and replace windows with fresh
   await pool.tick()
   const [profile] = claudeProfiles(dir)
   assert.deepEqual(profile.session, { left: 75, renews })
-  assert.equal(selectClaude(dir, pool.router, { model: "haiku" }).error, "no_capacity")
+  assert.equal((await selectClaude(dir, pool.router, { model: "haiku" })).error, "no_capacity")
   assert.deepEqual(profile.week, { left: 0, renews })
   assert.equal(profile.weekChecked, checked)
   assert.equal(profile.sessionChecked, profile.checked)
@@ -241,11 +241,11 @@ test("pollClaude clears stale known cooldowns when usage reports available quota
   const reset = Math.floor(renews / 1000)
 
   // Both account-wide and model-scoped known cooldowns exist, including a stale sonnet cooldown with no dedicated bucket.
-  selectClaude(dir, pool.router, { event: "limited", registration: profile.registration, reset })
-  selectClaude(dir, pool.router, { event: "limited", registration: profile.registration, reset, model: "fable" })
-  selectClaude(dir, pool.router, { event: "limited", registration: profile.registration, reset, model: "opus" })
-  selectClaude(dir, pool.router, { event: "limited", registration: profile.registration, reset, model: "sonnet" })
-  assert.equal(selectClaude(dir, pool.router, { model: "claude-sonnet-5-5" }).error, "no_capacity")
+  await selectClaude(dir, pool.router, { event: "limited", registration: profile.registration, reset })
+  await selectClaude(dir, pool.router, { event: "limited", registration: profile.registration, reset, model: "fable" })
+  await selectClaude(dir, pool.router, { event: "limited", registration: profile.registration, reset, model: "opus" })
+  await selectClaude(dir, pool.router, { event: "limited", registration: profile.registration, reset, model: "sonnet" })
+  assert.equal((await selectClaude(dir, pool.router, { model: "claude-sonnet-5-5" })).error, "no_capacity")
 
   // Usage reports weekly quota available, Fable available (1% used), and Opus still exhausted (100% used).
   report({
@@ -255,9 +255,9 @@ test("pollClaude clears stale known cooldowns when usage reports available quota
   })
   await pool.tick()
 
-  assert.equal(selectClaude(dir, pool.router, { model: "claude-sonnet-5-5" }).name, "studio")
-  assert.equal(selectClaude(dir, pool.router, { model: "claude-fable-5-2" }).name, "studio")
-  assert.equal(selectClaude(dir, pool.router, { model: "claude-opus-5-5" }).error, "no_capacity")
+  assert.equal((await selectClaude(dir, pool.router, { model: "claude-sonnet-5-5" })).name, "studio")
+  assert.equal((await selectClaude(dir, pool.router, { model: "claude-fable-5-2" })).name, "studio")
+  assert.equal((await selectClaude(dir, pool.router, { model: "claude-opus-5-5" })).error, "no_capacity")
 })
 
 test("partial polls must report fresh capacity for the rejecting account window", async t => {
@@ -267,13 +267,13 @@ test("partial polls must report fresh capacity for the rejecting account window"
   const pool = () => new Pool(dir, { TELEPROXY_CLAUDE_USAGE: "1" })
   const { router } = pool()
   for (const rateLimitType of ["seven_day", "five_hour"] as const) {
-    selectClaude(dir, router, { event: "limited", registration, reset: Math.floor(renews / 1000), rateLimitType })
+    await selectClaude(dir, router, { event: "limited", registration, reset: Math.floor(renews / 1000), rateLimitType })
     report({ seven_day: available, five_hour: available, [rateLimitType]: null })
     await pool().tick()
-    assert.equal(selectClaude(dir, router, {}).error, "no_capacity")
+    assert.equal((await selectClaude(dir, router, {})).error, "no_capacity")
     report({ seven_day: null, five_hour: null, [rateLimitType]: available })
     await pool().tick()
-    assert.equal(selectClaude(dir, router, {}).name, "studio")
+    assert.equal((await selectClaude(dir, router, {})).name, "studio")
   }
 })
 
@@ -285,8 +285,8 @@ test("a window reported without a reset date replaces the spent one and ends its
   writeFileSync(join(home, "everyplace-quota.json"), JSON.stringify({
     checked: Date.now() - 60_000, session: spent, week: { left: 60, renews }, models: { opus: spent } }))
   const pool = new Pool(dir, { TELEPROXY_CLAUDE_USAGE: "1" })
-  selectClaude(dir, pool.router, { event: "limited", registration, reset, rateLimitType: "five_hour" })
-  selectClaude(dir, pool.router, { event: "limited", registration, reset, model: "opus" })
+  await selectClaude(dir, pool.router, { event: "limited", registration, reset, rateLimitType: "five_hour" })
+  await selectClaude(dir, pool.router, { event: "limited", registration, reset, model: "opus" })
   const unused = { utilization: 0, resets_at: null }
   report({ five_hour: unused, seven_day_opus: unused })
   await pool.tick()
@@ -294,7 +294,7 @@ test("a window reported without a reset date replaces the spent one and ends its
   assert.equal(profile.session, undefined)
   assert.equal(JSON.parse(readFileSync(join(home, "everyplace-quota.json"), "utf8")).clearedSession, renews)
   assert.deepEqual(profile.week, { left: 100, renews })
-  assert.equal(selectClaude(dir, pool.router, { model: "opus" }).name, "studio")
+  assert.equal((await selectClaude(dir, pool.router, { model: "opus" })).name, "studio")
 })
 
 test("a limit reached while Claude usage is being read is kept", async t => {
@@ -305,8 +305,8 @@ test("a limit reached while Claude usage is being read is kept", async t => {
   writeFileSync(join(home, "hold"), "")
   const tick = pool.tick()
   while (!existsSync(reads)) await Promise.race([sleep(5), tick.then(() => assert.fail("poll ended before reading usage"))])
-  selectClaude(dir, pool.router, { event: "limited", registration, reset: Math.floor(renews / 1000), rateLimitType: "seven_day" })
+  await selectClaude(dir, pool.router, { event: "limited", registration, reset: Math.floor(renews / 1000), rateLimitType: "seven_day" })
   rmSync(join(home, "hold"))
   await tick
-  assert.equal(selectClaude(dir, pool.router, {}).error, "no_capacity")
+  assert.equal((await selectClaude(dir, pool.router, {})).error, "no_capacity")
 })
