@@ -352,6 +352,7 @@ export function syncModels({ home, agentEnv = {}, store, data }, rules, prefetch
       const provider = providerModels(codexHome, snapshot, original.text, prefetched, bundledCache)
       fetchedAt = provider.fetchedAt
       ;({ text, report } = buildCatalog(provider.models, rules, config))
+      if (readText(file) !== before) return conflict
     } else {
       report = off
     }

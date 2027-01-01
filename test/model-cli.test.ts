@@ -479,6 +479,18 @@ test("a catalog edited while Codex runs stays untouched", async t => {
   assert.equal(spawns(), 2)
 })
 
+test("detaching the catalog during a synchronous probe prevents replacement", t => {
+  const { home, store, source, catalog, file, sync } = setup(t)
+  countingCodex(t, home, [astra, luna], `fs.writeFileSync(${JSON.stringify(file)}, "")`)
+  assert.equal(sync(rules).status, "applied")
+  const owned = readFileSync(catalog, "utf8")
+  rmSync(source)
+  assert.equal(sync(rules).status, "conflict")
+  assert.equal(readFileSync(file, "utf8"), "")
+  assert.equal(readFileSync(catalog, "utf8"), owned)
+  assert.equal(readFileSync(join(store, `codex-models-${hash(catalog)}.json`), "utf8"), hash(owned))
+})
+
 for (const [outcome, models] of [["unchanged", [astra, sol]], ["removed", [sol]]] as const) {
   test(`an edit during a synchronous probe survives when the catalog would be ${outcome}`, t => {
     const { home, store, source, catalog, file, sync } = setup(t)
