@@ -52,6 +52,10 @@ function summary(job) {
   }
 }
 
+function timestampMs(seconds) {
+  return Number.isFinite(seconds) ? new Date(ms(seconds)).getTime() : NaN
+}
+
 function parseFinishedLine(line) {
   if (!line) return null
   let job
@@ -61,10 +65,11 @@ function parseFinishedLine(line) {
     return null // A crashed writer can leave a partial line.
   }
   if (job?.schema !== "fleetjobs/job@1" || job.state !== "done" || !Array.isArray(job.attempts)) return null
-  const endedAt = ms(job.endedAt)
-  if (!Number.isFinite(new Date(endedAt).getTime())) return null
-  const submittedAt = ms(job.submittedAt)
-  const startedAt = job.startedAt == null ? undefined : ms(job.startedAt)
+  const submittedAt = timestampMs(job.submittedAt)
+  const endedAt = timestampMs(job.endedAt)
+  const startedAt = job.startedAt == null ? undefined : timestampMs(job.startedAt)
+  if (!(submittedAt <= endedAt)) return null
+  if (startedAt != null && !(submittedAt <= startedAt && startedAt <= endedAt)) return null
   const finalRun = startedAt == null ? 0 : endedAt - startedAt
   const attempts = job.attempts
   let attemptRun = 0

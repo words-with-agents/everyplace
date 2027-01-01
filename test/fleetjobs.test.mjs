@@ -275,11 +275,15 @@ test("skips log lines that hold no finished job object", t => {
   const bad = [
     null, 42, "text", [], noAttempts,
     { ...job, endedAt: 10_000_000_000_000 },
+    { ...job, submittedAt: undefined }, { ...job, submittedAt: null }, { ...job, submittedAt: -10_000_000_000_000 },
+    { ...job, startedAt: "invalid" }, { ...job, startedAt: end - 11 }, { ...job, startedAt: end + 1 },
+    { ...job, submittedAt: end + 1, startedAt: undefined },
     ...[null, {}, [null], [42], [[]]].map(attempts => ({ ...job, attempts })),
   ].map(row => JSON.stringify(row))
   writeFileSync(join(dir, "jobs.jsonl"), [...bad, good].join("\n") + "\nnull")
   writeFileSync(join(dir, `jobs.jsonl.${end}-1`), [good, ...bad].join("\n"))
   const { recent, days } = jobHistory(dir, 0)
   assert.equal(recent.length, 2)
+  assert.deepEqual(days.map(day => [day.runMs, day.waitMs]), [[4000, 16000]])
   assert.deepEqual(days.map(day => [day.count, day.failed, day.retried]), [[2, 2, 2]])
 })
