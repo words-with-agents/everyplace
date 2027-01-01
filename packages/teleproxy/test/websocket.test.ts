@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { randomBytes } from "node:crypto"
 import { once } from "node:events"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
-import { createServer, request, type IncomingMessage, type Server } from "node:http"
+import { Agent, createServer, request, type ClientRequest, IncomingMessage, type Server } from "node:http"
 import { Socket, type AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -370,6 +370,28 @@ for (const timeoutMs of [3000, 100]) {
     assert.equal(account.usageBlockedUntil, undefined)
   })
 }
+
+test("client cancellation during a 429 drain preserves the cooldown status", t => {
+  // Deliver headers synchronously so cancellation lands before the body finishes.
+  let upstream!: ClientRequest
+  t.mock.method(Agent.prototype as Agent & { addRequest(req: ClientRequest): void }, "addRequest", (request: ClientRequest) => { upstream = request })
+  const client = new Socket()
+  const req = new IncomingMessage(client)
+  req.headers = { upgrade: "websocket", "sec-websocket-version": "13", "sec-websocket-key": key }
+  const statuses: number[] = []
+  upgradeResponses(req, client, Buffer.alloc(0), {
+    target: new URL("http://localhost"), headers: new Headers(), timeoutMs: 3000, id: "test",
+    onLimit() {}, finish(status) { statuses.push(status) },
+  })
+  const response = new IncomingMessage(new Socket())
+  response.statusCode = 429
+  response.headers = { "content-type": "application/json" }
+  upstream.emit("response", response)
+  client.emit("close")
+  response.destroy()
+  assert.deepEqual(statuses, [429])
+  assert.ok(upstream.destroyed)
+})
 
 test("a connection reset while draining a 429 still cools the account down", { timeout: 5000 }, async t => {
   const { response, account } = await rejectedByPool(t, 3000,
