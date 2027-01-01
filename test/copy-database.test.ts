@@ -79,3 +79,32 @@ test("copies legacy machines without retired session activity", () => {
   assert.match(sql, /mc1/)
   assert.doesNotMatch(sql, /private|activity_epoch/)
 })
+
+test("text with NUL characters arrives byte for byte, and other text keeps its SQL", () => {
+  const schema = ["CREATE TABLE notes (id TEXT PRIMARY KEY, body TEXT NOT NULL, title TEXT)"]
+  const long = "It's a long 🧭 line.\n".repeat(8_000)
+  const bodies = [
+    "\0start", "end\0", "a\0\0\0b", "\0", "\0\0", "'\0'", "''\0''", "a' || char(0) || 'b\0c", "",
+    long + "header\0tail", "x".repeat(14_999) + "\0" + "y".repeat(90_000), "x".repeat(15_000) + "\0" + "y".repeat(90_000),
+    "x".repeat(14_999) + "🧭\0" + "y".repeat(90_000), "\0".repeat(20_000), "'\0".repeat(41), "\0".repeat(40), "🧭\0".repeat(8_000),
+  ]
+  const source = new DatabaseSync(":memory:")
+  source.exec(schema[0])
+  const add = source.prepare("INSERT INTO notes VALUES (?, ?, ?)")
+  for (const [index, body] of bodies.entries()) add.run(`k\0${index}`, body, index % 2 ? body : null)
+
+  const { sql, counts } = copyDatabase(source, schema)
+  assert.deepEqual(counts, { notes: bodies.length })
+  assert.ok(!sql.includes("\0"))
+  // The limits D1 sets.
+  const copy = new DatabaseSync(":memory:", { limits: { exprDepth: 100, sqlLength: 100_000 } })
+  copy.exec(schema[0])
+  for (const statement of sql.split(/;\n(?=INSERT|UPDATE|$)/)) copy.exec(statement)
+  const bytes = (db: DatabaseSync) => db.prepare("SELECT hex(id) AS id, hex(body) AS body, hex(title) AS title, typeof(body) AS type FROM notes ORDER BY rowid").all()
+  assert.deepEqual(bytes(copy), bytes(source))
+
+  const plain = new DatabaseSync(":memory:")
+  plain.exec(schema[0])
+  plain.prepare("INSERT INTO notes VALUES (?, ?, ?)").run("it's", "two\nlines || char(0) 🧭", null)
+  assert.equal(copyDatabase(plain, schema).sql, `INSERT INTO "notes" ("id", "body", "title") VALUES ('it''s', 'two\nlines || char(0) 🧭', NULL);\n`)
+})

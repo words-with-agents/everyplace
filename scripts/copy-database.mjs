@@ -12,6 +12,8 @@ const migrationTables = new Set(["d1_migrations", "__drizzle_migrations", "_hub_
 // A piece of 15,000 characters stays under the limit even when every character takes four bytes.
 const LIMIT = 90_000
 const PIECE = 15_000
+// SQLite ends a statement at a NUL, so each one is joined in with two operators. D1 allows 100 nested operators.
+const NULS = 40
 
 export function migrations(root = new URL("../server/databases/default/migrations/", import.meta.url)) {
   return readdirSync(root, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name).sort()
@@ -46,16 +48,20 @@ function literal(value) {
   if (value === null) return "NULL"
   if (typeof value === "number" || typeof value === "bigint") return String(value)
   if (value instanceof Uint8Array) return `X'${Buffer.from(value).toString("hex")}'`
-  return `'${value.replaceAll("'", "''")}'`
+  return `'${value.replaceAll("'", "''").replaceAll("\0", "' || char(0) || '")}'`
 }
+
+const manyNuls = text => text.split("\0").length - 1 > NULS
 
 function* pieces(text) {
   for (let at = 0; at < text.length;) {
     let end = Math.min(at + PIECE, text.length)
     // Keep both halves of a surrogate pair in one piece.
     if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--
-    yield text.slice(at, end)
-    at = end
+    let piece = text.slice(at, end)
+    if (manyNuls(piece)) piece = piece.split("\0", NULS).join("\0") + "\0"
+    yield piece
+    at += piece.length
   }
 }
 
@@ -137,11 +143,11 @@ function copyRows(source, schema) {
         if (!key.length) throw new Error(`"${to}" has no primary key to update a copied row.`)
         return key.map(column => `"${column}" = ${literal(row[column])}`).join(" AND ")
       }
-      const values = present.map(column => later.has(column) ? "NULL" : literal(row[column]))
+      const appends = present.filter(column => typeof row[column] === "string" && !later.has(column) && !key.includes(column) && manyNuls(row[column]))
+      const values = present.map(column => later.has(column) ? "NULL" : appends.includes(column) ? "''" : literal(row[column]))
       for (const column of present) if (later.has(column) && row[column] !== null) patches.push(`UPDATE "${to}" SET "${column}" = ${literal(row[column])} WHERE ${where()};`)
-      const appends = []
       const insert = () => `INSERT INTO "${to}" (${list}) VALUES (${values.join(", ")});`
-      const long = present.map((column, i) => [column, i]).filter(([column]) => typeof row[column] === "string")
+      const long = present.map((column, i) => [column, i]).filter(([column]) => typeof row[column] === "string" && !appends.includes(column))
         .sort(([a], [b]) => row[b].length - row[a].length)
       while (Buffer.byteLength(insert()) > LIMIT && long.length) {
         const [column, i] = long.shift()
