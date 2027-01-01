@@ -1025,32 +1025,24 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       return res.status === 204 ? null : v.parse(PageSchema, await res.json())
     }
     let page = await readPage(poll)
-    // Backoff can last as long as the resend interval. Look past full pages of pending
-    // replays now, while the app still holds them, without retrying their acks.
-    if (refused && page && page.events.length >= FEED_PAGE) {
-      const remaining = new Set(pendingAcks.keys())
-      while (page && page.events.length >= FEED_PAGE && page.events.every((raw) => {
-        const parsed = v.safeParse(FeedEventSchema, raw)
-        return parsed.success && remaining.delete(parsed.output.id)
-      })) {
-        checkConnection()
-        cursor = Math.max(cursor, page.cursor)
-        query.set("after", String(cursor))
-        poll = new AbortController()
-        page = await readPage(poll)
-      }
-    }
+    const seen = new Set<string>()
+    const replayLimit = pendingAcks.size + SETTLED_MAX
     if (page === undefined) return 0
     checkConnection()
     record({ lastPollAt: new Date(now()).toISOString(), error: null })
     // Read again within a minute, whether or not this turn gets to the end. An empty read keeps a recheck already set for events.
     if (page?.events.length || recheckAt <= now()) recheckAt = now() + recheckMs
-    if (page) {
+    while (page) {
+      const before = seen.size
       // One session's events go in order, and distinct sessions go side by side, so a slow wake holds up only its own.
       type ParsedItem = { ok: true; event: FeedEvent } | { ok: false; raw: unknown }
       const sessions = new Map<unknown, ParsedItem[]>()
       for (const raw of page.events) {
         const parsed = v.safeParse(FeedEventSchema, raw)
+        if (parsed.success) {
+          if (seen.has(parsed.output.id)) continue
+          seen.add(parsed.output.id)
+        }
         const key = parsed.success ? (parsed.output.session ?? parsed.output.dropId) : raw
         const item: ParsedItem = parsed.success ? { ok: true, event: parsed.output } : { ok: false, raw }
         let bucket = sessions.get(key)
@@ -1082,6 +1074,15 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
         // More is waiting, so the next read takes the short pause of a notice. A page that repeats keeps the full gap.
         if (advanced) noticed = true
       }
+      // Backoff can outlast the resend interval. Read past refused replays while
+      // the app holds them, stopping on repeats or at the replay cache budget.
+      if (!refused || page.events.length < FEED_PAGE || seen.size === before || seen.size >= replayLimit) break
+      checkConnection()
+      query.set("after", String(cursor))
+      query.set("wait", "0")
+      pollLong = false
+      poll = new AbortController()
+      page = await readPage(poll)
     }
     await telling
     if (refused) throw refused
@@ -1129,7 +1130,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       ack = toAck(event.id, result)
       if (ack.status === "elsewhere") ack.listener = listener
       rememberSettled(event.id, ack)
-      if (woken.has(event.id) && (ack.status === "delivered" || (ack.status === "queued" && ack.via === "t3"))) pendingAcks.set(event.id, ack)
+      if (waits(ack) || (woken.has(event.id) && (ack.status === "delivered" || ack.status === "queued"))) pendingAcks.set(event.id, ack)
       await follow(event, ack)
     } else if (batchDirty) {
       // The save failed the first time this event came, so the app still waits for its answer.

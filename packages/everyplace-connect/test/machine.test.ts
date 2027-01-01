@@ -941,12 +941,13 @@ for (const [kind, status, left] of [
 test("a full page of refused replays leaves newer wakes reachable before retrying", async (t) => {
   const events = Array.from({ length: 20 }, (_, i) => queued(`bad-${i}`, "claude:bad", i + 1))
   const ids = events.map((event) => event.id)
-  const { dir } = leftover(t, "https://app.test", { pending: ids.map((id) => ({ id, status: "delivered" })) })
+  const { dir } = leftover(t, "https://app.test", { pending: ids.slice(1).map((id) => ({ id, status: "delivered" })) })
   const app = refusing(t, 503, ids, [...events, queued("good", "claude:good", 21)])
   const { host, sent } = fakeHost(["claude:good"])
   run(t, dir, host, { backoffMs: 60_000 })
   await until(() => app.of("good").length === 1)
   assert.deepEqual(sent, ["good"])
+  assert.equal(app.of("bad-0")[0].status, "elsewhere")
   assert.equal(app.acks.length, 21)
   assert.equal(app.reads.length, 2)
 })
@@ -991,6 +992,20 @@ test("a new wake goes behind one of its session that the app won't let go yet", 
   end()
   await until(() => sent.length === 2)
   assert.deepEqual(sent, ["first", "second"])
+})
+
+test("a fresh queued wake waits for its refused acknowledgement even after the session frees up", async (t) => {
+  const { dir, turnEnded, finish } = busySessions(t, "https://app.test", ["claude:abc"])
+  const app = refusing(t, 429, ["a"], [queued("a", "claude:abc")])
+  const { host, sent } = fakeHost()
+  run(t, dir, { ...host, turnEnded })
+  await until(() => app.of("a").length === 1)
+  finish()
+  await until(() => app.of("a").length >= 3)
+  assert.ok(app.of("a").every((ack) => ack.status === "queued"))
+  app.heal()
+  await until(() => sent.length === 1)
+  assert.deepEqual(app.of("a").filter((ack) => ack.ok).map((ack) => ack.status), ["queued", "delivered"])
 })
 
 test("a queued wake with an older acknowledgement the app refuses isn't claimed before the app records it", async (t) => {
