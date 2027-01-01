@@ -5,7 +5,9 @@ import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { test, type TestContext } from "node:test"
 import { setTimeout as delay } from "node:timers/promises"
+// @ts-expect-error plain JavaScript package
 import { antigravitySource } from "../cli/src/antigravity-sessions.mjs"
+// @ts-expect-error plain JavaScript fixtures
 import { ANTIGRAVITY_SCHEMA, antigravityStep } from "./link-fixtures.mjs"
 
 const AUTO_VACUUM = ["NONE", "FULL", "INCREMENTAL"]
@@ -209,6 +211,24 @@ test("checkpoints, VACUUM and schema changes take the full check once", async t 
     assert.equal((await reader.resume(change)).full, false, `after ${change}`)
   }
 })
+
+for (const method of ["resume", "tail"] as const) {
+  test(`${method} follows appends while SQLite reuses a checkpointed WAL`, async t => {
+    const chat = conversation(t)
+    for (let i = 0; i < 50; i++) chat.add()
+    const reader = await follower(t, chat)
+    assert.equal(chat.one("PRAGMA wal_checkpoint(RESTART)").busy, 0)
+    chat.add()
+    assert.equal((await reader[method]()).full, true)
+    for (let i = 0; i < 5; i++) {
+      chat.add()
+      chat.metadata()
+      assert.equal((await reader[method]()).full, false)
+    }
+    chat.edit(1)
+    assert.equal((await reader[method]()).full, true)
+  })
+}
 
 test("random writes give the same answers as a reader with no cache", async t => {
   let state = 24

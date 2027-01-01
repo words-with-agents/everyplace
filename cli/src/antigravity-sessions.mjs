@@ -517,7 +517,8 @@ function checkWalSpine(db, path, prev, sig) {
     const rewritten = new Set()
     let newCommitEnd = scanStart
     let newPageCount = prev.pageCount
-    for (let off = scanStart; off + frameSize <= walSize; off += frameSize) {
+    let off = scanStart
+    for (; off + frameSize <= walSize; off += frameSize) {
       if (!readExact(walFd, fhdr, off)) return null
       const fSalt1 = fhdr.readUInt32BE(8)
       const fSalt2 = fhdr.readUInt32BE(12)
@@ -539,7 +540,9 @@ function checkWalSpine(db, path, prev, sig) {
         newPageCount = dbSize
       }
     }
-    if (newPageCount < prev.pageCount || newCommitEnd !== walSize) return null
+    // A restarted WAL can retain old-salt frames past the last current frame.
+    // Still reject current frames that do not end in a commit.
+    if (newPageCount < prev.pageCount || newCommitEnd !== off) return null
     if (newPageCount * prev.pageSize > LOCK_BYTE_OFFSET) return null
     const nodeAt = (page, known) => frames.has(page) ? readNode(walFd, frames.get(page), prev.pageSize) : known.get(page)
     const spine = updatedSpine(nodeAt, prev)
