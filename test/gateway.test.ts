@@ -2414,7 +2414,7 @@ test("a computer with no connections of its own reads online services", async t 
     assert.equal(incomplete.isError, true)
     assert.match(incomplete.content[0].text, /outcome is unknown/)
   }
-  for (const result of [{}, { structuredContent: {} }, { content: [null] }, { content: [{ type: "text" }] }, { content: [], structuredContent: [] }]) {
+  for (const result of [{ content: [{ type: "text", text: "Failed" }], isError: "true" }, {}, { structuredContent: {} }, { content: [null] }, { content: [{ type: "text" }] }, { content: [], structuredContent: [] }]) {
     const incomplete = await read(result)
     assert.equal(incomplete.isError, true)
     assert.match(incomplete.content[0].text, /outcome is unknown/)
@@ -2422,6 +2422,16 @@ test("a computer with no connections of its own reads online services", async t 
   assert.match((await ask("read_service", { service: "sv_1", tool: "find_notes" }, () => new Response("{"))).content[0].text, /outcome is unknown/)
   assert.match((await ask("search_services", { query: "notes" }, interrupted)).content[0].text, /Retry once/)
   assert.match((await ask("search_services", { query: "notes" }, timeout)).content[0].text, /Retry once/)
+  for (const tool of ["search_services", "read_service"]) {
+    const changed = await ask(tool, tool === "search_services" ? {} : { service: "sv_1", tool: "find_notes" }, () => {
+      rmSync(join(env.EVERYPLACE_HOME, "config.json"))
+      return Response.json({ message: "Previous account" }, { status: 400 })
+    })
+    assert.equal(changed.isError, true)
+    assert.doesNotMatch(JSON.stringify(changed), /Previous account/)
+    if (tool === "read_service") assert.match(changed.content[0].text, /outcome is unknown/)
+    writeFileSync(join(env.EVERYPLACE_HOME, "config.json"), JSON.stringify(config))
+  }
   const changed = await ask("read_service", { service: "sv_1", tool: "find_notes" }, () => {
     rmSync(join(env.EVERYPLACE_HOME, "config.json"))
     return Response.json({ status: "done", result: { content: [{ type: "text", text: "Milk" }] } })

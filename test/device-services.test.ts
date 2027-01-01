@@ -83,6 +83,11 @@ test("a paired computer reads the services of its owner with what they allowed, 
   assert.equal((await read()).status, 502)
   assert.equal(notes.calls.length, 2, "a call whose reply was lost was not repeated")
 
+  // Only boolean true maps to failed. The gateway must still check the raw flag.
+  const malformed = { content: [{ type: "text", text: "Failed" }], isError: "true" }
+  notes.run = () => malformed
+  assert.deepEqual((await read()).body, { status: "done", result: malformed })
+
   assert.deepEqual((await use(other.token, "search_services")).body.services, [])
   assert.equal((await use(other.token, "read_service", { service: service.id, tool: "find_notes" })).status, 404)
 })

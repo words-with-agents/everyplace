@@ -595,7 +595,8 @@ function serviceReply(name, tool, answer) {
   if (!isRecord(answer)) throw new UnreadableAnswer()
   if (["done", "failed"].includes(answer.status)) {
     if (!isRecord(answer.result)) throw new UnreadableAnswer()
-    const { content, structuredContent } = answer.result
+    const { content, structuredContent, isError } = answer.result
+    if (answer.status === "done" && isError !== undefined && isError !== false) throw new UnreadableAnswer()
     if (!Array.isArray(content) || !content.every(serviceContentBlock)
       || (structuredContent !== undefined && !isRecord(structuredContent))) throw new UnreadableAnswer()
     const read = toolResult({ name: tool, server: {} }, {}, content, structuredContent)
