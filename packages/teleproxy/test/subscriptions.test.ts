@@ -30,15 +30,15 @@ function pool(t: TestContext) {
   return dir
 }
 
-test("a subscription that ends tomorrow is spent first, through the real loaders", t => {
+test("a subscription that ends tomorrow is spent first, through the real loaders", async t => {
   const dir = pool(t)
-  assert.equal(selectClaude(dir, new Router(), { model: "sonnet", probe: true } as never).name, "a")
+  assert.equal((await selectClaude(dir, new Router(), { model: "sonnet", probe: true } as never)).name, "a")
   writeFileSync(join(dir, "subscriptions.json"), JSON.stringify({ "claude:b": { endsAt: new Date(Date.now() + day).toISOString() } }), { mode: 0o600 })
   assert.equal(claudeProfiles(dir).find(p => p.name === "b")?.endsAt !== undefined, true)
-  assert.equal(selectClaude(dir, new Router(), { model: "sonnet", probe: true } as never).name, "b")
+  assert.equal((await selectClaude(dir, new Router(), { model: "sonnet", probe: true } as never)).name, "b")
 })
 
-test("expired, malformed and unreadable entries are ignored", t => {
+test("expired, malformed and unreadable entries are ignored", async t => {
   const dir = pool(t)
   const file = join(dir, "subscriptions.json")
   const now = Date.now()
@@ -53,7 +53,7 @@ test("expired, malformed and unreadable entries are ignored", t => {
   chmodSync(file, 0o644)
   assert.equal(subscriptionEnds(dir, now).size, 0)
   assert.equal(claudeProfiles(dir).every(p => p.endsAt === undefined), true)
-  assert.equal(selectClaude(dir, new Router(), { model: "sonnet", probe: true } as never).name, "a")
+  assert.equal((await selectClaude(dir, new Router(), { model: "sonnet", probe: true } as never)).name, "a")
 })
 
 test("Codex restores the confirmed cancellation when a manual override is cleared", async t => {
