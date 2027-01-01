@@ -16,7 +16,7 @@ import { containsSecret } from "./redaction.mjs"
 import { quotaRefusal, rejection, rejectionMessage, safeReason } from "./rejection.mjs"
 import { computerUseInstructions } from "./computer-use.mjs"
 import { servicesInstructions, serviceTools } from "./online-services.mjs"
-import { toolFailure as answerFailure } from "./usage/failure.mjs"
+import { toolFailure as answerFailure, unreached } from "./usage/failure.mjs"
 import { rankEntries, skillsTool } from "./gateway-data.mjs"
 
 const path = { type: "string", description: "An exact server.tool path returned by search." }
@@ -592,10 +592,10 @@ function serviceReply(tool, answer) {
 
 // The server says what to do next, such as which field is missing. It can also repeat the words of a service.
 function serviceFailure(name, error) {
-  if (error?.name === "TimeoutError") {
+  if (unreached(error) || error?.status === 504) {
     return failure(name === "read_service"
-      ? "The service did not answer in time. The outcome is unknown. Check the service before trying again."
-      : "The service did not answer in time. Nothing was changed. Retry once.")
+      ? "Everyplace did not return a complete answer. The outcome is unknown. Check the service before trying again."
+      : "Everyplace did not return a complete answer. Nothing was changed. Retry once.")
   }
   if ([400, 403, 404, 409, 413, 429, 502].includes(error?.status) && !containsSecret(error.message)) return failure(error.message)
   return failure(answerFailure(name, error))

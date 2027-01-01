@@ -2402,8 +2402,12 @@ test("a computer with no connections of its own reads online services", async t 
   assert.match((await refused(401, "Removed")).content[0].text, /not paired/)
   const before = asked.length
   const timeout = () => { throw new DOMException("late", "TimeoutError") }
-  assert.equal((await ask("read_service", { service: "sv_1", tool: "find_notes" }, timeout)).content[0].text, "The service did not answer in time. The outcome is unknown. Check the service before trying again.")
+  assert.equal((await ask("read_service", { service: "sv_1", tool: "find_notes" }, timeout)).content[0].text, "Everyplace did not return a complete answer. The outcome is unknown. Check the service before trying again.")
   assert.equal(asked.length, before + 1, "a slow service is asked once")
+  const interrupted = () => Object.assign(Response.json({}), { json: async () => { throw new TypeError("terminated") } })
+  assert.match((await ask("read_service", { service: "sv_1", tool: "find_notes" }, interrupted)).content[0].text, /outcome is unknown/)
+  assert.match((await refused(504, "Gateway Timeout")).content[0].text, /outcome is unknown/)
+  assert.match((await ask("search_services", { query: "notes" }, interrupted)).content[0].text, /Retry once/)
   assert.match((await ask("search_services", { query: "notes" }, timeout)).content[0].text, /Retry once/)
 })
 
