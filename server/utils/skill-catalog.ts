@@ -1,5 +1,5 @@
 import { createMcpHandler } from "@vite-hub/mcp/runtime"
-import { and, eq, isNotNull, not, sql } from "drizzle-orm"
+import { and, eq, getColumns, isNotNull, not, sql } from "drizzle-orm"
 import { type Skill, serveSkills, skillArchive, skillDigest, skillsMcp } from "vite-hub/skills"
 import { HTTPError } from "h3"
 import { skillDescription } from "../../shared/skill-fields.ts"
@@ -367,10 +367,12 @@ export async function serveCatalog(db: Db, request: Request) {
     } else {
       const hasFile = sql`exists (select 1 from json_each(json_extract(${publicSkills.discovery}, '$.metadata.files')) where value = ${filePath})`
       const needRelease = sql`not (${currentDiscovery}) or (${hasFile} and not (${discoveryMatched}))`
+      // The digest covers the whole folder, so only a release without a current one needs every file.
+      const files = sql`case when ${currentDiscovery} then (select json_group_object(key, value) from json_each(${releases.files}) where key = ${filePath}) else ${releases.files} end`.mapWith(releases.files).as("files")
       const [row] = await db.select({
         version: publicSkills.version,
         discovery: publicSkills.discovery,
-        release: releases,
+        release: { ...getColumns(releases), files },
       }).from(publicSkills)
         .leftJoin(releases, and(needRelease, visibleRelease))
         .where(eq(publicSkills.name, name))

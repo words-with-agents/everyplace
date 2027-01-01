@@ -55,6 +55,13 @@ function account({ id_token }: { id_token?: string }) {
 export function serviceVault(db: Db, keys: string, userId: string) {
   const store = createDatabaseConnectionStore({ db, encryptionKeys: readKeys(keys), owner: userId })
   const actor = `user:${userId}`
+  /** The approvals this vault created, by the call that asked for them. The error of Connections names the id only in its text. */
+  const created = new Map<string, string>()
+  const create = store.approvals.create
+  store.approvals.create = async (approval, ...rest) => {
+    await create(approval, ...rest)
+    if (approval.invocationId) created.set(approval.invocationId, approval.id)
+  }
   const definition = ({ id, url }: Service, mcpTools: Permissions = {}) => defineConnection({
     provider: { id, mcp: url, clientName: "Everyplace", account },
     scopes: [],
@@ -125,10 +132,10 @@ export function serviceVault(db: Db, keys: string, userId: string) {
         }, request)
         return missing.length ? { changed: false, missing } : { changed: true }
       } catch (error) {
-        if (!isConnectionError(error)) throw error
+        const approval = created.get(request)
+        if (!approval || !isConnectionError(error)) throw error
+        return { changed: false, approval }
       }
-      const { approvals } = await store.approvals.list({ name: service.id, status: "pending" })
-      return { changed: false, approval: approvals.find(approval => approval.invocationId === request)!.id }
     },
 
     /** A request that waits for the person, or what became of it. One that nobody approved in 15 minutes is gone. */
