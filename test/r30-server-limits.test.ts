@@ -11,6 +11,7 @@ import { agentLibrary, setAgentAccess } from "../server/utils/agent-library.ts"
 import { organizationRequest } from "../server/utils/organizations.ts"
 import { SkillActionBody } from "../server/utils/skill-actions.ts"
 import { folderSkill, peekReleaseMcpPlan, releaseMcp } from "../server/utils/skill-catalog.ts"
+import { readLimited } from "../server/utils/webhooks.ts"
 import { DESIGN_SHEET } from "../shared/design-sheet.ts"
 import { MAX_ITEMS_BATCH_REQUEST_BYTES } from "../shared/items-batch.ts"
 import { measuredD1, testAuth } from "./helpers.ts"
@@ -124,6 +125,11 @@ const app = new H3()
       return { name: "files" in input ? folderSkill(input).name : null }
     },
   }))
+  .post("/api/hooks/:id/:token", async event => {
+    if (!await readLimited(event.req)) return new Response(null, { status: 413 })
+    return "ok"
+  })
+  .post("/api/device/:operation", () => "ok")
   .post("/api/telemetry", async event => {
     assertBodySize(event, 512)
     return { got: await readBody(event) }
@@ -160,10 +166,14 @@ test("an API request over 5 MB gets 413, by its declared length or once its chun
   assert.equal((await post("/api/telemetry", small.body)).status, 413)
   assert.ok(small.sent < 4 * 65_536, `small route read ${small.sent} bytes`)
 
+  const hook = chunked(limit)
+  assert.equal((await post("/api/hooks/id/token", hook.body)).status, 413)
+  assert.ok(hook.sent <= 4 * 65_536, `webhook read ${hook.sent} bytes`)
+
   const source = chunked(limit * 4)
   assert.equal((await post("/api/skills", source.body)).status, 413)
   assert.ok(source.sent < limit + 4 * 65_536, `read ${source.sent} bytes`)
-  for (const path of ["/api/auth/sign-in/email", "/api/mcp", "/api/services"])
+  for (const path of ["/api/auth/sign-in/email", "/api/mcp", "/api/services", "/api/device/unpair", "/api/device/cua", "/api/device/skills-only"])
     assert.equal((await post(path, chunked(limit + 1).body)).status, 413, path)
   // Only the API has this limit.
   assert.equal(await (await declared("/elsewhere", " ".repeat(limit + 1))).json(), limit + 1)

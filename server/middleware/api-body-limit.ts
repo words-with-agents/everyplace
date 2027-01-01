@@ -8,7 +8,12 @@ export default defineHandler(async event => {
   if (!event.url.pathname.startsWith("/api/") || !req.body) return
   assertBodySize(event, MAX_ITEMS_BATCH_REQUEST_BYTES)
   // Keep the stream lazy where handlers impose tighter limits before parsing.
-  if (event.url.pathname === "/api/telemetry" || event.url.pathname.startsWith("/api/device/")) return
+  const path = event.url.pathname
+  if (req.method === "POST" && (
+    /^\/api\/telemetry\/?$/.test(path)
+    || /^\/api\/hooks\/[^/]+\/[^/]+\/?$/.test(path)
+    || /^\/api\/device\/(actions|jobs|limitations|teleproxy|usage|workflows)\/?$/.test(path)
+  )) return
 
   // Finish the bounded read before downstream parsers can swallow a 413. Give MCP a
   // fresh request so it can clone the body to plan its release query.
