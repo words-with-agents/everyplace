@@ -919,10 +919,31 @@ for (const changed of [false, true]) test(`the previous holder declines after a 
   assert.equal(result.body.status, changed ? "cancelled" : "sent")
 })
 
-for (const timing of ["before", "after", "after with goodbye"]) test(`a decline ${timing} the replacement update survives an aborted retry`, async () => {
+for (const extraRetry of [false, true]) test(`a predecessor's decline survives another decline (extra retry: ${extraRetry})`, async () => {
+  const { app, store } = setup()
+  const notice = await app.add(decision())
+  assert.ok(notice)
+  assert.equal((await read(app, { id: "one" })).status, 200)
+  await advance(RESEND_MS, 10_000)
+  assert.equal((await read(app, { id: "two" })).status, 200)
+  const decline = (listener: string) => ack(app, { id: notice.id, status: "elsewhere", listener })
+  await decline("one")
+  await decline("one")
+  if (extraRetry) {
+    await advance(RESEND_MS, 10_000)
+    assert.equal((await read(app, { id: "one" })).status, 204)
+    assert.equal((await read(app, { id: "two" })).status, 200)
+  }
+  assert.equal((await decline("two")).body.status, "gone")
+  assert.deepEqual((await store.find("ada", {}))[0]!.declined, ["one", "two"])
+})
+
+for (const timing of ["before", "after", "after with goodbye", "stalled"]) test(`a decline ${timing} the replacement update survives an aborted retry`, async () => {
   const controller = new AbortController()
   const store = memoryStore()
+  const { channel, notices } = fakeChannel()
   const app = createConnectApp({
+    channel: timing === "stalled" ? { ...channel, connections: () => new Promise<number>(() => {}) } : undefined,
     authenticate: () => "ada",
     store: {
       ...store,
@@ -931,7 +952,7 @@ for (const timing of ["before", "after", "after with goodbye"]) test(`a decline 
           const claimed = timing !== "before" ? await store.update(owner, match, patch) : undefined
           const result = await ack(app, { id: match.ids![0]!, status: "elsewhere", listener: "one" })
           assert.deepEqual(result.body, { recorded: true, status: "sent" })
-          if (timing === "after with goodbye") await post(app, "bye", { id: "replacement" })
+          if (timing === "after with goodbye" || timing === "stalled") await post(app, "bye", { id: "replacement" })
           controller.abort()
           if (claimed) return claimed
         }
@@ -943,7 +964,14 @@ for (const timing of ["before", "after", "after with goodbye"]) test(`a decline 
   assert.equal((await read(app, { id: "one" })).status, 200)
   await advance(RESEND_MS, 10_000)
   const request = new Request(`${ORIGIN}/api/agent/feed?id=replacement&after=0`, { signal: controller.signal })
-  assert.equal((await app.feed(request)).status, 204)
+  notices.length = 0
+  const pending = app.feed(request)
+  if (timing === "stalled") {
+    await flush()
+    await advance(500)
+    assert.equal(notices.length, 1)
+  }
+  assert.equal((await pending).status, 204)
   const [notice] = await store.find("ada", {})
   assert.deepEqual(notice!.declined, ["one"])
   if (timing === "after with goodbye") {

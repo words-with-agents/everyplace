@@ -187,7 +187,7 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
       batches.set(JSON.stringify(first), { ids: [], patch: first })
       for (const notice of taken) {
         const prior = previous.get(notice.id)
-        const patch = prior && prior.takenAt != null && prior.takenAt > RELEASED_FIRST && prior.declined.length === notice.declined.length
+        const patch = prior && prior.takenAt != null && prior.takenAt > RELEASED_FIRST && !(prior.takenBy && notice.declined.includes(prior.takenBy))
           ? { takenAt: prior.takenAt, takenBy: prior.takenBy ?? null, claimId: prior.claimId ?? null, restoreAt: now }
           : first
         const key = JSON.stringify(patch)
@@ -196,6 +196,7 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
         else batches.set(key, { ids: [notice.id], patch })
       }
       let releasedId: string | undefined
+      const deferred: Notice[] = []
       for (const batch of batches.values()) {
         if (!batch.ids.length) continue
         // Guard against a newer claim by the same listener.
@@ -204,9 +205,15 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
         }, batch.patch)
         for (const notice of released) {
           if (notice.status !== "sent") continue
-          if (batch.patch.restoreAt !== undefined && notice.takenBy == null && await finishDecline(notice)) continue
-          releasedId ??= notice.id
+          if (batch.patch.restoreAt !== undefined && notice.takenBy == null) deferred.push(notice)
+          else releasedId ??= notice.id
         }
+      }
+      // Release every batch first. Share one bounded socket lookup across deferred declines.
+      let count: Promise<number> | undefined
+      const socketCount = () => count ??= rollbackConnections(owner)
+      for (const notice of deferred) {
+        if (!(await finishDecline(notice, socketCount))) releasedId ??= notice.id
       }
       if (releasedId !== undefined) {
         wake(owner)
@@ -235,8 +242,23 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
     return "sent"
   }
 
+  async function rollbackConnections(owner: string) {
+    // An unknown count cannot prove that everyone declined. Leave the event available.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<number>((resolve) => {
+      timer = setTimeout(() => resolve(Infinity), 250)
+    })
+    try {
+      return await Promise.race([connections(owner), timeout])
+    } catch {
+      return Infinity
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
   /** A deferred decline applied on rollback can also be the last one. */
-  async function finishDecline(notice: Notice): Promise<NoticeStatus | undefined> {
+  async function finishDecline(notice: Notice, socketCount = () => connections(notice.owner)): Promise<NoticeStatus | undefined> {
     const { owner, id, declined } = notice
     const now = Date.now()
     const heard = await store.heard(owner, now)
@@ -244,7 +266,7 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
     const cannotStart = notice.kind === "start" ? heard.filter((one) => !one.starts).map((one) => one.id) : []
     // A channel counts sockets without naming them: each may belong to a listener that hasn't read lately.
     const unwilling = new Set([...declined, ...cannotStart]).size
-    if (able.every((one) => declined.includes(one)) && (await connections(owner)) <= unwilling) {
+    if (able.every((one) => declined.includes(one)) && (await socketCount()) <= unwilling) {
       const [gone] = await store.update(owner, { ids: [id], status: ["sent"], untaken: true }, { status: "gone", ackedAt: now })
       if (gone) return "gone"
       return (await statusOf(owner, id)) ?? "sent"
