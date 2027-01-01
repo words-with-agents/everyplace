@@ -1,1 +1,1 @@
-export { jsonLines } from "../../packages/ai-harnesses/src/json-lines.ts"
+export { jsonLines } from "../../shared/json-lines.ts"

@@ -352,28 +352,6 @@ importers:
         specifier: 1.97.0
         version: 1.97.0
 
-  packages/ai-harnesses:
-    dependencies:
-      '@agentclientprotocol/sdk':
-        specifier: 2.15.0
-        version: 2.15.0(zod@4.6.7)
-      '@cursor/sdk':
-        specifier: ^1.5.0
-        version: 1.6.0(zod@4.6.7)
-    devDependencies:
-      '@types/node':
-        specifier: 24.19.5
-        version: 24.19.5
-      oxlint:
-        specifier: 1.97.0
-        version: 1.97.0
-      typescript:
-        specifier: 6.0.3
-        version: 6.0.3
-      vitest:
-        specifier: 5.1.0
-        version: 5.1.0(@types/node@24.19.5)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
-
   packages/ai-plugins: {}
 
   packages/ai-protocols:
@@ -448,15 +426,6 @@ importers:
         version: 6.0.3
 
 packages:
-
-  '@agentclientprotocol/sdk@2.15.0':
-    resolution: {integrity: sha512-mB6TH8bRutv8sIO6/nfUzPbTGU+8wYgrK/YCl77CZppBw+LJngYIWVqho5W5ZdkUc7gApjw973HrRIAwfu6Cbg==}
-    peerDependencies:
-      '@modelcontextprotocol/server': ^2.4.0
-      zod: ^3.25.76 || ^4.0.0
-    peerDependenciesMeta:
-      '@modelcontextprotocol/server':
-        optional: true
 
   '@agntn/sessions@0.2.0':
     resolution: {integrity: sha512-Byv3V1Vu0OLDudHxgjSEinlwWf+HcCQjQ/BmgHFtTrZwtuRndSRnxAu+pVyAIahUZB8k9+3mzaCVUg/q4h7Wow==}
@@ -822,42 +791,6 @@ packages:
   '@cspotcode/source-map-support@0.8.1':
     resolution: {integrity: sha512-IchNf6dN4tHoMFIn/7OE8LWZ19Y6q/67Bmf6vnGREv8RSbBVb9LPJxEcnwrcwX6ixSvaiGoomAUvu4YSxXrVgw==}
     engines: {node: '>=12'}
-
-  '@cursor/sdk-darwin-arm64@1.6.0':
-    resolution: {integrity: sha512-d1t35YurGJWyQCbDSU9jA/CkI6xN8LcrpJ1IVpmg1tL8iDFCA1sLf25QYTfRGa8x6noe2xOM3mU757dui/A0TQ==}
-    cpu: [arm64]
-    os: [darwin]
-    hasBin: true
-
-  '@cursor/sdk-darwin-x64@1.6.0':
-    resolution: {integrity: sha512-+ekjmbiUPEhNajbGvWCvvBal+vPCdwv5sgZEKMFS99+FjPCYYT9D+qlvOSIr7erust5iZGwtlpA94MgQArtE4g==}
-    cpu: [x64]
-    os: [darwin]
-    hasBin: true
-
-  '@cursor/sdk-linux-arm64@1.6.0':
-    resolution: {integrity: sha512-pxHQGrmDUwf+XsQ4f19Ght64xXn9ZZ/fDE2Eih55xjTqcU6t7Yowq5cekp8Bvid9VNdBkeCMj/Y2Y6oxi3Y8QQ==}
-    cpu: [arm64]
-    os: [linux]
-    hasBin: true
-
-  '@cursor/sdk-linux-x64@1.6.0':
-    resolution: {integrity: sha512-Sl5QhBxbOWtb+khGYsbhrwiXZumd65ExbfmrU1HxrcjxZXCh8KE3l65mqlEGf6kCUvsaLxAjvHa9bcHI7koizw==}
-    cpu: [x64]
-    os: [linux]
-    hasBin: true
-
-  '@cursor/sdk-win32-x64@1.6.0':
-    resolution: {integrity: sha512-W4xhc9GozsYdCYGiQdSV1IH0zGB0329Pml/CLXmBppqvByD3dP/+OgbP/F9lD9XpfuIOh5h+d6I+sdvtWcE6/w==}
-    cpu: [x64]
-    os: [win32]
-    hasBin: true
-
-  '@cursor/sdk@1.6.0':
-    resolution: {integrity: sha512-NFjzd+zV7S564ryQi0zronpfOjM9bErY+V/urebS1txXfR4ggyHjhSUi2bI/xeZ/PD8k1Zjb6vjRuwzSqTt66w==}
-    engines: {node: '>=22.13'}
-    peerDependencies:
-      zod: ^3.25.0 || ^4.0.0
 
   '@devframes/hub-ui-onboard@1.4.0':
     resolution: {integrity: sha512-VQ//F58HTu1hlbYlYhw82ozjZxfCp3aunegnzTwpgla00Y/jyNDvckHMIlMf+Ynw3B2kLvSXaumjfEC6Iv88DA==}
@@ -2236,12 +2169,6 @@ packages:
 
   '@standard-schema/spec@1.1.0':
     resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
-
-  '@statsig/client-core@3.31.0':
-    resolution: {integrity: sha512-SuxQD6TmVszPG7FoMKwTk/uyBuVFk7XnxI3T/E0uyb7PL7GNjONtfsoh+NqBBVUJVse0CUeSFfgJPoZy1ZOslQ==}
-
-  '@statsig/js-client@3.31.0':
-    resolution: {integrity: sha512-LFa5E0LjT6sTfZv3sNGoyRLSZ1078+agdgOA+Vm1ecjG+KbSOfBLTW7hMwimrJ29slRwbYDzbtKaPJo/R37N2g==}
 
   '@tailwindcss/node@4.3.5':
     resolution: {integrity: sha512-yT53FzV4ke0cr/BguDxhWMpm5MJu1O2muzk+tKw6lKHjODAsYArBbWwFbJiaksfzFv1tpkO9QHGzmfs1hJT66g==}
@@ -6809,10 +6736,6 @@ packages:
 
 snapshots:
 
-  '@agentclientprotocol/sdk@2.15.0(zod@4.6.7)':
-    dependencies:
-      zod: 4.6.7
-
   '@agntn/sessions@0.2.0(patch_hash=bf4ce29af52cc2d8dde550801c0c2a71059771d0ccc2be4c349eb8ccf955127a)(ai@7.1.4(zod@4.6.7))(h3-mcp@0.2.0(h3@2.0.8(crossws@0.4.17(srvx@1.0.9))(ocache@0.3.2)))(zod@4.6.7)':
     dependencies:
       '@agntn/tools': 0.4.0(ai@7.1.4(zod@4.6.7))(h3-mcp@0.2.0(h3@2.0.8(crossws@0.4.17(srvx@1.0.9))(ocache@0.3.2)))(zod@4.6.7)
@@ -7174,32 +7097,6 @@ snapshots:
   '@cspotcode/source-map-support@0.8.1':
     dependencies:
       '@jridgewell/trace-mapping': 0.3.9
-
-  '@cursor/sdk-darwin-arm64@1.6.0':
-    optional: true
-
-  '@cursor/sdk-darwin-x64@1.6.0':
-    optional: true
-
-  '@cursor/sdk-linux-arm64@1.6.0':
-    optional: true
-
-  '@cursor/sdk-linux-x64@1.6.0':
-    optional: true
-
-  '@cursor/sdk-win32-x64@1.6.0':
-    optional: true
-
-  '@cursor/sdk@1.6.0(zod@4.6.7)':
-    dependencies:
-      '@statsig/js-client': 3.31.0
-      zod: 4.6.7
-    optionalDependencies:
-      '@cursor/sdk-darwin-arm64': 1.6.0
-      '@cursor/sdk-darwin-x64': 1.6.0
-      '@cursor/sdk-linux-arm64': 1.6.0
-      '@cursor/sdk-linux-x64': 1.6.0
-      '@cursor/sdk-win32-x64': 1.6.0
 
   '@devframes/hub-ui-onboard@1.4.0':
     dependencies:
@@ -8545,12 +8442,6 @@ snapshots:
 
   '@standard-schema/spec@1.1.0': {}
 
-  '@statsig/client-core@3.31.0': {}
-
-  '@statsig/js-client@3.31.0':
-    dependencies:
-      '@statsig/client-core': 3.31.0
-
   '@tailwindcss/node@4.3.5':
     dependencies:
       '@jridgewell/remapping': 2.3.5
@@ -8871,8 +8762,10 @@ snapshots:
     dependencies:
       '@types/deep-eql': 4.0.2
       assertion-error: 2.0.1
+    optional: true
 
-  '@types/deep-eql@4.0.2': {}
+  '@types/deep-eql@4.0.2':
+    optional: true
 
   '@types/estree@1.0.11': {}
 
@@ -9920,15 +9813,6 @@ snapshots:
       vite: 8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)
       vue: 3.5.46(typescript@6.0.3)
 
-  '@vitest/mocker@5.1.0(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))':
-    dependencies:
-      '@jridgewell/trace-mapping': 0.3.31
-      '@vitest/spy': 5.1.0
-      estree-walker: 3.0.3
-      magic-string: 1.4.5
-    optionalDependencies:
-      vite: 8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)
-
   '@vitest/mocker@5.1.0(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))':
     dependencies:
       '@jridgewell/trace-mapping': 0.3.31
@@ -9939,7 +9823,8 @@ snapshots:
       vite: 8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)
     optional: true
 
-  '@vitest/spy@5.1.0': {}
+  '@vitest/spy@5.1.0':
+    optional: true
 
   '@volar/language-core@2.4.33':
     dependencies:
@@ -10173,7 +10058,8 @@ snapshots:
       pvutils: 1.2.0
       tslib: 2.9.1
 
-  assertion-error@2.0.1: {}
+  assertion-error@2.0.1:
+    optional: true
 
   ast-kit@2.2.0:
     dependencies:
@@ -10265,7 +10151,8 @@ snapshots:
 
   ccount@2.0.1: {}
 
-  chai@6.3.0: {}
+  chai@6.3.0:
+    optional: true
 
   chalk@5.3.0: {}
 
@@ -11029,7 +10916,8 @@ snapshots:
       signal-exit: 3.0.7
       strip-final-newline: 2.0.0
 
-  expect-type@1.4.0: {}
+  expect-type@1.4.0:
+    optional: true
 
   exsolve@1.2.0: {}
 
@@ -12244,7 +12132,8 @@ snapshots:
       eslint: 10.17.0(jiti@2.7.0)(supports-color@10.2.2)
       yaml-eslint-parser: 2.1.0
 
-  tinybench@6.2.5: {}
+  tinybench@6.2.5:
+    optional: true
 
   tinyclip@1.0.3: {}
 
@@ -12634,21 +12523,6 @@ snapshots:
       typescript: 6.0.3
       vue-tsc: 3.4.1(typescript@6.0.3)
 
-  vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1):
-    dependencies:
-      lightningcss: 1.33.0
-      picomatch: 4.0.7
-      postcss: 8.5.34
-      rolldown: 1.4.0
-      tinyglobby: 0.2.17
-    optionalDependencies:
-      '@types/node': 24.19.5
-      esbuild: 0.28.2
-      fsevents: 2.3.3
-      jiti: 2.7.0
-      napi-windows-process-start-time: 0.1.0
-      yaml: 2.9.1
-
   vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1):
     dependencies:
       lightningcss: 1.33.0
@@ -12663,27 +12537,6 @@ snapshots:
       jiti: 2.7.0
       napi-windows-process-start-time: 0.1.0
       yaml: 2.9.1
-
-  vitest@5.1.0(@types/node@24.19.5)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)):
-    dependencies:
-      '@types/chai': 5.2.3
-      '@vitest/mocker': 5.1.0(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
-      chai: 6.3.0
-      es-module-lexer: 2.3.2
-      expect-type: 1.4.0
-      magic-string: 1.4.5
-      obug: 3.0.0
-      picomatch: 4.0.7
-      std-env: 4.3.0
-      tinybench: 6.2.5
-      tinyexec: 1.5.1
-      tinyglobby: 0.2.17
-      vite: 8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)
-      why-is-node-running: 3.2.1
-    optionalDependencies:
-      '@types/node': 24.19.5
-    transitivePeerDependencies:
-      - msw
 
   vitest@5.1.0(@types/node@26.6.12)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)):
     dependencies:
@@ -12830,7 +12683,8 @@ snapshots:
 
   whohosts@0.1.2: {}
 
-  why-is-node-running@3.2.1: {}
+  why-is-node-running@3.2.1:
+    optional: true
 
   word-wrap@1.2.5: {}
 
