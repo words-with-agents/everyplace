@@ -40,7 +40,8 @@ const NON_LATIN1 = /[\u0100-\uffff]/
 
 export function encodeBase64(text: string): string {
   if (nodeBuffer) return nodeBuffer.from(text, "utf8").toString("base64")
-  const bytes = textEncoder.encode(text)
+  const bytes: Uint8Array & { toBase64?(): string } = textEncoder.encode(text)
+  if (typeof bytes.toBase64 === "function") return bytes.toBase64()
   const chunks: string[] = []
   for (let i = 0; i < bytes.length; i += 0x8000) {
     chunks.push(String.fromCharCode(...bytes.subarray(i, i + 0x8000)))
