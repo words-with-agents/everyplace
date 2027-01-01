@@ -32,6 +32,7 @@ function getLimitationSnapshot() {
 
 const utcDay = ms => new Date(ms).toISOString().slice(0, 10)
 const firstDay = () => utcDay(Date.now() - 89 * DAY)
+// A new version must also retire version 2 resume cursors, whose kept runs came from the old one.
 const codexTranscriptVersion = 1
 const hasTable = (db, name) => Boolean(db?.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name))
 const hasLimitations = db => hasTable(db, "limitation_days")
@@ -163,7 +164,8 @@ function update(folder, write, read, connection) {
       const dirtyDays = new Set()
       write(db, hash, (input, origin = null, onBeforeInsert) => {
         const run = analyzeWorkflow({ ...input, hash })
-        if (run.day < first || input.at > Date.now() + 300_000) return
+        if (run.day < first) return
+        if (input.at > Date.now() + 300_000) return { future: true }
         onBeforeInsert?.(run)
         put.run(run.key, origin, run.day, JSON.stringify(run))
         dirtyDays.add(run.day)
@@ -578,12 +580,14 @@ export function workflowClient(where, config, values, checkPairing, send) {
 }
 
 function collect(db, hash, save, home, sources, projects, tools, sharing, sourcesMod) {
-  const { scanT3, scanTranscripts } = sourcesMod
+  const { RELATED_CURSOR_VERSION, scanT3, scanTranscripts } = sourcesMod
   db.exec(`
     CREATE TABLE IF NOT EXISTS inputs(id TEXT PRIMARY KEY, source TEXT NOT NULL, stamp TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS grants(source TEXT PRIMARY KEY, scope TEXT NOT NULL);
-    -- Where to resume a transcript of 1 MiB or more that never entered a selected project. At most one row per input,
-    -- overwritten as the file grows and removed with its input, when the file enters a project, or by --clear-workflows.
+    -- Where to resume a transcript of 1 MiB or more. A version 1 cursor marks one that never entered a selected project.
+    -- Version 2 marks one that did: it resumes at the start of the open turn and names the run that turn recorded.
+    -- At most one row per input, overwritten as the file grows and removed with its input, when a full read cannot be
+    -- resumed (a repeated run key, a run dated in the future or a turn open since the first line), or by --clear-workflows.
     CREATE TABLE IF NOT EXISTS unrelated(id TEXT PRIMARY KEY, scope TEXT NOT NULL, cursor TEXT NOT NULL);
     CREATE TEMP TABLE seen(id TEXT PRIMARY KEY);
   `)
@@ -601,6 +605,9 @@ function collect(db, hash, save, home, sources, projects, tools, sharing, source
   const remember = db.prepare("INSERT OR REPLACE INTO inputs VALUES (?, ?, ?)")
   const seen = db.prepare("INSERT INTO seen VALUES (?)")
   const remove = db.prepare("DELETE FROM runs WHERE origin = ?")
+  const removeRun = db.prepare("DELETE FROM runs WHERE id = ? AND origin = ?")
+  const hasRun = db.prepare("SELECT 1 FROM runs WHERE id = ? AND origin = ?")
+  const renew = db.prepare("INSERT OR REPLACE INTO runs SELECT * FROM runs WHERE origin = ? ORDER BY rowid")
   const dropInputs = db.prepare("DELETE FROM inputs WHERE source = ? AND id NOT IN (SELECT id FROM seen) RETURNING id")
   const unrelated = db.prepare("SELECT cursor FROM unrelated WHERE id = ? AND scope = ?")
   const keepUnrelated = db.prepare("INSERT OR REPLACE INTO unrelated VALUES (?, ?, ?)")
@@ -613,16 +620,37 @@ function collect(db, hash, save, home, sources, projects, tools, sharing, source
       seen.run(id)
       const inputs = source === "codex" ? [scope, revision, codexTranscriptVersion] : [scope, revision]
       const next = hash(JSON.stringify(inputs))
-      if (stamp.get(id)?.stamp === next) return
-      remove.run(id)
+      const previous = stamp.get(id)?.stamp
+      if (previous === next) return
       const saved = unrelated.get(id, scopeHash)?.cursor
+      let cursor = saved && JSON.parse(saved)
+      // A CLI older than these cursors can replace or drop the runs and leave the cursor behind.
+      if (cursor?.v === RELATED_CURSOR_VERSION && cursor.stamp !== previous) cursor = undefined
+      if (cursor?.v !== RELATED_CURSOR_VERSION) remove.run(id)
+      let resumable = true
+      let last
       const result = read(input => {
         const steps = input.steps.filter(step => trusted(step.server, step.tool))
         if (!steps.length && (!input.prompt || input.steps.length)) return
-        save({ ...input, eventId: hash(id, input.eventId), steps, trusted }, id)
-      }, { cursor: saved && JSON.parse(saved) })
-      if (result?.cursor) keepUnrelated.run(id, scopeHash, JSON.stringify(result.cursor))
-      else forgetUnrelated.run(id)
+        const skipped = save({ ...input, eventId: hash(id, input.eventId), steps, trusted }, id, run => {
+          if (hasRun.get(run.key, id)) resumable = false
+          last = { key: run.key, offset: input.turnOffset }
+        })
+        if (skipped?.future) resumable = false
+      }, {
+        cursor,
+        onResume() {
+          if (cursor.open) removeRun.run(cursor.open, id)
+          // Reports keep the last copy of a run, so this transcript's copies become the newest, as after a full read.
+          // The delete trigger touches their days.
+          renew.run(id)
+        },
+        onFull: () => remove.run(id),
+      })
+      if (result?.cursor && resumable) {
+        const open = last?.offset >= result.cursor.offset ? last.key : null
+        keepUnrelated.run(id, scopeHash, JSON.stringify(result.cursor.v === RELATED_CURSOR_VERSION ? { ...result.cursor, open, stamp: next } : result.cursor))
+      } else forgetUnrelated.run(id)
       remember.run(id, source, next)
     }
     if (source === "t3") scanT3(home, projects, visit)
