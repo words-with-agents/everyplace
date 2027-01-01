@@ -440,6 +440,12 @@ test("a locally edited catalog never starts Codex until its ownership is restore
   assert.equal(syncModels(where, rules, missing).status, "conflict")
   assert.equal(spawns(), 0)
 
+  rmSync(receipt)
+  const dangling = await refreshProviderModels(where, rules)
+  assert.equal(syncModels(where, rules, dangling).status, "conflict")
+  assert.equal(spawns(), 0)
+
+  writeFileSync(receipt, hash(owned))
   writeFileSync(catalog, owned)
   const prefetched = await refreshProviderModels(where, rules)
   assert.deepEqual(prefetched, { refreshed: true })
@@ -487,6 +493,21 @@ for (const [outcome, models] of [["unchanged", [astra, sol]], ["removed", [sol]]
     assert.equal(readFileSync(join(store, `codex-models-${hash(catalog)}.json`), "utf8"), hash(owned))
   })
 }
+
+test("a future fetched_at cannot keep a stale provider snapshot fresh", async t => {
+  const { home, store, source, catalog } = setup(t)
+  const spawns = countingCodex(t, home, [astra, sol])
+  rmSync(source)
+  mkdirSync(store)
+  const snapshot = join(store, `codex-provider-${hash(catalog)}.json`)
+  writeFileSync(snapshot, JSON.stringify({
+    checkedAt: Date.now() - 600_000,
+    fetched_at: new Date(Date.now() + 600_000).toISOString(),
+    models: [sol],
+  }))
+  assert.deepEqual(await refreshProviderModels({ home, store, agentEnv: {} }, rules), { refreshed: true })
+  assert.equal(spawns(), 1)
+})
 
 test("invalid snapshot fields cannot hide a valid native catalog", t => {
   const { store, catalog, sync } = setup(t)

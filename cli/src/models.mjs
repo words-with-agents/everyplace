@@ -111,7 +111,7 @@ function providerState(home, snapshot) {
   const native = local && (!saved || local.mtimeMs > saved.checkedAt)
   const source = native ? JSON.parse(readText(cache)) : saved
   const checkedAt = native ? local.mtimeMs : saved?.checkedAt
-  const fetchedAt = source?.fetched_at ? Date.parse(source.fetched_at) : checkedAt
+  const fetchedAt = native && source?.fetched_at ? Date.parse(source.fetched_at) : checkedAt
   return { source, fetchedAt, fresh: Boolean(source && Date.now() - fetchedAt < 300_000) }
 }
 
@@ -149,7 +149,7 @@ export async function refreshProviderModels({ home, agentEnv = {}, store, data }
     const scoped = readText(receipt)
     if (installed === undefined ? scoped : hash(installed) !== (scoped ?? readText(legacy))) return
     const before = readText(file)
-    if (installed !== undefined && readToml(before ?? "").model_catalog_json !== path) return
+    if (readToml(before ?? "").model_catalog_json !== (installed === undefined ? undefined : path)) return
     const original = manageTomlString(before ?? "", "model_catalog_json", path, false)
     if ("refused" in original) return
     const dir = mkdtempSync(join(codexHome, ".everyplace-refresh-"))
