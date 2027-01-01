@@ -236,7 +236,7 @@ test("watch refreshes the provider behind a managed catalog and retains it offli
   const hits = join(home, "calls")
   const fallback = { models: [sol] }
   const auth = join(home, ".codex/auth.json")
-  const settings = `cli_auth_credentials_store = "auto"\n${original}`
+  let settings = `cli_auth_credentials_store = "auto"\n${original}`
   const probe = (body: string) => writeFileSync(codex, `#!/usr/bin/env node
     const fs = require("node:fs")
     const print = catalog => fs.writeFileSync(1, JSON.stringify(catalog))
@@ -276,8 +276,9 @@ test("watch refreshes the provider behind a managed catalog and retains it offli
   assert.equal(readFileSync(hits, "utf8"), "xxx")
   const refreshed = readFileSync(catalog, "utf8")
   assert.deepEqual(JSON.parse(refreshed).models.map((m: typeof astra) => m.context_window), [271000, 271000, 700000])
+  settings = "# unrelated edit\n" + settings
+  writeFileSync(file, "# unrelated edit\n" + active)
   probe(`print(${JSON.stringify(fallback)})`)
-  t.mock.timers.tick(301000)
   assert.equal(sync(rules).status, "applied")
   assert.equal(sync(rules).status, "applied")
   assert.equal(readFileSync(hits, "utf8"), "xxxxx")
@@ -477,6 +478,16 @@ test("a catalog edited while Codex runs stays untouched", async t => {
   assert.equal(sync(rules).status, "conflict")
   assert.equal(readFileSync(catalog, "utf8"), `${owned} `)
   assert.equal(spawns(), 2)
+})
+
+test("a provider switch after a native cache hit forces a probe", async t => {
+  const { home, file, sync } = setup(t)
+  const spawns = countingCodex(t, home, [astra])
+  assert.equal(sync(rules).status, "applied")
+  assert.equal(spawns(), 0)
+  writeFileSync(file, `model_provider = "other"\n${readFileSync(file, "utf8")}`)
+  assert.equal(sync(rules).status, "applied")
+  assert.equal(spawns(), 1)
 })
 
 test("a provider switch retries a failed prefetch with an unchanged cache", async t => {

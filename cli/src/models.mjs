@@ -23,10 +23,17 @@ function readModels(text) {
 }
 
 function readCatalog(text) {
+  const catalog = readJson(text)
+  if (validModels(catalog?.models)) return catalog
+}
+
+function validModels(models) {
+  return Array.isArray(models) && models.length && models.every(model => typeof model?.slug === "string")
+}
+
+function readJson(text) {
   try {
-    const catalog = JSON.parse(text)
-    const models = catalog?.models
-    if (Array.isArray(models) && models.length && models.every(model => typeof model?.slug === "string")) return catalog
+    return JSON.parse(text)
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error
   }
@@ -101,22 +108,37 @@ function writeBundledCache(cacheFile, stamp, models) {
 
 // One local snapshot per catalog, overwritten on refresh and removed when rules are disabled.
 function readSnapshot(file) {
-  const saved = readCatalog(readText(file))
+  const saved = readJson(readText(file))
   if (typeof saved?.configHash !== "string" || !/^[a-f0-9]{64}$/.test(saved.configHash)) return
-  return Number.isFinite(saved.checkedAt) && saved.checkedAt <= Date.now() + 5000 ? saved : undefined
+  if (saved.native === true) return saved
+  return validModels(saved.models) && Number.isFinite(saved.checkedAt) && saved.checkedAt <= Date.now() + 5000 ? saved : undefined
+}
+
+function probeIdentity(settings) {
+  const config = readToml(settings)
+  const provider = config.profiles?.[config.profile]?.model_provider ?? config.model_provider
+  const identity = [provider, config.model_providers?.[provider], config.openai_base_url]
+  return { configHash: hash(settings), providerHash: hash(JSON.stringify(identity)) }
 }
 
 function providerState(home, snapshot, settings) {
   const cache = join(home, "models_cache.json")
   const local = stat(cache)
   const saved = readSnapshot(snapshot)
-  // The native cache has no provider identity and may still belong to the previous configuration.
-  if (saved && saved.configHash !== hash(settings)) return { fresh: false }
-  const native = local && (!saved || local.mtimeMs > saved.checkedAt)
-  const source = native ? JSON.parse(readText(cache)) : saved
+  const identity = probeIdentity(settings)
+  const changed = saved && saved.configHash !== identity.configHash
+  // A different provider cannot use the previous provider's cache, even offline.
+  if (changed && saved.providerHash !== identity.providerHash) return { fresh: false }
+  const native = local && (!saved || saved.native || local.mtimeMs > saved.checkedAt)
+  const source = native ? JSON.parse(readText(cache)) : saved?.native ? undefined : saved
   const checkedAt = native ? local.mtimeMs : saved?.checkedAt
   const fetchedAt = native && source?.fetched_at ? Date.parse(source.fetched_at) : checkedAt
-  return { source, fetchedAt, fresh: Boolean(source && Date.now() - fetchedAt < 300_000) }
+  const fresh = Boolean(!changed && source && Date.now() - fetchedAt < 300_000)
+  // Record only identity for native hits. Codex owns the models and their freshness timestamp.
+  if (fresh && native && !saved && validModels(source.models)) {
+    writeFile(snapshot, JSON.stringify({ ...identity, native: true }))
+  }
+  return { source, fetchedAt, fresh }
 }
 
 function differsFromBundled(stdout, fallback) {
@@ -178,7 +200,7 @@ export async function refreshProviderModels({ home, agentEnv = {}, store, data }
       models ??= source?.models
       if (readText(file) !== before) return
       if (!models?.length) return { probeFailed: true, configHash: hash(original.text), cacheStamp: fileStamp(cache).stamp }
-      writeFile(snapshot, JSON.stringify({ configHash: hash(original.text), checkedAt: Date.now(), models }))
+      writeFile(snapshot, JSON.stringify({ ...probeIdentity(original.text), checkedAt: Date.now(), models }))
       return { refreshed: true }
     } finally {
       rmSync(dir, { recursive: true, force: true })
@@ -357,7 +379,7 @@ export function syncModels({ home, agentEnv = {}, store, data }, rules, prefetch
       fetchedAt = provider.fetchedAt
       ;({ text, report } = buildCatalog(provider.models, rules, config))
       if (readText(file) !== before) return conflict
-      if (provider.refreshed) writeFile(snapshot, JSON.stringify({ configHash: hash(original.text), checkedAt: fetchedAt, models: provider.models }))
+      if (provider.refreshed) writeFile(snapshot, JSON.stringify({ ...probeIdentity(original.text), checkedAt: fetchedAt, models: provider.models }))
     } else {
       report = off
     }
