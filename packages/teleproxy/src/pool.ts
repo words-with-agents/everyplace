@@ -946,6 +946,9 @@ export class Pool {
     }
     const excluded = new Set<string>()
     const drains: Promise<unknown>[] = []
+    // A limit body can stall. A streamed reply goes out without it, and the end of that reply drops what is left.
+    const stopDrains = new AbortController()
+    let streamed = false
     // A subscription whose token the provider refused: it is renewed and sent again once, before any other is chosen.
     const renewed = new Set<Account>()
     let again: Account | undefined
@@ -983,6 +986,7 @@ export class Pool {
           held = false
           account.busy--
           signal.removeEventListener("abort", release)
+          if (streamed) stopDrains.abort()
         }
         let result: Response
         try {
@@ -1002,6 +1006,7 @@ export class Pool {
           continue
         }
         if (result.status !== 429) {
+          streamed = result.ok && isEventStream(result.headers)
           if (list && result.ok) {
             try {
               const catalog: { models: { slug: string }[] } = await result.json()
@@ -1044,12 +1049,12 @@ export class Pool {
         }
         // A retry can still succeed, so record exhaustion only for the account while overlapping the drain with the retry.
         const drain = endpoint === "/v1/responses"
-          ? discardLimitResponse(result, resetAt => this.usageLimit(undefined, account, resetAt))
+          ? discardLimitResponse(result, resetAt => this.usageLimit(undefined, account, resetAt), stopDrains.signal)
           : result.body?.cancel()
         if (drain) drains.push(drain.catch(() => {}))
       }
     } finally {
-      if (drains.length) await Promise.allSettled(drains)
+      if (drains.length && !streamed) await Promise.allSettled(drains)
     }
   }
 

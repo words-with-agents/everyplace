@@ -5,7 +5,7 @@ import { createServer, request, type IncomingMessage, type Server } from "node:h
 import type { AddressInfo } from "node:net"
 import type { Duplex } from "node:stream"
 import { test, type TestContext } from "node:test"
-import { guardTurns } from "../src/websocket.ts"
+import { guardTurns, upgradeResponses } from "../src/websocket.ts"
 import { observeWebSocketTurnState } from "../src/continuations.ts"
 import { createTeleproxy, loadConfig, type TeleproxyConfig } from "../src/server.ts"
 
@@ -346,3 +346,90 @@ test("a split masked turn drains before a pipelined post-deadline turn closes th
   observe(frame({ type: "response.completed" }))
   assert.equal(closed, true)
 })
+
+const wsFrame = (data: Buffer, first = 0x81) => {
+  const header = Buffer.from([first, 127, 0, 0, 0, 0, 0, 0, 0, 0])
+  header.writeBigUInt64BE(BigInt(data.length), 2)
+  return Buffer.concat([header, data])
+}
+const oversized = (type: string, text = "") => Buffer.from(JSON.stringify({ type, text, item: { type: "error" }, result: "A".repeat(1024 * 1024) }))
+const inFragments = (data: Buffer) => Buffer.concat([
+  wsFrame(data.subarray(0, 9), 1), Buffer.from([0x89, 0]), wsFrame(data.subarray(9, 1000), 0), wsFrame(data.subarray(1000, -5), 0), wsFrame(data.subarray(-5), 0x80),
+])
+const slices = (data: Buffer, size: number) => Array.from({ length: Math.ceil(data.length / size) }, (_, i) => data.subarray(i * size, (i + 1) * size))
+
+test("an event over 1 MiB ends the turn only when its own type is final", () => {
+  for (const [type, ends] of [
+    ["response.completed", 1], ["response.failed", 1], ["response.incomplete", 1], ["response.cancelled", 1], ["error", 1],
+    ["response.output_item.done", 0], ["response.completed_part", 0],
+  ] as const) {
+    const event = oversized(type, '{"type":"response.completed"}')
+    for (const [shape, chunks] of Object.entries({
+      whole: [wsFrame(event)],
+      chunked: slices(wsFrame(event), 65_521),
+      "chunked inside the type": [wsFrame(event).subarray(0, 20), wsFrame(event).subarray(20)],
+      fragmented: [inFragments(event)],
+      "fragmented and chunked": slices(inFragments(event), 7_919),
+    })) {
+      let done = 0
+      const observe = observeWebSocketTurnState(() => {}, undefined, () => { done++ })
+      chunks.slice(0, -1).forEach(observe)
+      assert.equal(done, 0, `${type} ${shape}: early`)
+      observe(chunks.at(-1)!)
+      assert.equal(done, ends, `${type} ${shape}`)
+      // The next message is read from its own start.
+      observe(frame({ type: "response.completed" }))
+      assert.equal(done, ends + 1, `${type} ${shape}: next message`)
+    }
+  }
+})
+
+// Unlike expectBytes, takes what has arrived: asking for more than the socket buffers never returns.
+async function expectLarge(socket: Duplex, expected: Buffer) {
+  const parts: Buffer[] = []
+  for (let size = expected.length; size > 0;) {
+    const part: Buffer | null = socket.read(Math.min(size, socket.readableLength) || undefined)
+    if (part) { parts.push(part); size -= part.length } else await once(socket, "readable")
+  }
+  assert.ok(Buffer.concat(parts).equals(expected))
+}
+
+for (const [shape, send] of Object.entries({
+  whole: (event: Buffer) => [wsFrame(event)],
+  chunked: (event: Buffer) => slices(wsFrame(event), 65_521),
+  fragmented: (event: Buffer) => [inFragments(event)],
+})) {
+  test(`an expired connection closes with 1008 after a ${shape} final event over 1 MiB`, { timeout: 5000 }, async t => {
+    let ended = false
+    const mock = createServer()
+    const target = new URL(await listen(t, mock))
+    const proxy = createServer().on("upgrade", (req, client, head) => upgradeResponses(req, client, head, {
+      target, headers: new Headers(), timeoutMs: 5000, id: "test", finish() {}, ended: () => ended, onTurnState() {},
+    }))
+    const url = await listen(t, proxy)
+    const req = request(url, { headers: { connection: "Upgrade", upgrade: "websocket", "sec-websocket-key": key, "sec-websocket-version": "13" } })
+    req.end()
+    const [[, peer], [, socket]] = await Promise.all([
+      once(mock, "upgrade").then(args => { args[1].write(handshake); return args }), once(req, "upgrade"),
+    ]) as [[unknown, Duplex], [unknown, Duplex]]
+    t.after(() => { peer.destroy(); socket.destroy() })
+    const turn = frame({ type: "response.create" }, true)
+    socket.write(turn)
+    await expectBytes(peer, turn)
+    ended = true
+
+    // A large event in the middle of the turn leaves the connection open, even with a second turn waiting.
+    const item = wsFrame(oversized("response.output_item.done", '{"type":"response.completed"}'))
+    peer.write(item)
+    await expectLarge(socket, item)
+    socket.write(turn)
+    const chunks = send(oversized("response.completed"))
+    for (const chunk of chunks) peer.write(chunk)
+    await expectLarge(socket, Buffer.concat(chunks))
+    const closing: Buffer[] = []
+    for await (const chunk of socket) closing.push(chunk)
+    const close = Buffer.concat(closing)
+    assert.equal(close[0], 0x88)
+    assert.equal(close.readUInt16BE(2), 1008)
+  })
+}

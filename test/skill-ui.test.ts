@@ -1,6 +1,6 @@
 import { deepStrictEqual, strictEqual } from "node:assert"
 import { readFileSync } from "node:fs"
-import { test } from "node:test"
+import { test, type TestContext } from "node:test"
 import { transformSync } from "esbuild"
 import * as vue from "vue"
 import { compileScript, parse } from "vue/compiler-sfc"
@@ -62,25 +62,38 @@ test("the skill tree keeps same-host indexes and a same-named package separate",
   ])
 })
 
-test("SkillLibraryControls skips polling when workspace refreshes with the same id and revision", async (t) => {
+/** Mounts SkillLibraryControls without its template. `calls` lists its requests, and `summary` and `list` answer them. */
+async function controls(t: TestContext) {
   const filename = "SkillLibraryControls.vue"
   const source = readFileSync(new URL(`../app/components/everyplace/${filename}`, import.meta.url), "utf8")
   const script = compileScript(parse(source, { filename }).descriptor, { id: filename })
   const { code } = transformSync(`import { computed, onMounted, ref, shallowRef, watch } from "vue";\n${script.content}`, { loader: "ts", format: "cjs" })
   const mod: { exports: { default?: any } } = { exports: {} }
-  const calls: unknown[] = []
+  const calls: string[] = []
+  const loaded: unknown[] = []
+  const answers = {
+    summary: async (): Promise<unknown> => ({ invitations: 0, skills: [] }),
+    list: async (): Promise<unknown> => ({ invitations: [], skills: [], tokens: [] }),
+  }
+  const pending = vue.shallowRef<string>()
   let focus!: () => void
   const globals = {
+    $fetch(path: string, options?: object) {
+      strictEqual(options, undefined)
+      calls.push(`GET ${path}`)
+      return answers.summary()
+    },
     useEventListener(event: string, handler: () => void) {
       strictEqual(event, "focus")
       focus = handler
     },
     useSkillActions: () => ({
-      pending: vue.shallowRef(),
+      pending,
       error: vue.ref(""),
-      async run(body: unknown) {
-        calls.push(body)
-        return { invitations: [], skills: [], tokens: [] }
+      async run({ action }: { action: string }) {
+        calls.push(action)
+        pending.value = action
+        return answers.list().finally(() => { pending.value = undefined })
       },
     }),
     useRequestURL: () => ({ origin: "https://everyplace.test" }),
@@ -103,33 +116,79 @@ test("SkillLibraryControls skips polling when workspace refreshes with the same 
   const Controls = { ...mod.exports.default, render: () => null }
   const app = renderer.createApp({
     setup() {
-      return () => vue.h(Controls, { ref: child, workspace: workspace.value })
+      return () => vue.h(Controls, { ref: child, workspace: workspace.value, onLoaded: (skills: unknown) => loaded.push(skills) })
     },
   })
-  app.mount({} as any)
-  t.after(() => app.unmount())
-  await vue.nextTick()
-  strictEqual(calls.length, 1)
+  const settle = () => new Promise(resolve => setImmediate(resolve))
+  return {
+    calls, loaded, answers, workspace, pending, settle,
+    focus: () => focus(),
+    state: () => child.value.$.setupState,
+    async mount() {
+      app.mount({} as any)
+      t.after(() => app.unmount())
+      await settle()
+    },
+  }
+}
+const SUMMARY = "GET /api/workspaces/ws_1/skills"
+
+test("SkillLibraryControls asks for the summary until its dialog opens, and not for an unchanged profile", async (t) => {
+  const page = await controls(t)
+  await page.mount()
+  deepStrictEqual(page.calls, [SUMMARY])
 
   // Polling replaces the workspace object reference with the same id and revision -> must NOT refetch.
-  workspace.value = { id: "ws_1", name: "Work", revision: 5 }
-  await vue.nextTick()
-  strictEqual(calls.length, 1)
+  page.workspace.value = { id: "ws_1", name: "Work", revision: 5 }
+  await page.settle()
+  deepStrictEqual(page.calls, [SUMMARY])
 
   // Actual revision bump while closed -> refetches once.
-  workspace.value = { id: "ws_1", name: "Work", revision: 6 }
-  await vue.nextTick()
-  strictEqual(calls.length, 2)
+  page.workspace.value = { id: "ws_1", name: "Work", revision: 6 }
+  await page.settle()
+  deepStrictEqual(page.calls, [SUMMARY, SUMMARY])
 
-  // Opening the modal refetches once; revision bumps while open do not double-fetch.
-  child.value.$.setupState.open = true
-  await vue.nextTick()
-  strictEqual(calls.length, 3)
-  workspace.value = { id: "ws_1", name: "Work", revision: 7 }
-  await vue.nextTick()
-  strictEqual(calls.length, 3)
+  page.focus()
+  strictEqual(page.pending.value, undefined, "the button stays enabled")
+  await page.settle()
+  deepStrictEqual(page.calls.splice(0), [SUMMARY, SUMMARY, SUMMARY])
 
-  focus()
-  await vue.nextTick()
-  strictEqual(calls.length, 4)
+  // Opening the modal loads the library once; revision bumps while open do not double-fetch.
+  page.state().open = true
+  await page.settle()
+  deepStrictEqual(page.calls, ["list"])
+  page.workspace.value = { id: "ws_1", name: "Work", revision: 7 }
+  await page.settle()
+  deepStrictEqual(page.calls, ["list"])
+
+  page.focus()
+  await page.settle()
+  deepStrictEqual(page.calls, ["list", "list"])
+})
+
+test("the invitation badge and update marks follow the summary, and a late or failed one changes nothing", async (t) => {
+  const page = await controls(t)
+  const pinned = { itemId: "s1", version: 1, latest: 2, following: false }
+  page.answers.summary = async () => ({ invitations: 2, skills: [pinned] })
+  await page.mount()
+  strictEqual(page.state().count, 2)
+  deepStrictEqual(page.loaded, [[pinned]])
+
+  page.answers.summary = async () => { throw new Error("offline") }
+  page.focus()
+  await page.settle()
+  strictEqual(page.state().count, 2)
+  strictEqual(page.loaded.length, 1)
+
+  const late = Promise.withResolvers<unknown>()
+  page.answers.summary = () => late.promise
+  page.focus()
+  page.answers.list = async () => ({ invitations: [{}], skills: [], tokens: [] })
+  page.state().open = true
+  await page.settle()
+  strictEqual(page.state().count, 1)
+  late.resolve({ invitations: 9, skills: [pinned] })
+  await page.settle()
+  strictEqual(page.state().count, 1)
+  deepStrictEqual(page.loaded, [[pinned], []])
 })

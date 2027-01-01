@@ -28,6 +28,15 @@ export interface TeleproxyHistoryOptions {
   events?: boolean
 }
 
+/** One account's readings at `from + i * step`, null where there is none. */
+interface HistorySeries {
+  account: string
+  from: number
+  step: number
+  week: (number | null)[]
+  limit?: (number | null)[]
+}
+
 interface HistoryCursor {
   after: number
   afterAccount: string
@@ -186,10 +195,43 @@ async function readSlicePages(
   return all
 }
 
-async function readHistoryRows(
-  params: { account: string | undefined, from: number, to: number, days: number, resolution: "hour" | "day" },
+/** Every account's weekly and credit-limit readings as chart rows. They carry no session or credits. */
+async function readSeriesRows(
+  query: { from: number, to: number, resolution: "hour" | "day" },
   entry: InFlightEntry<HistoryRow[]>,
 ): Promise<HistoryRow[]> {
+  const rows: HistoryRow[] = []
+  let cursor: object | undefined
+  do {
+    const read = activeReader(entry)
+    if (!read) return rows
+    const page = await read<HistorySeries>("teleproxy.series", { ...query, ...cursor })
+    for (const { account, from, step, week, limit } of page.rows) {
+      for (let i = 0; i < week.length; i++) {
+        const row = { account, at: from + i * step, session: null, week: week[i]!, limit: limit?.[i] ?? null, credits: null, creditKind: null }
+        // The first slot is always a saved reading. Even without a value, it says when the history starts.
+        if (i === 0 || row.week !== null || row.limit !== null) rows.push(row)
+      }
+    }
+    cursor = typeof page.nextCursor === "object" && page.nextCursor ? page.nextCursor : undefined
+  } while (cursor)
+  // Accounts arrive in order, so equal times keep the account order of `teleproxy.history`.
+  return rows.sort((a, b) => a.at - b.at)
+}
+
+async function readHistoryRows(
+  params: { account: string | undefined, from: number, to: number, days: number, resolution: "hour" | "day", series: boolean },
+  entry: InFlightEntry<HistoryRow[]>,
+): Promise<HistoryRow[]> {
+  if (params.series) {
+    try {
+      return await readSeriesRows({ from: params.from, to: params.to, resolution: params.resolution }, entry)
+    } catch (failure) {
+      // An older CLI that did not list its readers.
+      if (toLinkFailure(failure).code !== "host:unknown_reader") throw failure
+    }
+  }
+
   // Single-account hourly queries hold at most 24 rows/day, so 8-day slices (<=192 rows) fit in one page each.
   const span = params.account ? 8 * DAY : DAY
   const slices = params.resolution === "hour" && params.days >= 2 && params.to - params.from > span
@@ -289,7 +331,7 @@ export function useTeleproxyHistory(
   options?: TeleproxyHistoryOptions,
 ) {
   const includeEvents = options?.events ?? true
-  const { status: state, linkId, read, load } = usePrimaryMachine(primaryMachineId)
+  const { status: state, linkId, hasReader, read, load } = usePrimaryMachine(primaryMachineId)
   const rows = shallowRef<HistoryRow[]>([])
   const events = shallowRef<HistoryEvent[]>([])
   const error = ref<LinkFailure | null>(null)
@@ -352,11 +394,12 @@ export function useTeleproxyHistory(
 
     const to = Date.now()
     const from = to - queryDays * DAY
+    const series = !queryAccount && hasReader("teleproxy.series")
 
     const rowsPromise = cachedRows !== undefined
       ? Promise.resolve(cachedRows)
       : fetchOrCoalesce(rowsCache, inFlightRows, rowsKey, id, bypassCache, read, registerCancel, entry =>
-          readHistoryRows({ account: queryAccount, from, to, days: queryDays, resolution }, entry))
+          readHistoryRows({ account: queryAccount, from, to, days: queryDays, resolution, series }, entry))
 
     const eventsPromise = cachedEvents !== undefined
       ? Promise.resolve(cachedEvents)

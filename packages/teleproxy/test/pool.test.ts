@@ -1429,10 +1429,12 @@ test("429 failover overlaps limit-body draining with the retry while settling bl
 
 test("a failed chat retry stays handled while the 429 response drains", async t => {
   let calls = 0
+  let closing: NodeJS.Immediate | undefined
   const pool = new Pool(fixture(t), {}, async () => {
     if (++calls === 1) {
       const body = new ReadableStream({
-        start(controller) { setImmediate(() => controller.close()) },
+        start(controller) { closing = setImmediate(() => controller.close()) },
+        cancel() { clearImmediate(closing) },
       })
       return new Response(body, { status: 429, headers: { "content-type": "application/json" } })
     }
@@ -1443,6 +1445,57 @@ test("a failed chat retry stays handled while the 429 response drains", async t 
     AbortSignal.timeout(5000)), { name: "TruncatedStreamError" })
   assert.equal(calls, 2)
 })
+
+for (const [name, endpoint, extra] of [
+  ["a Responses stream", "/v1/responses", { stream: true }],
+  ["a chat stream", "/v1/chat/completions", { stream: true }],
+  ["a chat reply without streaming", "/v1/chat/completions", {}],
+] as const) {
+  test(`a 429 body that never ends does not hold back ${name}`, { timeout: 5000 }, async t => {
+    const created = 'data: {"type":"response.created","response":{"id":"resp_1","created_at":1,"model":"test"}}\n\n'
+    const completed = 'data: {"type":"response.output_text.delta","delta":"hi"}\n\ndata: {"type":"response.completed","response":{"id":"resp_1","created_at":1,"model":"test","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"hi"}]}],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}\n\n'
+    const held = "stream" in extra
+    let calls = 0
+    let limitClosed: Promise<unknown> | undefined
+    let winner: ServerResponse | undefined
+    const provider = createServer((req, res) => {
+      req.resume()
+      if (++calls % 2) {
+        limitClosed = once(res, "close")
+        res.writeHead(429, { "content-type": "application/json" }).write('{"error":')
+        return
+      }
+      winner = res
+      res.writeHead(200, { "content-type": "text/event-stream" }).write(created)
+      if (!held) res.end(completed)
+    })
+    provider.listen(0, "127.0.0.1")
+    await once(provider, "listening")
+    t.after(() => { provider.closeAllConnections(); provider.close() })
+    const http: typeof fetch = (_, init) => keepAliveFetch(`http://127.0.0.1:${(provider.address() as AddressInfo).port}`, init)
+    const body = Buffer.from(JSON.stringify(endpoint === "/v1/responses" ? { model: "test", input: "hello", ...extra }
+      : { model: "test", messages: [{ role: "user", content: "hello" }], ...extra }))
+    const sse = new Response(created + completed, { headers: { "content-type": "text/event-stream" } })
+    const expected = await (endpoint === "/v1/responses" ? sse : await chatReply(sse, held, false)).text()
+
+    for (const cancel of held ? [false, true] : [false]) {
+      const pool = new Pool(fixture(t), {}, http)
+      // No deadline ends the limited body: only the winning reply does.
+      const reply = await pool.request(endpoint, new URLSearchParams(), new Headers(), body, new AbortController().signal)
+      assert.equal(reply.status, 200)
+      if (cancel) {
+        const reader = reply.body!.getReader()
+        assert.equal((await reader.read()).done, false)
+        await reader.cancel()
+      } else {
+        if (held) winner!.end(completed)
+        assert.equal(await reply.text(), expected)
+      }
+      await limitClosed
+      assert.deepEqual(pool.accounts.map(account => account.busy), [0, 0])
+    }
+  })
+}
 
 test("parseRequestBody scans top-level fields without full decode and matches JSON.parse error semantics", async () => {
   const complex = Buffer.from(JSON.stringify({

@@ -525,19 +525,21 @@ const tools = computed(() => ([
   { view: "webhooks", label: "Webhooks", icon: "i-lucide-webhook", count: 0 },
 ] as const).filter(permitted))
 const shortcuts = useCookie<View[]>("everyplace-shortcuts", { default: () => [], maxAge: 365 * 24 * 60 * 60, sameSite: "lax" })
+// Clearing cookies in an open tab sets a cookie ref to null, without its default.
+const pinnedViews = computed(() => shortcuts.value ?? [])
 const more = ref(false)
 const privateGroups = computed(() => organization.value ? [] : [
-  [...sections.value, ...tools.value.filter(link => shortcuts.value.includes(link.view))],
-  tools.value.filter(link => !shortcuts.value.includes(link.view)),
+  [...sections.value, ...tools.value.filter(link => pinnedViews.value.includes(link.view))],
+  tools.value.filter(link => !pinnedViews.value.includes(link.view)),
 ])
 watch(view, page => {
   if (privateGroups.value[1]?.some(link => link.view === page)) more.value = true
 }, { immediate: true })
 async function toggleShortcut(page: View) {
-  if (shortcuts.value.includes(page)) {
+  if (pinnedViews.value.includes(page)) {
     more.value = true
-    shortcuts.value = shortcuts.value.filter(entry => entry !== page)
-  } else shortcuts.value = [...shortcuts.value, page]
+    shortcuts.value = pinnedViews.value.filter(entry => entry !== page)
+  } else shortcuts.value = [...pinnedViews.value, page]
   await nextTick()
   document.getElementById("pin-" + page)?.focus({ preventScroll: true })
 }
@@ -546,10 +548,10 @@ const activeSection = computed(() => view.value === "add-skill" || library.value
 const hasSidebar = computed(() => explorer.value || ["computers", "teleproxy", "guide"].includes(view.value))
 const singlePinned = useCookie("everyplace-pin", { default: () => true })
 const doublePinned = useCookie("everyplace-pin-sidebar", { default: () => false })
-const pinned = computed(() => hasSidebar.value ? doublePinned.value : singlePinned.value)
+const pinned = computed(() => hasSidebar.value ? doublePinned.value : singlePinned.value ?? true)
 function togglePin() {
   const preference = hasSidebar.value ? doublePinned : singlePinned
-  preference.value = !preference.value
+  preference.value = !pinned.value
   if (!preference.value) ensureRailMotion()
 }
 
@@ -895,7 +897,7 @@ const accountMenu = computed(() => [
               <a v-bind="attrs" :href="href(link.view)" @click.exact.prevent="go(link.view)"><component :is="() => children" /></a>
             </template>
           </PrimitiveRailItem>
-          <UiButton v-if="index || shortcuts.includes(link.view)" :id="'pin-' + link.view" variant="ghost" size="sm"
+          <UiButton v-if="index || pinnedViews.includes(link.view)" :id="'pin-' + link.view" variant="ghost" size="sm"
             class="rail-shortcut absolute! top-1/2 right-0 -translate-y-1/2 pointer-fine:opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
             :icon="index ? 'i-lucide-pin' : 'i-lucide-pin-off'" :aria-label="(index ? 'Pin ' : 'Unpin ') + link.label" @click.stop="toggleShortcut(link.view)" />
         </div>

@@ -256,6 +256,7 @@ async function save() {
   busy.value = true
   failure.value = ""
   let changed = false
+  const savedItems: Item[] = []
   const failedRows: { name: string; message: string }[] = []
   try {
     for (const { chunk, body } of itemBatches(toSave, row => ({
@@ -275,6 +276,7 @@ async function save() {
           const outcome = response.results[i]
           if (outcome?.ok) {
             addImportItem(addedIndex, outcome.item)
+            if (outcome.item.kind === "skill" || outcome.item.kind === "instruction") savedItems.push(outcome.item)
             changed = true
             selected.value[row.index] = false
           } else {
@@ -296,6 +298,8 @@ async function save() {
     }
   } finally {
     if (changed) addedVersion.value++
+    // The refresh returns these items without their text, which would make this review look out of date.
+    if (savedItems.length) hydratedItems.value = new Map([...hydratedItems.value, ...savedItems.map(item => [itemCacheKey(item), item] as const)])
     emit("refresh")
     busy.value = false
   }
