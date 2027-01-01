@@ -37,7 +37,7 @@ async function hooks() {
   const now = Date.now()
   const queue = (id: string, webhookId: string, age: number, payload: string | null) => env.db.insert(webhookDeliveries)
     .values({ id, webhookId, at: now - age, outcome: "accepted", state: "queued", replayKey: id, payload })
-  const claim = (limit?: number) => claimDeliveriesFromToken(env.db, byId({ id: "mc_1", workspaceId: owner.workspace, skillsOnly: false }), runners, now, limit)
+  const claim = (limit?: number) => claimDeliveriesFromToken(env.db, byId("mc_1"), runners, now, limit)
   return { ...env, create, queue, claim, now }
 }
 
