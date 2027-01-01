@@ -10,7 +10,6 @@ const RENAMED = { usage: "usage_days" }
 const migrationTables = new Set(["d1_migrations", "__drizzle_migrations", "_hub_migrations", "__vitehub_d1_migration_identities"])
 // D1 refuses statements over 100 KB, so a long row goes in with empty text and then appended pieces.
 const D1_LIMIT = 100_000
-const LIMIT = 90_000
 const PIECE = 15_000
 // Each NUL adds two concatenations. Switch to hex before D1 reaches 100 nested operators.
 const NULS = 40
@@ -159,12 +158,12 @@ function copyRows(source, schema) {
       const insert = () => `INSERT INTO "${to}" (${list}) VALUES (${values.join(", ")});`
       const long = present.map((column, i) => [column, i]).filter(([column]) => typeof row[column] === "string" && !key.includes(column) && !later.has(column))
         .sort(([a], [b]) => row[b].length - row[a].length)
-      while (Buffer.byteLength(insert()) > LIMIT && long.length) {
+      while (Buffer.byteLength(insert()) > D1_LIMIT && long.length) {
         const [column, i] = long.shift()
         values[i] = "''"
         appends.push(column)
       }
-      if (Buffer.byteLength(insert()) > LIMIT) throw new Error(`A row of "${from}" is too long for one D1 statement.`)
+      if (Buffer.byteLength(insert()) > D1_LIMIT) throw new Error(`A row of "${from}" is too long for one D1 statement.`)
       statements.push(insert())
       for (const column of appends) {
         const condition = where()
