@@ -346,14 +346,23 @@ const mixedSteps = (): Step[] => Array.from({ length: 40 }, (_, i): Step[] => [
 const mixedTexts = () => Array.from({ length: 40 }, (_, i) =>
   [`prompt ${i}`, `reply ${i}`, `result ${i} ${"x".repeat(i === 3 ? 2_000_000 : 6000)}`, `system ${i}`]).flat()
 
-test("no read of the steps sorts them, with the indexes that the Antigravity CLI creates", async t => {
+test("no read sorts steps or loads all their payloads at once, with the indexes that the Antigravity CLI creates", async t => {
   const chat = mixed(t, mixedSteps())
   await delay(30)
   const queries = new Set<string>()
+  const eagerReads: string[] = []
   const prepare = DatabaseSync.prototype.prepare
   const spy = t.mock.method(DatabaseSync.prototype, "prepare", function (this: DatabaseSync, sql: string) {
     if (/\bFROM steps\b/.test(sql)) queries.add(sql)
-    return prepare.call(this, sql)
+    const statement = prepare.call(this, sql)
+    if (/step_payload AS payload FROM steps/i.test(sql)) {
+      const all = statement.all.bind(statement)
+      t.mock.method(statement, "all", (...args: Parameters<typeof all>) => {
+        eagerReads.push(sql)
+        return all(...args)
+      })
+    }
+    return statement
   })
   const source = antigravitySource(chat.root)
   const everyRead = async () => {
@@ -370,6 +379,7 @@ test("no read of the steps sorts them, with the indexes that the Antigravity CLI
   chat.append([77, 2, null])
   await everyRead()
   spy.mock.restore()
+  assert.deepEqual(eagerReads, [])
 
   const plans = new Map([...queries].map(sql => [sql, chat.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map(row => String(row.detail))]))
   for (const [sql, plan] of plans) assert.ok(!plan.some(step => /TEMP B-TREE|MULTI-INDEX/.test(step)), `${sql}\n${plan.join("\n")}`)

@@ -1193,15 +1193,46 @@ export function antigravitySource(dataDir, { fullSweepMs = FULL_SWEEP_MS } = {})
                 let newRows
                 if (cursor.lastIdx === null) {
                   newRows = stopIdx !== null
-                    ? db.prepare("SELECT idx, step_type AS type, status, step_payload AS payload FROM steps WHERE idx < ? ORDER BY idx").all(stopIdx)
-                    : db.prepare("SELECT idx, step_type AS type, status, step_payload AS payload FROM steps ORDER BY idx").all()
+                    ? db.prepare("SELECT idx, step_type AS type, status, step_payload AS payload FROM steps WHERE idx < ? ORDER BY idx").iterate(stopIdx)
+                    : db.prepare("SELECT idx, step_type AS type, status, step_payload AS payload FROM steps ORDER BY idx").iterate()
                 } else {
                   newRows = stopIdx !== null
-                    ? db.prepare("SELECT idx, step_type AS type, status, step_payload AS payload FROM steps WHERE idx > ? AND idx < ? ORDER BY idx").all(cursor.lastIdx, stopIdx)
-                    : db.prepare("SELECT idx, step_type AS type, status, step_payload AS payload FROM steps WHERE idx > ? ORDER BY idx").all(cursor.lastIdx)
+                    ? db.prepare("SELECT idx, step_type AS type, status, step_payload AS payload FROM steps WHERE idx > ? AND idx < ? ORDER BY idx").iterate(cursor.lastIdx, stopIdx)
+                    : db.prepare("SELECT idx, step_type AS type, status, step_payload AS payload FROM steps WHERE idx > ? ORDER BY idx").iterate(cursor.lastIdx)
                 }
 
-                if (newRows.length === 0) {
+                const messages = []
+                let lastIdx = cursor.lastIdx
+                let cnt = cursor.cnt
+                let bytes = cursor.bytes
+                let sumStatus = cursor.sumStatus
+                let sumType = cursor.sumType
+                let sumIdx = cursor.sumIdx
+                let crc = cursor.crc
+                const fbTailAnchor = fallbackInspected?.tailAnchorIdx ?? 0
+                for (const row of newRows) {
+                  context ??= summary(dataDir, id)
+                  const payload = row.payload ?? new Uint8Array()
+                  lastIdx = row.idx
+                  cnt += 1
+                  bytes += payload.length
+                  sumStatus += row.status ?? 0
+                  sumType += row.type ?? 0
+                  sumIdx += row.idx
+                  crc = updateCrc(crc, row, payload)
+                  if (fallbackAnchor && row.idx < fbTailAnchor) {
+                    fallbackAnchor.cnt += 1
+                    fallbackAnchor.bytes += payload.length
+                    fallbackAnchor.sumStatus += row.status ?? 0
+                    fallbackAnchor.sumType += row.type ?? 0
+                    fallbackAnchor.sumIdx += row.idx
+                    fallbackAnchor.crc = crc
+                  }
+                  const message = decodeMessage(id, context, row, payload)
+                  if (message) messages.push(message)
+                }
+
+                if (cnt === cursor.cnt) {
                   if (cachedMatchesCursor) {
                     nextCache = { ...cached }
                     const sigAfter = statDb(path)
@@ -1215,36 +1246,6 @@ export function antigravitySource(dataDir, { fullSweepMs = FULL_SWEEP_MS } = {})
                   }
                   result = { messages: [], position, restarted: false }
                 } else {
-                  const messages = []
-                  let lastIdx = cursor.lastIdx
-                  let cnt = cursor.cnt
-                  let bytes = cursor.bytes
-                  let sumStatus = cursor.sumStatus
-                  let sumType = cursor.sumType
-                  let sumIdx = cursor.sumIdx
-                  let crc = cursor.crc
-                  const fbTailAnchor = fallbackInspected?.tailAnchorIdx ?? 0
-                  context ??= summary(dataDir, id)
-                  for (const row of newRows) {
-                    const payload = row.payload ?? new Uint8Array()
-                    lastIdx = row.idx
-                    cnt += 1
-                    bytes += payload.length
-                    sumStatus += row.status ?? 0
-                    sumType += row.type ?? 0
-                    sumIdx += row.idx
-                    crc = updateCrc(crc, row, payload)
-                    if (fallbackAnchor && row.idx < fbTailAnchor) {
-                      fallbackAnchor.cnt += 1
-                      fallbackAnchor.bytes += payload.length
-                      fallbackAnchor.sumStatus += row.status ?? 0
-                      fallbackAnchor.sumType += row.type ?? 0
-                      fallbackAnchor.sumIdx += row.idx
-                      fallbackAnchor.crc = crc
-                    }
-                    const message = decodeMessage(id, context, row, payload)
-                    if (message) messages.push(message)
-                  }
                   const state = { lastIdx, cnt, bytes, sumStatus, sumType, sumIdx, crc }
                   const nextTotal = cachedMatchesCursor && cached.total !== undefined ? cached.total + messages.length : undefined
                   nextCache = { ...state, total: nextTotal }
