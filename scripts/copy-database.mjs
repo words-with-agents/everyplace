@@ -48,14 +48,27 @@ function literal(value) {
   if (typeof value === "number" || typeof value === "bigint") return String(value)
   if (value instanceof Uint8Array) return `X'${Buffer.from(value).toString("hex")}'`
   if (value.split("\0", NULS + 2).length > NULS + 1) {
-    // Keep plain text outside the NULs compact so a single INSERT can still fit.
-    const first = value.indexOf("\0")
-    const after = value.lastIndexOf("\0") + 1
-    // Each quoted piece costs six extra bytes for its quotes and concatenation.
-    const start = Buffer.byteLength(value.slice(0, first).replaceAll("'", "")) > 6 ? first : 0
-    const end = Buffer.byteLength(value.slice(after).replaceAll("'", "")) > 6 ? after : value.length
-    const hex = `CAST(X'${Buffer.from(value.slice(start, end)).toString("hex")}' AS TEXT)`
-    return [start && literal(value.slice(0, start)), hex, end < value.length && literal(value.slice(end))].filter(Boolean).join(" || ")
+    // Quote the runs that save the most bytes. Each adds at most two
+    // concatenations, so the same expression depth budget applies.
+    const hex = text => `CAST(X'${Buffer.from(text).toString("hex")}' AS TEXT)`
+    const runs = []
+    for (const { 0: text, index } of value.matchAll(/[^\0]+/g)) {
+      // Interior runs also split one hex literal into two.
+      const edge = index === 0 || index + text.length === value.length
+      const overhead = edge ? 6 : 10 + hex("").length
+      const savings = Buffer.byteLength(text.replaceAll("'", "")) - overhead
+      if (savings > 0) runs.push({ index, text, savings })
+    }
+    const best = runs.sort((a, b) => b.savings - a.savings).slice(0, NULS)
+    const parts = []
+    let at = 0
+    for (const { index, text } of best.sort((a, b) => a.index - b.index)) {
+      if (at < index) parts.push(hex(value.slice(at, index)))
+      parts.push(literal(text))
+      at = index + text.length
+    }
+    if (at < value.length) parts.push(hex(value.slice(at)))
+    return parts.join(" || ")
   }
   return `'${value.replaceAll("'", "''").replaceAll("\0", "' || char(0) || '")}'`
 }
