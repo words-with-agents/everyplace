@@ -56,27 +56,33 @@ function literal(value) {
 }
 
 function compactLiteral(value) {
-  // Quote the runs that save the most bytes. Each adds at most two
-  // concatenations, so the same expression depth budget applies.
+  // Quote each run that takes fewer bytes as text than as hex.
   const hex = text => `CAST(X'${Buffer.from(text).toString("hex")}' AS TEXT)`
-  const runs = []
+  const parts = []
+  let at = 0
   for (const { 0: text, index } of value.matchAll(/[^\0]+/g)) {
     // Interior runs also split one hex literal into two.
     const edge = index === 0 || index + text.length === value.length
     const overhead = edge ? 6 : 10 + hex("").length
     const savings = Buffer.byteLength(text.replaceAll("'", "")) - overhead
-    if (savings > 0) runs.push({ index, text, savings })
-  }
-  const best = runs.sort((a, b) => b.savings - a.savings).slice(0, NULS)
-  const parts = []
-  let at = 0
-  for (const { index, text } of best.sort((a, b) => a.index - b.index)) {
+    if (savings <= 0) continue
     if (at < index) parts.push(hex(value.slice(at, index)))
     parts.push(literal(text))
     at = index + text.length
   }
   if (at < value.length) parts.push(hex(value.slice(at)))
-  return parts.join(" || ")
+  if (parts.length <= 90) return parts.join(" || ")
+  // SQLite associates || to the left. Group longer expressions so each level
+  // adds at most 31 operators, leaving room for the surrounding UPDATE.
+  return concatenate(parts)
+}
+
+function concatenate(parts) {
+  if (parts.length <= 32) return parts.join(" || ")
+  const groups = []
+  for (let i = 0; i < parts.length; i += 32)
+    groups.push(`(${parts.slice(i, i + 32).join(" || ")})`)
+  return concatenate(groups)
 }
 
 function* appendStatements(text, update) {
