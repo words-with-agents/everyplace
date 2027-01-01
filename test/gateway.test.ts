@@ -356,6 +356,25 @@ test("a call refused for a missing scope says to sign in again with it", async t
   assert.doesNotMatch(write + script, /a@b/)
 })
 
+test("a missing granted tool reports an address change first, then its absence", async t => {
+  const { home, env, run, calls, setEndpoint } = fixture(t)
+  Object.assign(env, { DOCS_AUTH: "oAuth" })
+  const file = join(home, "writes.json")
+  const path = "my-docs.removed"
+  writeFileSync(file, JSON.stringify({ [path]: { endpoint: mobbinEndpoint, match: "any" } }))
+  for (const [endpoint, cause] of [
+    ["https://example.com/mcp", "the server's address is not the one the grant names"],
+    [mobbinEndpoint, "the server does not list this tool"],
+  ] as const) {
+    setEndpoint(endpoint)
+    const [list, write] = await run([request("search"), request("write", { path, input: {} })], ["--codex-home", home, "--writes-from", file])
+    assert.deepEqual(value(list.result), [])
+    assert.ok(write.result.isError)
+    for (const reply of [list, write]) assert.ok(reply.result.content.at(-1).text.includes(`${path} (${cause})`))
+    assert.deepEqual(calls(), [])
+  }
+})
+
 test("a destructive tool opens only with a destructive grant, and match any takes every input", async t => {
   const { home, env, run, calls, setEndpoint } = fixture(t)
   Object.assign(env, { DOCS_AUTH: "oAuth" })

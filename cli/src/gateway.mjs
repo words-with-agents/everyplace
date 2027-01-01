@@ -342,10 +342,11 @@ function connectorFaults(servers, aliases) {
 const screenedTools = new WeakMap()
 
 // Why a granted write on a loaded server is not served, in words its owner can act on. Undefined when it is served.
-function writeRefusal(server, tool, grant) {
+function writeRefusal(server, name, tool, grant) {
   if (server.httpUrl !== grant.endpoint) return "the server's address is not the one the grant names"
   if (server.pluginId != null) return "the server comes from a plugin"
   if (!["oAuth", "bearerToken"].includes(server.authStatus)) return "Codex cannot confirm the server's sign-in, which must be OAuth or a fixed Authorization header"
+  if (tool?.name !== name) return "the server does not list this tool"
   if (tool.annotations?.readOnlyHint !== false) return "the tool does not declare readOnlyHint: false"
   if (tool.annotations.destructiveHint !== false && !grant.destructive) return 'the tool may be destructive and the grant lacks "destructive": true'
 }
@@ -371,15 +372,14 @@ function catalog(servers, paths, writes, refused) {
       }
     }
     const tool = server.tools?.[name]
-    if (tool?.name !== name) continue
     const grant = writes?.get(path)
     if (grant) {
-      const why = writeRefusal(server, tool, grant)
+      const why = writeRefusal(server, name, tool, grant)
       if (why) {
         refused?.set(path, why)
         continue
       }
-    } else if (tool.annotations?.readOnlyHint !== true || tool.annotations.destructiveHint) continue
+    } else if (tool?.name !== name || tool.annotations?.readOnlyHint !== true || tool.annotations.destructiveHint) continue
     let serverCache = screenedTools.get(server)
     if (!serverCache) {
       serverCache = new Map()
