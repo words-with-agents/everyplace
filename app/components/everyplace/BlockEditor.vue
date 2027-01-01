@@ -4,6 +4,7 @@ const content = defineModel<string>({ required: true })
 </script>
 
 <template>
+  <p role="status" class="everyplace-editor-note hidden text-sm text-warning">This editor can't save some of this text without changing it. Use Markdown to edit.</p>
   <ClientOnly>
     <MarkdownEditor v-model="content" class="everyplace-editor min-h-72 py-2 pr-2 pl-6" />
     <template #fallback><p role="status" class="text-sm text-muted">Opening editor…</p></template>
@@ -17,4 +18,6 @@ const content = defineModel<string>({ required: true })
 .everyplace-editor .tiptap h3 { font-size: var(--text-lg); }
 .everyplace-editor .tiptap :is(h4,h5,h6) { font-size: var(--text-base); }
 .everyplace-editor .tiptap code { font-size: var(--text-sm); }
+/* The editor locks text it would rewrite. It says so only on its own element, and can change that with each new text. */
+.everyplace-editor-note:has(+ .everyplace-editor .tiptap[contenteditable="false"]) { display: block; }
 </style>

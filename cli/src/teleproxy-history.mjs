@@ -100,7 +100,8 @@ function detect(before, account, now, source) {
       add({ kind: "window_reset", window, delta: left - earlier })
   }
   if (account.state !== before.state) add({ kind: "state_changed" })
-  if ((account.plan ?? null) !== before.plan) add({ kind: "plan_changed" })
+  // A failed quota read has no plan. Only two known plans can differ.
+  if (account.plan != null && before.plan !== null && account.plan !== before.plan) add({ kind: "plan_changed" })
   return events
 }
 
@@ -126,7 +127,7 @@ export function recordReport(db, accounts, { now = Date.now(), resetAccount } = 
       snapshot.run(account.id, hour, account.provider, account.name, account.state,
         account.session?.left ?? null, account.session?.renews ?? null, account.week?.left ?? null, account.week?.renews ?? null,
         Number.isFinite(worst) ? worst : null, account.plan ?? null, account.credits, account.creditKind ?? null, expiries.length ? Math.min(...expiries) : null)
-      state.run(account.id, account.state, account.plan ?? null, account.session?.left ?? null, account.session?.renews ?? null,
+      state.run(account.id, account.state, account.plan ?? before?.plan ?? null, account.session?.left ?? null, account.session?.renews ?? null,
         account.week?.left ?? null, account.week?.renews ?? null, account.credits ?? before?.credits ?? null,
         account.credits == null ? before?.credit_kind ?? null : account.creditKind ?? null,
         account.credits == null ? before?.expiries ?? "[]" : JSON.stringify(expiries))
