@@ -94,10 +94,19 @@ function writeBundledCache(cacheFile, stamp, models) {
   }
 }
 
+function readSnapshot(file) {
+  try {
+    return JSON.parse(readText(file) ?? "null")
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error
+    return null
+  }
+}
+
 function providerState(home, snapshot) {
   const cache = join(home, "models_cache.json")
   const local = stat(cache)
-  const saved = JSON.parse(readText(snapshot) ?? "null")
+  const saved = readSnapshot(snapshot)
   const native = local && (!saved || local.mtimeMs > saved.checkedAt)
   const source = native ? JSON.parse(readText(cache)) : saved
   const checkedAt = native ? local.mtimeMs : saved?.checkedAt
@@ -134,7 +143,9 @@ export async function refreshProviderModels({ home, agentEnv = {}, store, data }
     })) return
     const { source, fresh } = providerState(codexHome, snapshot)
     if (fresh) return
-    if (!stat(receipt) && !stat(legacy) && stat(path)) return
+    // syncModels reports an unowned or edited catalog as a conflict, and checks again under the lock.
+    const installed = readText(path)
+    if (installed !== undefined && hash(installed) !== (readText(receipt) ?? readText(legacy))) return
     const before = readText(file)
     const original = manageTomlString(before ?? "", "model_catalog_json", path, false)
     if ("refused" in original) return

@@ -388,3 +388,102 @@ fs.writeFileSync(1, JSON.stringify(isBundled ? ${JSON.stringify(bundled)} : ${JS
   assert.equal(syncModels(where, rules).status, "applied")
   assert.deepEqual(JSON.parse(readFileSync(catalog, "utf8")).models.map((m: typeof astra) => m.context_window), [271000, 740000])
 })
+
+function countingCodex(t: TestContext, home: string, models: object[], body = "") {
+  const bin = join(home, "bin")
+  const hits = join(home, "hits")
+  mkdirSync(bin)
+  writeFileSync(hits, "")
+  writeFileSync(join(bin, "codex"), `#!/usr/bin/env node
+const fs = require("node:fs")
+fs.appendFileSync(${JSON.stringify(hits)}, "x")
+${body}
+const catalog = ${JSON.stringify(JSON.stringify({ models }))}
+fs.writeFileSync(process.env.CODEX_HOME + "/models_cache.json", catalog)
+fs.writeFileSync(1, catalog)
+`, { mode: 0o755 })
+  const originalPath = process.env.PATH
+  process.env.PATH = `${bin}:${originalPath ?? ""}`
+  t.after(() => { process.env.PATH = originalPath })
+  return () => readFileSync(hits, "utf8").length
+}
+
+test("a locally edited catalog never starts Codex until its ownership is restored", async t => {
+  const { home, store, source, catalog, file, sync } = setup(t)
+  const spawns = countingCodex(t, home, [astra, { ...sol, context_window: 650000 }])
+  const where = { home, store, agentEnv: {} }
+  const receipt = join(store, `codex-models-${hash(catalog)}.json`)
+  assert.equal(sync(rules).status, "applied")
+  const owned = readFileSync(catalog, "utf8")
+  const config = readFileSync(file, "utf8")
+  const old = new Date(Date.now() - 600_000)
+  utimesSync(source, old, old)
+
+  writeFileSync(catalog, `${owned} `)
+  for (let i = 0; i < 2; i++) {
+    const prefetched = await refreshProviderModels(where, rules)
+    assert.deepEqual(syncModels(where, rules, prefetched), { status: "conflict", models: [] })
+  }
+  assert.equal(spawns(), 0)
+  assert.equal(readFileSync(catalog, "utf8"), `${owned} `)
+  assert.equal(readFileSync(file, "utf8"), config)
+  assert.equal(readFileSync(receipt, "utf8"), hash(owned))
+
+  writeFileSync(catalog, owned)
+  const prefetched = await refreshProviderModels(where, rules)
+  assert.deepEqual(prefetched, { refreshed: true })
+  assert.equal(syncModels(where, rules, prefetched).status, "applied")
+  assert.equal(spawns(), 1)
+  const updated = readFileSync(catalog, "utf8")
+  assert.deepEqual(JSON.parse(updated).models.map((m: typeof astra) => m.context_window), [271000, 650000])
+  assert.equal(readFileSync(receipt, "utf8"), hash(updated))
+})
+
+test("a catalog edited while Codex runs stays untouched", async t => {
+  const { home, store, source, catalog, sync } = setup(t)
+  const where = { home, store, agentEnv: {} }
+  const spawns = countingCodex(t, home, [astra, { ...sol, context_window: 650000 }], `fs.appendFileSync(${JSON.stringify(catalog)}, " ")`)
+  assert.equal(sync(rules).status, "applied")
+  const owned = readFileSync(catalog, "utf8")
+  const old = new Date(Date.now() - 600_000)
+  utimesSync(source, old, old)
+
+  const prefetched = await refreshProviderModels(where, rules)
+  assert.deepEqual(prefetched, { refreshed: true })
+  assert.equal(syncModels(where, rules, prefetched).status, "conflict")
+  assert.equal(readFileSync(catalog, "utf8"), `${owned} `)
+  assert.equal(spawns(), 1)
+
+  // Without a prefetch, Codex runs under the lock and the edit lands between the check and the write.
+  writeFileSync(catalog, owned)
+  rmSync(join(store, `codex-provider-${hash(catalog)}.json`))
+  assert.equal(sync(rules).status, "conflict")
+  assert.equal(readFileSync(catalog, "utf8"), `${owned} `)
+  assert.equal(spawns(), 2)
+})
+
+test("a corrupt provider snapshot counts as absent, and an unreadable one is still reported", async t => {
+  const broken = setup(t)
+  const healthy = setup(t)
+  const snapshot = join(broken.store, `codex-provider-${hash(broken.catalog)}.json`)
+  mkdirSync(broken.store)
+  writeFileSync(snapshot, '{"checkedAt":1,"models":[')
+  const report = broken.sync(rules)
+  assert.equal(report.status, "applied")
+  assert.deepEqual(report, healthy.sync(rules))
+  assert.equal(readFileSync(broken.catalog, "utf8"), readFileSync(healthy.catalog, "utf8"))
+  assert.equal(readFileSync(broken.file, "utf8").replaceAll(broken.home, healthy.home), readFileSync(healthy.file, "utf8"))
+  const receipt = ({ store, catalog }: typeof broken) => readFileSync(join(store, `codex-models-${hash(catalog)}.json`), "utf8")
+  assert.equal(receipt(broken), receipt(healthy))
+
+  // Without a native catalog, the next refresh replaces the corrupt snapshot.
+  const spawns = countingCodex(t, broken.home, [astra, sol])
+  rmSync(broken.source)
+  assert.deepEqual(await refreshProviderModels({ home: broken.home, store: broken.store, agentEnv: {} }, rules), { refreshed: true })
+  assert.equal(spawns(), 1)
+  assert.deepEqual(JSON.parse(readFileSync(snapshot, "utf8")).models, [astra, sol])
+
+  rmSync(snapshot)
+  mkdirSync(snapshot)
+  assert.deepEqual(broken.sync(rules), { status: "unavailable", models: [] })
+})
