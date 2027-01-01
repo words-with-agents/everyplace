@@ -17,13 +17,16 @@ const workspace = (fields: object = {}) => ({ id: "ws", name: "Personal", primar
 const settle = async () => { await new Promise(resolve => setImmediate(resolve)); await vue.nextTick() }
 
 /** Mounts what `view` renders, without a page. */
-function mount(t: TestContext, view: () => vue.VNode) {
+function mount(t: TestContext, view: () => vue.VNode, classes = new Map<string, string>()) {
   const node = () => ({})
   const app = vue.createRenderer({
-    createComment: node, createElement: node, createText: node, insert() {}, remove() {}, patchProp() {}, setElementText() {}, setText() {},
+    createComment: node, createElement: tag => ({ tag }), createText: node, insert() {}, remove() {}, patchProp(el, key, _old, value) {
+      if (key === "class" && "tag" in el) classes.set(String(el.tag), value)
+    }, setElementText() {}, setText() {},
     parentNode: () => null, nextSibling: () => null,
   }).createApp({ render: view })
   app.config.warnHandler = () => {}
+  app.component("ClientOnly", vue.defineComponent({ setup: (_, { slots }) => () => slots.default?.() }))
   app.mount({})
   t.after(() => app.unmount())
 }
@@ -70,14 +73,17 @@ test("an open plugin asks for its usage once, and again only for another name, k
   }
 })
 
-test("the editor keeps its place while a body loads, and shows its footer and history after", async () => {
-  const ItemEditor = component("ItemEditor.vue", {
+test("the editor keeps its place while a body loads, and waits for the visual editor before showing controls", async (t) => {
+  const globals = {
+    window: {},
     shallowRef: vue.shallowRef, onBeforeUnmount: vue.onBeforeUnmount,
     useToast: () => ({ add() {} }), useRouter: () => ({ beforeEach: () => () => {} }),
-  }, {
+  }
+  const modules = {
     "@vueuse/core": { useEventListener() {}, formatTimeAgo: () => "" },
     "../../../shared/item-rules": itemRules, "../../../shared/skill-fields": skillFields,
-  }) as vue.Component
+  }
+  const ItemEditor = component("ItemEditor.vue", globals, modules) as vue.Component
   const editor = async (value: Item, props: object = {}) => {
     const html = await render({ render: () => vue.h(ItemEditor, { item: value, workspace: workspace({ items: [value] }), ...props }) })
     const classes = (tag: string) => new RegExp(`<${tag} class="([^"]*)"`).exec(html)![1]!.split(" ")
@@ -87,14 +93,34 @@ test("the editor keeps its place while a body loads, and shows its footer and hi
     }
   }
   for (const kind of ["instruction", "script"] as const) {
+    const hidden = [kind === "instruction", kind === "instruction"]
     const deferred = (bodyLength: number) => item({ kind, bodyDeferred: true, bodyLength })
     assert.deepEqual(await editor(deferred(3001), { loading: true }), { hidden: [true, true], tall: true, short: false })
     assert.deepEqual(await editor(deferred(3000), { loading: true }), { hidden: [true, true], tall: false, short: true })
-    assert.deepEqual(await editor(item({ kind, body: "x".repeat(3001) })), { hidden: [false, false], tall: true, short: false }, "the height holds once the body is in")
-    assert.deepEqual(await editor(item({ kind, body: "x".repeat(2999) + "😀" })), { hidden: [false, false], tall: false, short: true }, "3,000 Unicode code points still fit after loading")
-    assert.deepEqual(await editor(item({ kind, body: "short" })), { hidden: [false, false], tall: false, short: true })
+    assert.deepEqual(await editor(item({ kind, body: "x".repeat(3001) })), { hidden, tall: true, short: false }, "the height holds once the body is in")
+    assert.deepEqual(await editor(item({ kind, body: "x".repeat(2999) + "😀" })), { hidden, tall: false, short: true }, "3,000 Unicode code points still fit after loading")
+    assert.deepEqual(await editor(item({ kind, body: "short" })), { hidden, tall: false, short: true })
     assert.deepEqual((await editor(deferred(3001), { error: "Offline" })).hidden, [false, false], "a failed load still offers the footer")
   }
+  const ready = vue.ref(false)
+  const chunk = Promise.withResolvers<vue.Component>()
+  const block = component("BlockEditor.vue", {
+    defineAsyncComponent: () => vue.defineAsyncComponent(() => chunk.promise),
+  }, {}, true, false, false)
+  const client = component("ItemEditor.vue", globals, { ...modules, "./BlockEditor.vue": block }, true, false, false) as vue.Component
+  const classes = new Map<string, string>()
+  const value = vue.ref(item({ bodyDeferred: true }))
+  const hidden = () => ["footer", "details"].map(tag => classes.get(tag)!.includes("invisible"))
+  mount(t, () => vue.h(client, { item: value.value, workspace: workspace() }), classes)
+  value.value = item({ body: "line\n".repeat(80) })
+  await settle()
+  assert.deepEqual(hidden(), [true, true])
+  chunk.resolve(vue.defineComponent({ setup: (_, { slots }) => () => ready.value ? vue.h("div", slots.default?.()) : null }))
+  await settle()
+  assert.deepEqual(hidden(), [true, true])
+  ready.value = true
+  await settle()
+  assert.deepEqual(hidden(), [false, false])
 })
 
 test("Home hydrates with the server quota before applying a reset that occurred in transit", async (t) => {

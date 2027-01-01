@@ -143,6 +143,11 @@ function acceptName(value: string) {
 
 const tab = ref<"edit" | "source" | "computers">(isSkill.value && !isNew.value ? "computers" : "edit")
 const mode = ref<"visual" | "markdown">("visual")
+const visualReady = ref(false)
+const controlsHidden = computed(() => bodyWaiting.value || (
+  !bodyUnavailable.value && tab.value === "edit" && !props.item.shared &&
+  props.item.kind !== "script" && mode.value === "visual" && !visualReady.value
+))
 const tabs = computed(() => [
   { value: "edit" as const, label: props.item.shared ? "Read" : "Edit" },
   ...(isSkill.value && !props.item.shared ? [{ value: "source" as const, label: "Source" }] : []),
@@ -487,7 +492,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
                 @focus="void loadSkillFieldsWrite().catch(() => {})"
               />
             </div>
-            <BlockEditor v-model="content" />
+            <BlockEditor v-model="content" @ready="visualReady = true" @vue:unmounted="visualReady = false" @unavailable="mode = 'markdown'" />
           </div>
           <p v-if="isSkill && (!fields.editable.name || !fields.editable.description)" class="mt-3 text-xs text-warning">
             Use Markdown to edit the YAML header.
@@ -580,7 +585,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
       </div>
     </div>
 
-    <footer class="flex flex-wrap items-center gap-2 py-3" :class="bodyWaiting && 'invisible'">
+    <footer class="flex flex-wrap items-center gap-2 py-3" :class="controlsHidden && 'invisible'">
       <UiButton
         v-if="!isNew"
         class="rounded-full"
@@ -611,7 +616,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
       </div>
     </footer>
 
-    <details v-if="!isNew" class="mt-8 text-sm" :class="bodyWaiting && 'invisible'" @toggle="historyOpen = ($event.target as HTMLDetailsElement).open">
+    <details v-if="!isNew" class="mt-8 text-sm" :class="controlsHidden && 'invisible'" @toggle="historyOpen = ($event.target as HTMLDetailsElement).open">
       <summary class="cursor-pointer font-medium text-muted">History</summary>
       <HistoryList v-if="historyOpen" class="mt-3" :workspace="workspace" :filters="{ subject: `item:${item.id}` }" :limit="20" />
     </details>
