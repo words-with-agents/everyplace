@@ -45,7 +45,7 @@ const outcomes: Record<string, string> = { started: "Not confirmed", succeeded: 
     <ServicesAccount :service="service" />
     <section v-if="asks.length" class="space-y-3 rounded-lg border border-default p-4">
       <h2 class="text-base font-semibold">Let your assistant look things up here?</h2>
-      <p>It can then use everything marked “Not allowed yet” below without asking you each time. The service says that these only read, and we can’t check that. Before every change, it still asks you.</p>
+      <p>It can then use everything marked “Not allowed yet” below without asking you each time, also on every computer you paired with full access. The service says that these only read, and we can’t check that. Before every change, it still asks you.</p>
       <div class="flex justify-end"><UiButton :label="noPasskey ? 'Add a passkey and allow' : 'Allow'" :disabled="!mounted" :loading="pending" @click="allow" /></div>
     </section>
     <p v-if="failure" role="alert">{{ failure }}</p>

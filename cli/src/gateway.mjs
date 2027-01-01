@@ -15,6 +15,7 @@ import { serveTools } from "./mcp-stdio.mjs"
 import { containsSecret } from "./redaction.mjs"
 import { quotaRefusal, rejection, rejectionMessage, safeReason } from "./rejection.mjs"
 import { computerUseInstructions } from "./computer-use.mjs"
+import { servicesInstructions, serviceTools } from "./online-services.mjs"
 import { toolFailure as answerFailure } from "./usage/failure.mjs"
 import { rankEntries, skillsTool } from "./gateway-data.mjs"
 
@@ -573,6 +574,29 @@ async function readOne(invoke, target, input, step, subject) {
   return structuredJson !== undefined ? { result: read.result, structuredJson } : { result: read.result }
 }
 
+// What an online service answered goes through the same checks as what a local connection answers.
+function serviceReply(tool, answer) {
+  if (["done", "failed"].includes(answer.status) && isRecord(answer.result)) {
+    const { content, structuredContent } = answer.result
+    const read = toolResult({ name: tool, server: {} }, {}, content, structuredContent)
+    if (!read || (!read.screened && resultContainsSecret(read.result))) return sensitive
+    return { result: { ...read.result, ...(answer.status === "failed" && { isError: true }) } }
+  }
+  // The words of one tool or the name of an account can look like a secret. The rest is still of use.
+  const safe = value => !valueContainsSecret(JSON.stringify(value ?? ""))
+  const shown = answer.services
+    ? { ...answer, services: answer.services.map(({ account, tools, ...service }) => ({ ...service, ...(safe(account) && { account }), tools: tools.filter(safe) })) }
+    : answer
+  return safe(shown) ? json(shown) : sensitive
+}
+
+// The server says what to do next, such as which field is missing. It can also repeat the words of a service.
+function serviceFailure(name, error) {
+  if (error?.name === "TimeoutError") return failure("The service did not answer in time. Nothing was changed. Retry once.")
+  if ([400, 403, 404, 409, 413, 429, 502].includes(error?.status) && !containsSecret(error.message)) return failure(error.message)
+  return failure(answerFailure(name, error))
+}
+
 const SETUP_DESCRIPTIONS = {
   registration: "Saved connection. Not registered on this computer.",
   "sign-in": "Saved connection. Not signed in on this computer.",
@@ -609,7 +633,7 @@ function savedConnections(store) {
 const usage = "Run gateway --codex-home <absolute Codex home> --allow <server.tool> or --prompt <server.tool> for direct tools only."
 const grantsUnusable = failure("The gateway grants file cannot be used, so this gateway serves nothing. Fix it with everyplace connections grants. No calls were made.")
 
-export async function serveGateway({ env, cua, workflows, operations, prepare, data, store, home, netlifyTeam, allowed: allowFlags = [], writesFrom, grantsFrom, promptGrants: promptFlags = [], accessRequests = false, manifest, skillFiles = false, connectionWaitMs, runMs, input, output }) {
+export async function serveGateway({ env, cua, services, workflows, operations, prepare, data, store, home, netlifyTeam, allowed: allowFlags = [], writesFrom, grantsFrom, promptGrants: promptFlags = [], accessRequests = false, manifest, skillFiles = false, connectionWaitMs, runMs, input, output }) {
   if (grantsFrom !== undefined && !isAbsolute(grantsFrom)) throw new Error("--grants-from requires an absolute path.")
   if (accessRequests && grantsFrom === undefined) throw new Error("--access-requests needs --grants-from <file>, so a grant can reach this gateway.")
   const flagWrites = writeGrants(writesFrom)
@@ -649,7 +673,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
   }
   let grantsStamp = stampGrants()
   let grants = resolveGrants()
-  if (cua === undefined && !grants.allowed.length && !grants.promptGrants.length && grantsFrom === undefined) throw new Error(usage)
+  if (cua === undefined && services === undefined && !grants.allowed.length && !grants.promptGrants.length && grantsFrom === undefined) throw new Error(usage)
   let grantsBroken = false
   const { EVERYPLACE_CF_ACCESS_TOKEN, EVERYPLACE_CF_ACCOUNT, EVERYPLACE_ACTIONS_HELPER, ...childEnv } = env
   const local = [cloudflareAccess(EVERYPLACE_CF_ACCOUNT, EVERYPLACE_CF_ACCESS_TOKEN, data), actionsAccess(EVERYPLACE_ACTIONS_HELPER)].filter(Boolean)
@@ -944,6 +968,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
     if (!matches.length && !missing.length && (entries.length || !faults.size)) {
       note(allowedSet.has(query?.trim()) ? "Tool unavailable. Search by server name to check the connection." : emptySearch(entries, writes))
     }
+    if (!matches.length && services) note("Online services are not in this list. Call search_services with the same words.")
     if (faults.size) {
       const names = Array.from(faults, ([alias, { why }]) => `${alias} (${why})`).join(", ")
       note(`Not loaded, so their tools are missing from this list although they may exist: ${names}. Retry once. If it repeats, sign in to or check that server in the selected Codex home.`)
@@ -963,6 +988,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
   if (cua) offered.push(tool("list_computers", "Find computers for computer use",
     "List computers enabled for computer use (CUA) in this profile. Respect a named target. Otherwise try online preferred computers before available ones. Follow the computer's instructions using existing skills or tools. Online means recent sync only. Verify access and permissions separately.",
     { type: "object", properties: {}, additionalProperties: false }))
+  if (services) offered.push(...serviceTools)
   if (manifest !== undefined) offered.push(skills(skillFiles))
   if (writable) {
     offered.push({
@@ -1019,6 +1045,13 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
             : [401, 403].includes(error?.status)
               ? "Could not read computer preferences. Check the pairing and connection before choosing a computer."
               : answerFailure("Reading computer preferences", error))
+        }
+      }
+      if (services && serviceTools.some(tool => tool.name === name)) {
+        try {
+          return serviceReply(args.tool, await services(name, args))
+        } catch (error) {
+          return serviceFailure(name, error)
         }
       }
       const writing = name === "write"
@@ -1202,7 +1235,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
       }
     }), {
       prompts, operations: operations?.operations,
-      instructions: cua ? [computerUseInstructions, operations?.instructions].filter(Boolean).join(" ") : operations?.instructions,
+      instructions: [cua && computerUseInstructions, services && servicesInstructions, operations?.instructions].filter(Boolean).join(" ") || undefined,
       refuse: (name, args) => name === "describe" || name === "call" || (name === "execute" && isRecord(args) && Object.hasOwn(args, "calls"))
         ? refuse(name) : undefined,
     })

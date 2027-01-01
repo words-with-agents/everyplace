@@ -1236,17 +1236,18 @@ test("idle sync polls skip opening sync-revision.db when nothing needs to be app
   assert.equal(existsSync(revDb), false)
 
   // First poll with modelRules warms lastModelReport and uses sync-revision.db.
-  response = { revision: 3, items: null, modelRules: {}, cua: true }
+  response = { revision: 3, items: null, modelRules: {}, cua: true, services: true }
   assert.equal(await syncOnce({ config, where, since: 3, applied: 3, env, reportAgentFiles: false, log() {} }), 3)
   assert.equal(existsSync(revDb), true)
-  assert.ok(readFileSync(join(where.data, "cua-enabled"), "utf8"))
+  for (const marker of ["cua-enabled", "services-enabled"]) assert.ok(readFileSync(join(where.data, marker), "utf8"))
   delete response.cua
+  delete response.services
 
   // Subsequent idle poll with unchanged modelRules skips opening sync-revision.db completely.
   rmSync(revDb, { force: true })
   assert.equal(await syncOnce({ config, where, since: 3, applied: 3, env, reportAgentFiles: false, log() {} }), 3)
   assert.equal(existsSync(revDb), false)
-  assert.equal(readFileSync(join(where.data, "cua-enabled"), "utf8"), "")
+  for (const marker of ["cua-enabled", "services-enabled"]) assert.equal(readFileSync(join(where.data, marker), "utf8"), "")
 })
 
 test("idle sync repairs restored Codex helpers only on enrolled computers", async t => {

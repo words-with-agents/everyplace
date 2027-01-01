@@ -12,7 +12,7 @@ export default defineHandler(async event => {
   if (req.method === "POST" && (
     /^\/api\/telemetry\/?$/.test(path)
     || /^\/api\/hooks\/[^/]+\/[^/]+\/?$/.test(path)
-    || /^\/api\/device\/(actions|jobs|limitations|teleproxy|usage|workflows)\/?$/.test(path)
+    || /^\/api\/device\/(actions|jobs|limitations|services|teleproxy|usage|workflows)\/?$/.test(path)
   )) return
 
   // Finish the bounded read before downstream parsers can swallow a 413. Give MCP a
