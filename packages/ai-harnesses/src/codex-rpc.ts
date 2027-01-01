@@ -4,8 +4,8 @@
  * sent before a turn/start reply. Only the caller's environment reaches Codex.
  */
 import { spawn } from "node:child_process"
-import { createInterface } from "node:readline"
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web"
+import { jsonLines } from "./json-lines.js"
 
 export interface CodexLaunch {
   command: string
@@ -51,7 +51,7 @@ export function connectCodex({ command, args, environment, signal }: CodexLaunch
   child.on("error", fail)
   child.stdin.on("error", fail)
   child.stdout.on("error", fail)
-  const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
+  const lines = jsonLines(child.stdout)
   lines.on("error", fail)
   lines.on("close", () => fail(new Error("Codex app-server disconnected")))
   lines.on("line", (line) => {

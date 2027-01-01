@@ -1,6 +1,6 @@
 import { execFile, spawnSync } from "node:child_process"
 import { promisify } from "node:util"
-import { createInterface } from "node:readline"
+import { jsonLines } from "./json-lines.mjs"
 
 const LOGIN = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/
 const SEGMENT = /^(?!\.{1,2}$)[A-Za-z0-9_.-]{1,100}$/
@@ -551,7 +551,7 @@ export async function serveGithub({ login, repo, files = [], input = process.std
     return next
   }
 
-  const lines = createInterface({ input, crlfDelay: Infinity })
+  const lines = jsonLines(input)
   const running = new Set()
   let streamError
   const start = (work) => {

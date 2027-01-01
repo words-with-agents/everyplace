@@ -1,10 +1,10 @@
 import { spawnSync } from "node:child_process"
 import { readFileSync } from "node:fs"
-import { createInterface } from "node:readline"
 import { setImmediate } from "node:timers/promises"
 import { parseArgs } from "node:util"
 import { applyContext, contextBudget, prepareContext } from "@everyplace/ai-context"
 import { proposeT3Handoff } from "@everyplace/ai-handoff"
+import { jsonLines } from "./json-lines.mjs"
 
 const contextUsage = "everyplace context <snapshot.json> [--prepare | --apply <prepared.json>] or everyplace context --watch"
 const handoffUsage = "everyplace handoff [--environment <id> [--project <id>]] [--prompt-file <path>]"
@@ -26,7 +26,7 @@ function recent({ messages, maxBytes }) {
 // Snapshots on stdin supersede unfinished work. Only the latest result stays in memory.
 async function watch(input, log) {
   let controller, pending, cached
-  const lines = createInterface({ input, crlfDelay: Infinity })
+  const lines = jsonLines(input)
   try {
     for await (const line of lines) {
       controller?.abort()

@@ -99,6 +99,15 @@ test("checks exact URLs across pages and separates local servers, without callin
   assert.match((await run()).text, /No tools were called/)
 })
 
+test("a tool description with U+2028 and U+2029 does not break the Codex connection", async t => {
+  const url = "https://app.invalid/mcp"
+  const tools = { read: { description: "before\u2028middle\u2029after" } }
+  const run = fixture(t, [{ name: "App", url }], [remote("app", url)], [[{ ...connected("app"), httpUrl: url, tools }]])
+  const { code, text } = await run("--json")
+  assert.equal(code, 0)
+  assert.equal(JSON.parse(text).connections[0].status, "discovered")
+})
+
 test("two accounts at the same URL keep separate registrations", async t => {
   const url = "https://app.invalid/mcp"
   const run = fixture(t, [{ name: "App", url }], [remote("work", url), remote("personal", url)], [[

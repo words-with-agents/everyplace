@@ -3,13 +3,13 @@ import { once } from "node:events"
 import { readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, join } from "node:path"
-import { createInterface } from "node:readline"
 import { setTimeout as delay } from "node:timers/promises"
 import { promisify } from "node:util"
 import { parse as parseToml } from "smol-toml"
 import { locations } from "./agent-files.mjs"
 import { isShown, liveFault, missingStep, registrationKeys, setupCommand, UNANSWERED } from "./connection-state.mjs"
 import { LANDINGFOLIO_MCP } from "./gateway-data.mjs"
+import { jsonLines } from "./json-lines.mjs"
 
 export const REQUEST_TIMEOUT_MS = 45_000
 const STARTUP_WAIT_MS = 5_000
@@ -94,7 +94,7 @@ async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs 
   let dead = false
   let closing = null
   const pending = new Map()
-  const reader = createInterface({ input: child.stdout })
+  const reader = jsonLines(child.stdout)
 
   function failPending(message, code) {
     dead = true
