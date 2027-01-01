@@ -668,9 +668,9 @@ test("a feed request aborted while checking room connections ends at once withou
   const { app } = setup({
     channel: {
       ...channel,
-      async connections(owner) {
+      connections() {
         controller.abort()
-        return channel.connections(owner)
+        return new Promise<number>(() => {})
       },
     },
   })
@@ -705,6 +705,23 @@ async function readersWoken(run: () => Promise<unknown>) {
   }
   return woken
 }
+
+test("a stalled socket count cannot delay a wake or the feed deadline", async () => {
+  const { channel } = fakeChannel()
+  const { app } = setup({
+    channel: { ...channel, connections: () => new Promise<number>(() => {}) },
+  })
+  const waiting = read(app, { wait: 5 })
+  await flush()
+  await app.add(comment("m1"))
+  assert.equal((await waiting).status, 200)
+
+  const silent = read(app, { wait: 1, after: 1 })
+  await flush()
+  await advance(1000)
+  assert.equal((await silent).status, 204)
+  assert.equal(await readersWoken(() => app.add(comment("m2"))), 0)
+})
 
 for (const sockets of [0, 1]) {
   test(`an event added while a read counts ${sockets} open sockets wakes it at once and leaves no listener`, async () => {

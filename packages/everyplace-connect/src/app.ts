@@ -268,14 +268,33 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
         let pushed: boolean
         // An event can arrive after `take` looked and before the nap starts, so wakes count from here.
         let changed = false
-        const off = onWake(owner, () => { changed = true })
+        let interrupt: (() => void) | undefined
+        const off = onWake(owner, () => {
+          changed = true
+          interrupt?.()
+        })
         try {
           const events = await take(owner, listener, after, mayStart, request.signal)
           if (events.length) return Response.json({ events: events.map(toEvent), cursor: Math.max(after, events.at(-1)!.seq) }, { headers })
           left = until - Date.now()
           if (left <= 0 || request.signal.aborted) return new Response(null, { status: 204, headers })
           // With a socket open, the room tells the machine about events other workers add, so only this process's wake counts.
-          pushed = !changed && (await connections(owner)) > 0
+          pushed = false
+          if (!changed && channel) {
+            const stopped = new Promise<void>((resolve) => { interrupt = resolve })
+            const stop = () => interrupt?.()
+            const timer = setTimeout(stop, left)
+            request.signal.addEventListener("abort", stop)
+            try {
+              const count = await Promise.race([connections(owner), stopped])
+              left = until - Date.now()
+              if (request.signal.aborted || left <= 0) return new Response(null, { status: 204, headers })
+              pushed = count !== undefined && count > 0
+            } finally {
+              clearTimeout(timer)
+              request.signal.removeEventListener("abort", stop)
+            }
+          }
         } finally {
           off()
         }
