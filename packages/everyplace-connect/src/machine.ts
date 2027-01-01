@@ -1044,7 +1044,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       const sessions = new Map<unknown, ParsedItem[]>()
       for (const raw of page.events) {
         const parsed = v.safeParse(FeedEventSchema, raw)
-        const id = parsed.success ? parsed.output.id : (raw as { id?: unknown } | null)?.id
+        const id = parsed.success ? parsed.output.id : rawEventId(raw)
         if (typeof id === "string") {
           if (seen.has(id)) continue
           seen.add(id)
@@ -1149,9 +1149,13 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
     note({ event: "acknowledged", id: event.id, kind: event.kind, status: ack.status, http: res.status })
   }
 
+  function rawEventId(raw: unknown) {
+    return typeof raw === "object" && raw !== null && "id" in raw ? raw.id : undefined
+  }
+
   /** Acknowledges an event that isn't one as failed, so the app stops sending it. One with no id can't be answered. */
   async function refuse(raw: unknown, send: Send) {
-    const id = (raw as { id?: unknown } | null)?.id
+    const id = rawEventId(raw)
     if (typeof id !== "string") return note({ event: "malformed" })
     await (await acknowledge({ id, status: "failed" }, send)).body?.cancel()
     note({ event: "acknowledged", id, status: "failed" })
