@@ -152,7 +152,7 @@ export function useLinkRead<T extends LinkAnswer>(method: string, machineIds: ()
     const interval = useIntervalFn(() => { void runRefresh(false) }, options.every, { immediate: false })
     watch(visibility, (state, prev) => {
       if (state === "visible") {
-        interval?.resume()
+        if (!import.meta.server) interval?.resume()
         if (prev === "hidden") void runRefresh(false)
       } else {
         interval?.pause()

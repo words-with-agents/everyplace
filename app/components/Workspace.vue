@@ -672,7 +672,7 @@ watch(visible, (state, prev) => {
   if (canPollWorkspace.value && Date.now() - lastWorkspaceRefresh >= pollIntervalMs.value) pollWorkspace()
 })
 watch(canPollWorkspace, (active) => {
-  if (active) workspacePoll.resume()
+  if (active && !import.meta.server) workspacePoll.resume()
   else workspacePoll.pause()
 }, { immediate: true })
 
@@ -1027,8 +1027,8 @@ const accountMenu = computed(() => [
           <HomeView v-else-if="view === 'home'" @start="startWorkflow" :key="`h-${workspace.id}`" :workspace="workspace" :views="user.views" @go="go" @computer="openComputer" @sessions="openSessions" @actions="openActions" @account="openAccount" @refresh="refresh" />
           <WorkflowsView v-else-if="view === 'workflows'" :key="workspace.id" :workspace="workspace" @start="startWorkflow" />
           <Guide v-else-if="view === 'guide'" embedded />
-          <PluginsView v-else-if="view === 'plugins'" :key="workspace.id" :workspace="workspace" :rows="rows" :views="user.views"
-            :inventory="inventory" :catalog="catalog" :catalog-status="catalogStatus" @load-catalog="loadCatalog()" @refresh="refresh"
+          <PluginsView v-else-if="view === 'plugins'" :key="workspace.id" :workspace="workspace" :views="user.views"
+            :catalog="catalog" :catalog-status="catalogStatus" @load-catalog="loadCatalog()" @refresh="refresh"
             @add="next => createActions.find(action => action.view === next)?.onSelect()" />
           <SkillsView
             v-else-if="view === 'skills' || view === 'add-skill'"
@@ -1047,8 +1047,6 @@ const accountMenu = computed(() => [
             v-else-if="view === 'connections'" ref="connectionsView"
             :key="`c-${workspace.id}-${itemTargetKey}`"
             :workspace="workspace"
-            :inventory="inventory"
-            :rows="rows"
             :catalog="catalog"
             :catalog-status="catalogStatus"
             :item-id="itemId"

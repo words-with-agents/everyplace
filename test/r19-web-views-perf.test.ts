@@ -415,7 +415,7 @@ test("a menu that cannot load leaves its button in place for another try", async
 })
 
 const connection: Item = { ...item(1), id: "c1", kind: "connection", name: "Linear", body: "https://mcp.linear.app/mcp" }
-const other: Item = { ...connection, id: "c2", name: "Linear work", body: "https://mcp.linear.app/work" }
+const other: Item = { ...connection, id: "c2", name: "Linear work", body: "https://mcp.linear.app/work", source: "app-setup:linear" }
 
 test("the options menu of a connection opens on the first click, one menu per address", async (t) => {
   const { mounts, ...components } = menuParts()
@@ -425,7 +425,7 @@ test("the options menu of a connection opens on the first click, one menu per ad
     "~/utils/connection-catalog": connectionCatalogUtils,
     "~/utils/connection-migration": connectionMigration,
   })
-  const root = mount(t, () => vue.h(ConnectionsView, { workspace: workspace([connection, other]), itemId: "c1", inventory: [], rows: [{ items: [connection, other] }], catalogStatus: "idle" }), components)
+  const root = mount(t, () => vue.h(ConnectionsView, { workspace: { ...workspace([connection, other]), inventory: { version: 1, apps: [{ slug: "linear", accounts: [] }] } }, itemId: "c1", catalogStatus: "idle" }), components)
   await vue.nextTick()
   assert.deepEqual(mounts, [])
   await fire(button(root, "Options for Linear"), "onClick")
@@ -448,14 +448,15 @@ function libraryPage(t: TestContext, props: Record<string, unknown> = {}, search
     "../../../shared/workspace-routes": workspaceRoutes,
     "../../../shared/skill-fields": skillFields,
     "../../utils/connection-catalog": connectionCatalogUtils,
+    "../../utils/connection-migration": connectionMigration,
     "~~/shared/chat": { chats: { ChatGPT: { icon: "" }, Claude: { icon: "" } } },
     get "./AddConnections.vue"() {
       return network.down ? new Error("offline") : { setup(_: unknown, { expose }: { expose: (value: object) => void }) { pickers++; expose({ open: (id?: string) => picked.push(id) }); return () => null } }
     },
     "./ChatSetup.vue": { setup(_: unknown, { expose }: { expose: (value: object) => void }) { expose({ open: (name: string) => chats.push(name) }); return () => null } },
   })
-  const app = { slug: "sentry", name: "Sentry", status: "pending" }
-  const root = mount(t, () => vue.h(PluginsView, { workspace: workspace([connection, item(2)]), rows: [{ items: [connection] }, { items: [], app }], views: ["connections", "skills"], inventory: [], catalogStatus: "idle", ...props }), components)
+  const inventory = { version: 1, apps: [{ slug: "sentry", accounts: [] }] }
+  const root = mount(t, () => vue.h(PluginsView, { workspace: { ...workspace([connection, item(2)]), inventory }, views: ["connections", "skills"], catalogStatus: "idle", ...props }), components)
   return { root, mounts, picked, chats, network, pickers: () => pickers }
 }
 
@@ -484,7 +485,7 @@ test("a picker that could not load opens on the next press", async (t) => {
 })
 
 test("the library's chat menu opens on first use and starts the chosen chat", async (t) => {
-  for (const props of [{}, { workspace: workspace([connection]), rows: [{ items: [connection] }] }]) {
+  for (const props of [{}, { workspace: workspace([connection]) }]) {
     const page = libraryPage(t, props)
     await vue.nextTick()
     assert.deepEqual(page.mounts, [])

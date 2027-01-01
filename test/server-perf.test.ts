@@ -893,7 +893,7 @@ test("workspaceActions uses correlated per-machine top-K index seeks with exact 
     assert.equal(batchSizes.length, 1)
     const actionQuery = logged.find(q => q.sql.includes('"computer_actions"'))!
     const plan = explain(actionQuery.sql, actionQuery.params)
-    assert.match(plan, /CORRELATED LIST SUBQUERY/, `expected correlated top-K subquery: ${plan}`)
+    assert.match(plan, /CORRELATED SCALAR SUBQUERY/, `expected correlated top-K subquery: ${plan}`)
     assert.match(plan, /COVERING INDEX computer_actions_machine_at_id_idx/, `expected covering index seek: ${plan}`)
     assert.doesNotMatch(plan, /USE TEMP B-TREE FOR LAST TERM OF ORDER BY/, `covering index eliminates last-term sort: ${plan}`)
     assert.doesNotMatch(plan, /MULTI-INDEX OR/, `before cursor must use range upper bound: ${plan}`)
@@ -908,6 +908,70 @@ test("workspaceActions uses correlated per-machine top-K index seeks with exact 
   assert.deepEqual(rotated.actions.map(a => a.id), allExpected.filter(r => r.kind === "rotate").map(r => r.id))
   const onlyM2 = await workspaceActions(d1Like, "owner", ws.id, { machineId: m2.machineId, after: now - 35_000, limit: 100 }, now)
   assert.deepEqual(onlyM2.actions.map(a => a.id), allExpected.filter(r => r.machineId === m2.machineId && r.at > now - 35_000).map(r => r.id))
+})
+
+test("workspaceActions reads each action by rowid when the statistics date from a tiny table", async () => {
+  const logged: { sql: string; params: unknown[] }[] = []
+  const db = testDb({ logQuery(sql, params) { logged.push({ sql, params }) } })
+  const sqlite = sqliteClient(db)
+  const now = Date.parse("2026-12-20T12:00:00Z")
+  sqlite.exec("INSERT INTO workspaces (id, user_id, name, created_at) VALUES ('ws_p', 'owner', 'P', 1), ('ws_o', 'other', 'O', 1)")
+  const addMachine = sqlite.prepare("INSERT INTO machines (id, workspace_id, name, token_hash, last_seen, created_at) VALUES (?, ?, ?, ?, 1, 1)")
+  const addAction = sqlite.prepare("INSERT INTO computer_actions (machine_id, id, at, kind, actor, subject_kind, subject, outcome) VALUES (?, ?, ?, ?, 'recovery', 'thread', 's', 'ok')")
+  const saved: { machineId: string; id: string; at: number; kind: "revive" | "rotate" }[] = []
+  const fill = (machineId: string, from: number, to: number) => {
+    for (let i = from; i < to; i++) {
+      // Two computers share each time, so the order also depends on the id. Some actions are past the 30 days that are shown.
+      const action = { machineId, id: `${String(i).padStart(5, "0")}-${machineId}`, at: now - i * 1_500_000, kind: i % 3 ? "revive" as const : "rotate" as const }
+      addAction.run(action.machineId, action.id, action.at, action.kind)
+      saved.push(action)
+    }
+  }
+  for (const id of ["m1", "m2"]) {
+    addMachine.run(id, "ws_p", id, id)
+    fill(id, 0, 2)
+  }
+  sqlite.exec("ANALYZE")
+  for (const [id, workspace] of [["m3", "ws_p"], ["m4", "ws_p"], ["m5", "ws_o"]] as const) addMachine.run(id, workspace, id, id)
+  sqlite.exec("BEGIN")
+  for (const id of ["m1", "m2"]) fill(id, 2, 2000)
+  for (const id of ["m3", "m5"]) fill(id, 0, 2000)
+  sqlite.exec("COMMIT")
+  assert.equal(sqlite.prepare("SELECT stat FROM sqlite_stat1 WHERE idx = 'computer_actions_machine_at_id_idx'").get()?.stat, "4 2 1 1", "the statistics are stale")
+
+  const shown = saved.filter(action => action.machineId !== "m5" && action.at >= now - 30 * 86_400_000)
+    .sort((a, b) => b.at - a.at || (b.id > a.id ? 1 : -1))
+  const middle = shown[1000]!
+  const before = `${middle.at}.${middle.id}`
+  const older = (action: typeof middle) => action.at < middle.at || (action.at === middle.at && action.id < middle.id)
+  for (const [label, query, matches] of [
+    ["all", {}, () => true],
+    ["limit", { limit: 100 }, () => true],
+    ["before", { before }, older],
+    ["after", { after: now - 20_000_000 }, action => action.at > now - 20_000_000],
+    ["kind", { kind: "rotate" }, action => action.kind === "rotate"],
+    ["computer", { machineId: "m2" }, action => action.machineId === "m2"],
+    ["everything", { machineId: "m1", kind: "revive", after: now - 2_000_000_000, before, limit: 7 }, action =>
+      action.machineId === "m1" && action.kind === "revive" && action.at > now - 2_000_000_000 && older(action)],
+    ["computer without actions", { machineId: "m4" }, () => false],
+    ["computer of another profile", { machineId: "m5" }, () => false],
+    ["unknown computer", { machineId: "none" }, () => false],
+  ] as [string, NonNullable<Parameters<typeof workspaceActions>[3]>, (action: typeof middle) => boolean][]) {
+    logged.length = 0
+    const page = await workspaceActions(db, "owner", "ws_p", query, now)
+    const expected = shown.filter(matches), limit = query.limit ?? 50, last = expected[limit - 1]
+    assert.deepEqual(page.actions, expected.slice(0, limit).map(action => ({
+      ...action, actor: "recovery", subjectKind: "thread", subject: "s", cause: null, outcome: "ok", parentId: null, project: null,
+    })), label)
+    assert.equal(page.nextCursor, expected.length > limit ? `${last!.at}.${last!.id}` : null, label)
+
+    const { sql, params } = logged.find(entry => entry.sql.includes('"computer_actions"'))!
+    const plan = (sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params as (string | number)[]) as { detail: string }[]).map(row => row.detail)
+    assert.ok(plan.includes("SEARCH computer_actions USING INTEGER PRIMARY KEY (rowid=?)"), `${label}: ${plan.join(" | ")}`)
+    assert.ok(plan.some(step => step.startsWith("SEARCH a2 USING COVERING INDEX computer_actions_machine_at_id_idx (machine_id=?")
+      || (query.kind && step.startsWith("SEARCH a2 USING INDEX computer_actions_machine_at"))), `${label}: ${plan.join(" | ")}`)
+    assert.ok(!plan.some(step => /^SCAN (computer_actions|a2)/.test(step)), `${label}: ${plan.join(" | ")}`)
+  }
 })
 
 test("ep_ tokens verify read-only in 1 D1 trip with 0 writes, index seeks, and metered fallback", async () => {

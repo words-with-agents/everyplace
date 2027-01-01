@@ -93,7 +93,7 @@ export async function workspaceActions(db: Db, userId: string, workspaceId: stri
   const limit = query.limit ?? DEFAULT_LIMIT
   const [at, id] = query.before ? [Number(query.before.split(".")[0]), query.before.slice(query.before.indexOf(".") + 1)] : []
   const a2 = alias(actions, "a2")
-  const perMachine = db.select({ rowid: sql`"a2"."rowid"` }).from(a2)
+  const perMachine = db.select({ rowid: sql`"a2"."rowid"`.as("id") }).from(a2)
     .where(and(
       eq(a2.machineId, machines.id),
       gte(a2.at, now - ACTIONS_RETENTION),
@@ -105,8 +105,12 @@ export async function workspaceActions(db: Db, userId: string, workspaceId: stri
   const [owned, rows] = await batchQueries(db, [
     () => ownWorkspaceQuery(db, userId, workspaceId),
     () => db.select({ action: actions }).from(machines)
-      .innerJoin(actions, sql`${actions}."rowid" in (${perMachine})`)
+      // These cross joins fix the order: machines, their newest actions, then each action by rowid. With `rowid IN (...)`,
+      // statistics from when the table was small made SQLite read the whole table for every computer.
+      .crossJoin(sql`json_each((SELECT json_group_array("id") FROM (${perMachine}))) AS "recent"`)
+      .crossJoin(actions)
       .where(and(
+        sql`${actions}."rowid" = "recent"."value"`,
         eq(machines.workspaceId, workspaceId),
         query.machineId ? eq(machines.id, query.machineId) : undefined,
       ))

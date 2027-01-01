@@ -2,12 +2,12 @@
 import { createHash, randomUUID } from "node:crypto"
 import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, watch, writeFileSync } from "node:fs"
 import { basename, delimiter, dirname, join } from "node:path"
+import { StringDecoder } from "node:string_decoder"
 
-let netModule, childProcessModule, eventsModule, readlineModule
+let netModule, childProcessModule, eventsModule
 const loadNet = () => (netModule ??= import("node:net"))
 const loadChildProcess = () => (childProcessModule ??= import("node:child_process"))
 const loadEvents = () => (eventsModule ??= import("node:events"))
-const loadReadline = () => (readlineModule ??= import("node:readline"))
 
 export const snapshot = home => join(home, "everyplace-quota.json")
 export const quote = arg => "'" + arg.replaceAll("'", "'\\''") + "'"
@@ -1486,8 +1486,6 @@ const zeroUsage = {
 
 async function waitForSdkPrompt(timeoutMs = 5_000) {
   if (process.stdin.readableEnded || process.stdin.destroyed) return undefined
-  const { createInterface } = await loadReadline()
-  const input = createInterface({ input: process.stdin })
   let userMessageUuid
   let done
   const finished = new Promise(resolve => { done = resolve })
@@ -1495,7 +1493,7 @@ async function waitForSdkPrompt(timeoutMs = 5_000) {
   let timer = setTimeout(stop, timeoutMs)
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"]
   for (const signal of signals) process.on(signal, stop)
-  input.on("line", line => {
+  const onLine = line => {
     const frame = parseFrame(line)
     if (frame?.type === "control_request" && typeof frame.request_id === "string") {
       clearTimeout(timer)
@@ -1533,14 +1531,32 @@ async function waitForSdkPrompt(timeoutMs = 5_000) {
       if (typeof frame.uuid === "string") userMessageUuid = frame.uuid
       stop()
     }
-  })
-  input.once("close", stop)
+  }
+  // node:readline also ends a line at U+2028 and U+2029, which JSON allows unescaped inside a string.
+  const decoder = new StringDecoder("utf8")
+  let partial = []
+  const onData = chunk => {
+    const [tail, ...rest] = decoder.write(chunk).split("\n")
+    partial.push(tail)
+    for (const next of rest) {
+      onLine(partial.join("")) // JSON.parse ignores the "\r" of a CRLF.
+      partial = [next]
+    }
+  }
+  const onEnd = () => {
+    onLine(partial.join("") + decoder.end())
+    stop()
+  }
+  process.stdin.on("data", onData)
+  process.stdin.on("end", onEnd)
+  process.stdin.resume()
   try {
     await finished
   } finally {
     clearTimeout(timer)
     for (const signal of signals) process.off(signal, stop)
-    input.close()
+    process.stdin.off("data", onData)
+    process.stdin.off("end", onEnd)
     process.stdin.pause()
     process.stdin.unref?.()
   }

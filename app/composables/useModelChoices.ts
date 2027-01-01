@@ -4,6 +4,8 @@ import { codexPickerFamily } from "../../shared/model-settings"
 import type { Machine } from "../../shared/workspace"
 import type { ModelUsageSummary } from "../../shared/usage-view"
 
+const versionOrder = new Intl.Collator("en", { numeric: true })
+
 export function useModelChoices(workspaceId: string, machines: () => Machine[]) {
   const versions = useLocalStorage<Record<string, string>>("everyplace:versions:" + workspaceId, {})
   const hidden = useLocalStorage<string[]>("everyplace:hidden-models:" + workspaceId, [])
@@ -31,7 +33,7 @@ export function useModelChoices(workspaceId: string, machines: () => Machine[]) 
         byFamily.get(family)!.push(id)
       }
       const models = [...byFamily].map(([family, options]) => {
-        options.sort((a, b) => b.localeCompare(a, "en", { numeric: true }))
+        options.sort((a, b) => versionOrder.compare(b, a))
         const key = family === "GPT" ? "gpt" : group.prefix + family
         const pin = versions.value[key]
         const selected = pin && (group.provider !== "codex" || codexPickerFamily(pin) === family) ? pin : undefined
