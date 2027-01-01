@@ -1620,13 +1620,14 @@ test("Pool.quota coalesces concurrent usage calls and retains Codex plan and res
   assert.equal(calls, 2)
 })
 
+function hold() {
+  let resolve!: () => void
+  return { promise: new Promise<void>(done => { resolve = done }), resolve }
+}
+
 test("Pool.quota shares concurrent credit reads per sign-in and never shares a redemption", async t => {
   const credits = "rate-limit-reset-credits"
   const sent: string[] = []
-  const hold = () => {
-    let resolve!: () => void
-    return { promise: new Promise<void>(done => { resolve = done }), resolve }
-  }
   let gate = hold()
   let status = 200
   const pool = new Pool(fixture(t), { TELEPROXY_ALLOW_RESETS: "1" }, async (url, init) => {
@@ -1684,6 +1685,40 @@ test("Pool.quota shares concurrent credit reads per sign-in and never shares a r
   const redeemed = await settle([pool.quota(b, credits), ...["1", "1", "2"].map(id => pool.quota(b, consume, id))])
   assert.deepEqual([...sent].sort(), [`GET ${credits} private-b2`, ...Array(3).fill(`POST ${consume} private-b2`)])
   assert.deepEqual(redeemed.slice(1).map(r => JSON.parse((r as { body: string }).body).redeem_request_id), ["1", "1", "2"])
+})
+
+test("credit reads share renewed credentials until a successful redemption", async t => {
+  const credits = "rate-limit-reset-credits"
+  const started = hold()
+  const before = hold()
+  const after = hold()
+  let reads = 0
+  const pool = new Pool(fixture(t), { TELEPROXY_ALLOW_RESETS: "1", TELEPROXY_CODEX_CLIENT_ID: "client" }, async (url, init) => {
+    if (String(url).endsWith("/oauth/token")) return Response.json({ access_token: "renewed", expires_in: 3600 })
+    if (init?.method === "POST") return Response.json({ outcome: "reset" })
+    const call = ++reads
+    started.resolve()
+    await (call === 1 ? before : after).promise
+    return Response.json({ call })
+  })
+  const [account] = pool.accounts
+  account.credentials.expired = new Date(0).toISOString()
+  const read = () => pool.quota(account, credits)
+  const first = read()
+  await started.promise
+  const joined = read()
+  await pool.quota(account, credits + "/consume", "1")
+  assert.equal(reads, 1)
+
+  const current = read()
+  before.resolve()
+  assert.deepEqual(await first, { call: 1 })
+  assert.equal(await joined, await first)
+  const latest = read()
+  after.resolve()
+  assert.deepEqual(await current, { call: 2 })
+  assert.equal(await latest, await current)
+  assert.equal(reads, 2)
 })
 
 test("failed quota checks and renewals close their sockets and keep their errors", async t => {

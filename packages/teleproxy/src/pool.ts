@@ -597,7 +597,9 @@ export function retryAt(header: string | null, now: number) {
 function shareRead<K>(inFlight: Map<K, Promise<unknown>>, key: K, read: () => Promise<unknown>) {
   const existing = inFlight.get(key)
   if (existing) return existing
-  const pending = read().finally(() => { inFlight.delete(key) })
+  const pending = read().finally(() => {
+    if (inFlight.get(key) === pending) inFlight.delete(key)
+  })
   inFlight.set(key, pending)
   return pending
 }
@@ -654,8 +656,6 @@ export class Pool {
   async quota(account: Account, operation = "usage", requestId?: string) {
     const read = () => this.#fetchQuota(account, operation, requestId)
     if (operation === "usage") return shareRead(this.#quotaInFlight, account, read)
-    if (operation === "rate-limit-reset-credits") return shareRead(this.#creditsInFlight, account.credentials, read)
-    // Every redemption spends a credit, so each one is sent.
     return read()
   }
 
@@ -668,8 +668,15 @@ export class Pool {
     if (operation === "usage" && (account.checkAfter ?? 0) > now) throw new Error("Quota check cooling down")
     if (credits && (this.#creditRetryAt.get(account) ?? 0) > now) throw new Error("Credit check cooling down")
     const limit = account.usageBlockedUntil
+    await fresh(account, this.env, this.http)
+    const send = () => this.#requestQuota(account, operation, requestId, now, limit)
+    return credits ? shareRead(this.#creditsInFlight, account.credentials, send) : send()
+  }
+
+  async #requestQuota(account: Account, operation: string, requestId: string | undefined, now: number, limit: number | undefined) {
+    const credits = operation === "rate-limit-reset-credits"
+    const reset = operation === "rate-limit-reset-credits/consume"
     const send = async () => {
-      await fresh(account, this.env, this.http)
       const credentials = account.credentials
       const headers = auth(account)
       headers.set("content-type", "application/json")
@@ -682,6 +689,7 @@ export class Pool {
     let { response, renew } = await send()
     if (renew) {
       await response.body?.cancel()
+      await fresh(account, this.env, this.http)
       ;({ response } = await send())
     }
     if (response.status === 429) {
@@ -721,6 +729,7 @@ export class Pool {
       }
     }
     if (reset && value.outcome === "reset") {
+      this.#creditsInFlight.delete(account.credentials)
       account.blockedUntil = 0
       account.usageBlockedUntil = undefined
       account.week = account.session = account.checked = undefined
