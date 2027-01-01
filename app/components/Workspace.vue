@@ -672,7 +672,7 @@ watch(visible, (state, prev) => {
   if (canPollWorkspace.value && Date.now() - lastWorkspaceRefresh >= pollIntervalMs.value) pollWorkspace()
 })
 watch(canPollWorkspace, (active) => {
-  if (active) workspacePoll.resume()
+  if (active && !import.meta.server) workspacePoll.resume()
   else workspacePoll.pause()
 }, { immediate: true })
 

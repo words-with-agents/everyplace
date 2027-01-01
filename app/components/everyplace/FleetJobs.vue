@@ -57,7 +57,7 @@ const liveTick = useIntervalFn(() => { liveNow.value = Date.now() }, 1000, { imm
 watch([() => !props.analytics && queue.value.length > 0, visibility], ([hasLiveQueue, state]) => {
   if (hasLiveQueue && state !== "hidden") {
     liveNow.value = Date.now()
-    liveTick.resume()
+    if (!import.meta.server) liveTick.resume()
   } else {
     liveTick.pause()
   }

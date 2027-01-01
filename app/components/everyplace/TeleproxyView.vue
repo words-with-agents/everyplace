@@ -66,7 +66,7 @@ watch(visibility, (state, prev) => {
   }
 })
 watch(canPoll, (active) => {
-  if (active) poll.resume()
+  if (active && !import.meta.server) poll.resume()
   else poll.pause()
 }, { immediate: true })
 

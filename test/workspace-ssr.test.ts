@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { test } from "node:test"
+import { mock, test } from "node:test"
 import * as vueuse from "@vueuse/core"
 import * as vue from "vue"
 import * as actionPrompt from "../app/utils/action-prompt.ts"
@@ -19,8 +19,11 @@ const connection = (index: number): Item => ({ id: `c${index}`, kind: "connectio
 const slots = { render(this: vue.ComponentPublicInstance) { return this.$slots.default?.({ expanded: true, trigger: {} }) } }
 const matrix = { props: ["rows"], render(this: vue.ComponentPublicInstance & { rows: unknown[] }) { return this.rows.map(row => this.$slots["row-head"]!({ row })) } }
 
-/** The page that the server sends for `path`, before any script runs in the browser. */
-async function page(path: string, items: Item[], apps: { slug: string, accounts: string[] }[] = []) {
+/**
+ * The page that the server sends for `path`, before any script runs in the browser. Nothing stops an interval on the
+ * server, so one that started would keep the whole page in memory. With `polls`, the page is built for a browser.
+ */
+async function page(path: string, items: Item[], apps: { slug: string, accounts: string[] }[] = [], polls: number[] = []) {
   const route = { path, query: {} }
   const globals = {
     defineAsyncComponent: vue.defineAsyncComponent, nextTick: vue.nextTick, onBeforeUnmount: vue.onBeforeUnmount, onScopeDispose: vue.onScopeDispose, shallowRef: vue.shallowRef,
@@ -50,8 +53,7 @@ async function page(path: string, items: Item[], apps: { slug: string, accounts:
     "../utils/workspace-navigation": workspaceNavigation,
     "../utils/connection-catalog": connectionCatalog,
     "../utils/connection-migration": connectionMigration,
-    // The page's poll would keep this process running.
-    "@vueuse/core": { ...vueuse, useIntervalFn: () => ({ pause() {}, resume() {} }) },
+    "@vueuse/core": vueuse,
     "vite-hub/ui/primitive-rail": { PrimitiveRail: slots, PrimitiveRailGroup: slots, PrimitiveRailItem: slots },
     "./everyplace/ConnectionsView.vue": component("ConnectionsView.vue", globals, { ...shared, "./AgentMatrix.vue": matrix }),
     "./everyplace/PluginsView.vue": component("PluginsView.vue", globals, {
@@ -61,10 +63,12 @@ async function page(path: string, items: Item[], apps: { slug: string, accounts:
       "../../utils/connection-catalog": connectionCatalog,
       "../../utils/connection-migration": connectionMigration,
     }),
-  }, true, true) as vue.Component
+  }, true, !polls.length) as vue.Component
   const user = { id: "u", name: "Ada", email: "ada@example.test", image: null, emailVerified: true, views: ["home", "connections", "plugins", "skills", "instructions"] }
+  const interval = mock.method(globalThis, "setInterval", () => 0)
   const html = await render({ render: () => vue.h(vue.Suspense, null, { default: () => vue.h(Workspace, { user, providers: null }) }) },
-    Object.fromEntries(["NuxtLink", "UiTooltip", "UiDeferredMenu"].map(name => [name, slots])))
+    Object.fromEntries(["NuxtLink", "UiTooltip", "UiDeferredMenu"].map(name => [name, slots]))).finally(() => interval.mock.restore())
+  assert.deepEqual(interval.mock.calls.map(call => (call.arguments as unknown[])[1]), polls, `intervals started by ${path}`)
   return html.replace(/<!--.*?-->/g, "")
 }
 
@@ -86,4 +90,9 @@ test("the library's connection count is right in the page that the server sends"
   assert.doesNotMatch(html, /No connections yet/)
   assert.match(html, /Connections<span class="everyplace-count max-sm:hidden">300<\/span>/)
   assert.equal(html.match(/>Service \d+<\/span>/g)?.length, 24, "the first page of cards")
+})
+
+test("the page asks for changes again in a browser, and starts no timer on the server", async () => {
+  await page("/connections", [connection(1)], [], [20_000])
+  for (const path of ["/connections", "/plugins", "/", "/doctor"]) await page(path, [connection(1)])
 })

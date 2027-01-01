@@ -21,7 +21,7 @@ const backoffTick = useIntervalFn(() => { backoffNow.value = Date.now() }, 1000,
 watch([hasBackoff, visibility], ([retrying, state]) => {
   if (retrying && state !== "hidden") {
     backoffNow.value = Date.now()
-    backoffTick.resume()
+    if (!import.meta.server) backoffTick.resume()
   } else {
     backoffTick.pause()
   }

@@ -59,7 +59,7 @@ function pollHistory() {
 }
 const poll = useIntervalFn(pollHistory, HISTORY_POLL_MS, { immediate: false })
 watch(canPoll, (active) => {
-  if (active) poll.resume()
+  if (active && !import.meta.server) poll.resume()
   else poll.pause()
 }, { immediate: true })
 watch(visibility, (state, prev) => {
