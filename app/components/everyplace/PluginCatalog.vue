@@ -88,7 +88,7 @@ function toggle(id: string) {
       </div>
       <LazyEveryplaceLoadError v-if="status === 'error' || listingStatus === 'error'" title="Couldn’t load the full plugin catalog" @retry="retryCatalog" />
       <ul class="divide-y divide-default">
-        <li v-for="plugin in visible" :key="plugin.id" class="flex items-center gap-2">
+        <li v-for="plugin in visible" :key="plugin.id" v-memo="[plugin, logos, bookmarkSet.has(plugin.id)]" class="flex items-center gap-2">
           <button type="button" class="group flex min-w-0 flex-1 items-center gap-3 py-3 text-left" @click="setupIds = [plugin.id]">
             <span class="grid size-10 shrink-0 place-items-center rounded-lg bg-elevated" aria-hidden="true">
               <span v-if="logos.get(plugin.id)" class="app-logo" :style="logos.get(plugin.id)" />

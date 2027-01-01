@@ -621,13 +621,32 @@ export async function chatReply(stream: Response, streaming: boolean, includeUsa
         let settled = false
         let inScanner = false
         let tail: Buffer = EMPTY_BUF
+        // Set only while we own the bytes behind tail. Otherwise tail is a view of a source chunk, which must not be written to.
+        let tailStorage: Buffer | undefined
         const seamBuf = Buffer.allocUnsafe(20)
+        const setTail = (next: Buffer) => {
+          tail = next
+          tailStorage = undefined
+        }
+        const appendTail = (chunk: Buffer) => {
+          const used = tail.length
+          const size = used + chunk.length
+          let storage = tailStorage
+          if (!storage || storage.length < size) {
+            storage = Buffer.allocUnsafe(Math.max(size, used * 2))
+            tail.copy(storage)
+            tailStorage = storage
+          }
+          chunk.copy(storage, used)
+          tail = storage.subarray(0, size)
+        }
         const cleanup = (destroySrc: boolean) => {
           src.off("data", onData)
           src.off("end", onSrcEnd)
           src.off("error", onSrcError)
           src.off("close", onSrcClose)
           runNodeStreamClose(nodeMeta)
+          setTail(EMPTY_BUF)
           if (destroySrc && !src.destroyed) {
             src.on("error", noop)
             src.destroy()
@@ -662,7 +681,7 @@ export async function chatReply(stream: Response, streaming: boolean, includeUsa
             if (!hit) {
               const boundaryEnd = lastEventBoundaryEnd(chunk)
               if (boundaryEnd >= 0) {
-                tail = boundaryEnd === chunk.length ? EMPTY_BUF : chunk.subarray(boundaryEnd)
+                setTail(boundaryEnd === chunk.length ? EMPTY_BUF : chunk.subarray(boundaryEnd))
               } else if (tail.length > 0) {
                 const leftLen = Math.min(tail.length, 3)
                 const rightLen = Math.min(chunk.length, 3)
@@ -671,12 +690,12 @@ export async function chatReply(stream: Response, streaming: boolean, includeUsa
                 const seamEnd = lastEventBoundaryEnd(seamBuf.subarray(0, leftLen + rightLen))
                 if (seamEnd > leftLen) {
                   const offset = seamEnd - leftLen
-                  tail = offset === chunk.length ? EMPTY_BUF : chunk.subarray(offset)
+                  setTail(offset === chunk.length ? EMPTY_BUF : chunk.subarray(offset))
                 } else {
-                  tail = Buffer.concat([tail, chunk])
+                  appendTail(chunk)
                 }
               } else {
-                tail = chunk
+                setTail(chunk)
               }
               return
             }
@@ -684,7 +703,7 @@ export async function chatReply(stream: Response, streaming: boolean, includeUsa
             try {
               if (tail.length > 0) {
                 const carry = tail
-                tail = EMPTY_BUF
+                setTail(EMPTY_BUF)
                 scanner.feed(decoder.decode(carry, { stream: true }))
               }
               scanner.feed(decoder.decode(chunk, { stream: true }))
@@ -721,7 +740,7 @@ export async function chatReply(stream: Response, streaming: boolean, includeUsa
           try {
             if (!inScanner && tail.length > 0) {
               const carry = tail
-              tail = EMPTY_BUF
+              setTail(EMPTY_BUF)
               scanner.feed(decoder.decode(carry, { stream: true }))
             }
             scanner.feed(decoder.decode())

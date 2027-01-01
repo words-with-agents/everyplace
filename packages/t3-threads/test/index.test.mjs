@@ -250,8 +250,11 @@ for (const indexed of [true, false]) {
       const marks = ids.map(() => "?").join(",")
       const scanned = db.prepare(SCANNED_RUNS + (ids.length ? ` OR t.thread_id IN (${marks})` : "") + ")").all(since, ...ids)
       const found = readLatestRuns(dir, since, ids)
+      // With nothing tracked, only the runs that died come back.
+      const expected = ids.length ? scanned : scanned.filter(row => ["failed", "interrupted", "cancelled"].includes(row.status))
+      assert.ok(expected.length > 0 && (ids.length > 0 || expected.length < scanned.length))
       assert.deepEqual(found.map(({ failure: _failure, stopped: _stopped, ...row }) => ({ ...row, limitRecovery: row.limitRecovery && JSON.stringify(row.limitRecovery) })),
-        scanned.map(row => ({ ...row, limitRecovery: row.limitRecovery && JSON.stringify(JSON.parse(row.limitRecovery)) })))
+        expected.map(row => ({ ...row, limitRecovery: row.limitRecovery && JSON.stringify(JSON.parse(row.limitRecovery)) })))
       assert.equal(new Set(found.map(row => row.thread)).size, found.length)
       assert.equal(tableScans(plan(db, latestRunsQuery(db, ids), since, ...ids)).length, indexed ? 0 : 1)
     }
@@ -328,7 +331,7 @@ test("latest run failures and stops use T3's covering turn-item indexes in batch
   assert.ok(failPlan.some(d => d.includes("COVERING INDEX orchestration_v2_projection_turn_items_failed_error_idx")), failPlan.join(" | "))
   assert.ok(stopPlan.some(d => d.includes("COVERING INDEX orchestration_v2_projection_turn_items_stop_request_idx")), stopPlan.join(" | "))
 
-  const rows = readLatestRuns(dir, "2026-06-01T11:00:00Z", [])
+  const rows = readLatestRuns(dir, "2026-06-01T11:00:00Z", ["t3"])
   assert.deepEqual(rows.find(r => r.thread === "t1").failure, { class: "provider_error", code: "api_error_503" })
   assert.equal(rows.find(r => r.thread === "t1").stopped, false)
   assert.equal(rows.find(r => r.thread === "t2").stopped, true)

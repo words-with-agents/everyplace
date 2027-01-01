@@ -26,7 +26,7 @@ test("the editor publishes the reviewed skill directly or on a separate pull req
   const updates: unknown[] = []
   const branches: string[] = []
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
-    assert.equal(init.redirect, "error")
+    assert.equal(init.redirect, "manual")
     assert.equal(new Headers(init.headers).get("authorization"), "Bearer example")
     if (url === root) return Response.json({ default_branch: "main", private: false, permissions }, { headers: { "x-oauth-scopes": scope } })
     if (url === root + "/branches/dev%2Fnotes") return Response.json({ name: branch, commit: { sha } })
@@ -122,7 +122,7 @@ async function renamed() {
   const server = createServer((_, res) => res.writeHead(301, { location: "/repositories/1" }).end()).listen(0, "127.0.0.1")
   await once(server, "listening")
   try {
-    return await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, { redirect: "error" })
+    return await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, { redirect: "manual" })
   } finally {
     server.close()
   }

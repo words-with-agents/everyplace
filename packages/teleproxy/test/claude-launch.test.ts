@@ -10,7 +10,7 @@ import { join } from "node:path"
 import { createInterface } from "node:readline"
 import test, { type TestContext } from "node:test"
 import { promisify } from "node:util"
-import { hash, rateLimitScope, route, runPoolClaude, supportsHandoff } from "../src/claude-launch.mjs"
+import { fastAssistantModel, fastStdinUser, hash, indexOfInRange, rateLimitScope, route, runPoolClaude, supportsHandoff } from "../src/claude-launch.mjs"
 
 function fixture(t: TestContext, prefix = "claude-launch-") {
   const dir = mkdtempSync(join(tmpdir(), prefix))
@@ -699,7 +699,8 @@ test("sdkSession skips JSON.parse for stream_event, tool_progress, and post-answ
     const n = existsSync(${JSON.stringify(restoreCounter)}) ? readFileSync(${JSON.stringify(restoreCounter)}, "utf8").trim().split("\\n").length + 1 : 1
     appendFileSync(${JSON.stringify(restoreCounter)}, n + "\\n")
     if (n === 2) {
-      console.log(JSON.stringify({ type: "stream_event", event: { type: "content_block_delta" } }))
+      const early = JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", text: "x".repeat(300_000) } })
+      await new Promise(resolve => process.stdout.write(early + "\\n", resolve))
       process.exit(0)
     }
     for await (const line of createInterface({ input: process.stdin })) {
@@ -1028,9 +1029,14 @@ test("sdkSession buffer-stream handles split prefixes, split UTF-8, mixed CRLF/L
       return origParse.call(this, s, ...rest)
     }
     let writeCount = 0
+    let corkedWrites = 0
+    let drains = 0
+    process.stdout.on("drain", () => { drains++ })
     const throttleWrites = new Set(process.env.THROTTLE_WRITES ? process.env.THROTTLE_WRITES.split(",").map(Number) : [])
     const origWrite = process.stdout.write.bind(process.stdout)
     process.stdout.write = function(chunk, encoding, cb) {
+      if (process.stdout.writableCorked) corkedWrites++
+      else if (process.stdout.writableNeedDrain) throw new Error("advanced to next line before drain")
       writeCount++
       const idx = writeCount
       const res = origWrite(chunk, encoding, cb)
@@ -1051,7 +1057,7 @@ test("sdkSession buffer-stream handles split prefixes, split UTF-8, mixed CRLF/L
       code = 1
       errorMessage = error instanceof Error ? error.message : String(error)
     }
-    writeFileSync(process.argv[4], JSON.stringify({ code, parseCount, writeCount, errorMessage }))
+    writeFileSync(process.argv[4], JSON.stringify({ code, parseCount, writeCount, corkedWrites, drains, errorMessage }))
     process.exitCode = code
   `)
 
@@ -1090,12 +1096,16 @@ test("sdkSession buffer-stream handles split prefixes, split UTF-8, mixed CRLF/L
     const [code] = await once(child, "close")
     child.stdin.end()
     const stats = JSON.parse(readFileSync(statsFile, "utf8"))
+    const bytes = Buffer.concat(stdoutChunks)
     return {
       code,
-      stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+      bytes,
+      get stdout() { return bytes.toString("utf8") },
       stderr,
       parseCount: Number(stats.parseCount),
       writeCount: Number(stats.writeCount),
+      corkedWrites: Number(stats.corkedWrites),
+      drains: Number(stats.drains),
       errorMessage: String(stats.errorMessage),
     }
   }
@@ -1161,7 +1171,7 @@ test("sdkSession buffer-stream handles split prefixes, split UTF-8, mixed CRLF/L
   assert.ok(edge.parseCount <= 15, `expected <= 15 JSON.parse calls, got ${edge.parseCount}`)
   assert.ok(edge.writeCount <= 25, `expected coalesced writes (<= 25), got ${edge.writeCount}`)
 
-  // 2. held non-empty flushed before fast-path stream_event in same chunk, AND restoring completes then fast-path resumes in same chunk.
+  // 2. Restoring completes and the fast path resumes in the same chunk, before a fragmented user echo.
   allowHandoff = true
   probeDelayMs = 0
   handoffs = 0
@@ -1180,6 +1190,7 @@ test("sdkSession buffer-stream handles split prefixes, split UTF-8, mixed CRLF/L
           const combined = [
             JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: f.request_id, response: {} } }),
             JSON.stringify({ type: "stream_event", event: { delta: { text: "after-restore-same-chunk" } } }),
+            JSON.stringify({ type: "user", text: "u".repeat(300_000) }),
             JSON.stringify({ type: "result", subtype: "success", session_id: "s-hr", is_error: false, num_turns: 1 }),
           ].join("\\n") + "\\n"
           process.stdout.write(combined, () => process.exit(0))
@@ -1205,12 +1216,15 @@ test("sdkSession buffer-stream handles split prefixes, split UTF-8, mixed CRLF/L
   assert.equal(heldAndRestore.code, 0)
   assert.equal(handoffs, 1)
   assert.ok(heldAndRestore.stdout.includes("after-restore-same-chunk"))
+  assert.ok(heldAndRestore.stdout.includes("u".repeat(300_000)))
+  assert.ok(!heldAndRestore.stdout.includes("rate_limit_event"))
+  assert.ok(heldAndRestore.corkedWrites > 1)
   assert.ok(!heldAndRestore.stdout.includes("must-be-dropped-after-handoff"))
 
-  // 3. held rate_limit_event followed by stream_event in same chunk flushes held FIRST without dropping it.
+  // 3. Flush a held rate limit before both single-chunk and fragmented progress.
   allowHandoff = false
   probeDelayMs = 0
-  const heldFlush = await runScenario(`
+  const runHeld = (size: number) => runScenario(`
     import { createInterface } from "node:readline"
     for await (const line of createInterface({ input: process.stdin })) {
       const f = JSON.parse(line)
@@ -1218,7 +1232,7 @@ test("sdkSession buffer-stream handles split prefixes, split UTF-8, mixed CRLF/L
         const combined = [
           JSON.stringify({ type: "system", subtype: "init", session_id: "s-held", model: "claude-opus-5-5" }),
           JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: ${reset}, rateLimitType: "seven_day" } }),
-          JSON.stringify({ type: "stream_event", event: { delta: { text: "flushes-held" } } }),
+          JSON.stringify({ type: "stream_event", event: { delta: { text: "p".repeat(${size}) } } }),
           JSON.stringify({ type: "stream_event", event: { delta: { text: "coalesced-next" } } }),
           JSON.stringify({ type: "result", subtype: "success", session_id: "s-held", is_error: false, num_turns: 1 }),
         ].join("\\n") + "\\n"
@@ -1227,12 +1241,16 @@ test("sdkSession buffer-stream handles split prefixes, split UTF-8, mixed CRLF/L
       }
     }
   `, [JSON.stringify({ type: "user", message: { role: "user", content: "hi" } }) + "\n"])
-  assert.equal(heldFlush.code, 0)
-  const heldLines = heldFlush.stdout.trim().split("\n").map(line => JSON.parse(line))
-  assert.deepEqual(
-    heldLines.map(frame => frame.type),
-    ["system", "rate_limit_event", "stream_event", "stream_event", "result"],
-  )
+  for (const size of [12, 300_000]) {
+    const heldFlush = await runHeld(size)
+    assert.equal(heldFlush.code, 0)
+    const heldLines = heldFlush.stdout.trim().split("\n").map(line => JSON.parse(line))
+    assert.deepEqual(
+      heldLines.map(frame => frame.type),
+      ["system", "rate_limit_event", "stream_event", "stream_event", "result"],
+    )
+    assert.equal(heldLines[2].event.delta.text, "p".repeat(size))
+  }
 
   // 4. Mid-chunk async prepare() ordering when prepare() is delayed and returns false (must NOT reorder trailing lines).
   allowHandoff = false
@@ -1274,6 +1292,20 @@ test("sdkSession buffer-stream handles split prefixes, split UTF-8, mixed CRLF/L
   `, [JSON.stringify({ type: "user", message: { role: "user", content: "hi" } }) + "\n"], { throttleWrites: "1,2,4" })
   assert.equal(bp.code, 0)
   assert.equal(bp.stdout, bpLines.join("\n") + "\n")
+
+  // 6. A large echo crosses the high-water mark. Resume in the same chunk and flush the unterminated tail.
+  const large = await runScenario(`
+    process.stdout.write('{"type":"user","text":"' + "x".repeat(10_000_000) + '🚀"}\\n')
+    await new Promise(resolve => process.stdout.write('{"type":"tool_progress","text":"' + "y".repeat(300_000) + '"}\\r', resolve))
+    await new Promise(resolve => setTimeout(resolve, 10))
+    process.stdout.write('\\n{"type":"stream_event","text":"尾"}')
+  `, [])
+  assert.equal(large.code, 0, large.errorMessage)
+  const expected = Buffer.from('{"type":"user","text":"' + "x".repeat(10_000_000) + '🚀"}\n'
+    + '{"type":"tool_progress","text":"' + "y".repeat(300_000) + '"}\n{"type":"stream_event","text":"尾"}\n')
+  assert.ok(large.bytes.equals(expected))
+  assert.ok(large.corkedWrites > 1)
+  assert.ok(large.drains > 0)
 })
 
 test("printClaude non-live skips >64 KB oversized lines without decoding and still observes subsequent rate_limit_event, result, and split UTF-8 lines", async t => {
@@ -1330,8 +1362,13 @@ test("printClaude non-live skips >64 KB oversized lines without decoding and sti
   `, { mode: 0o700 })
 
   const env = { HOME: dir, PATH: `${bin}:${process.env.PATH ?? ""}` }
-  const code = await runPoolClaude(dir, ["-p", "--output-format", "stream-json", "--model", "claude-opus-5-5", "hi"], env)
-  assert.equal(code, 0)
+  // Capture the output. GitHub's runner needs over a minute to log a 300 KB line.
+  const moduleUrl = new URL("../src/claude-launch.mjs", import.meta.url).href
+  const { stdout } = await promisify(execFile)(process.execPath, ["--input-type=module", "-e", `
+    import { runPoolClaude } from ${JSON.stringify(moduleUrl)}
+    process.exitCode = await runPoolClaude(${JSON.stringify(dir)}, ["-p", "--output-format", "stream-json", "--model", "claude-opus-5-5", "hi"], process.env)
+  `], { env, timeout: 30_000, maxBuffer: 2 * 1024 * 1024 })
+  assert.ok(stdout.includes('{"type":"assistant","blob":"' + "x".repeat(5 * 65_536) + '"}\n'))
   const limited = events.filter(e => e.event === "limited")
   assert.deepEqual(limited, [
     { event: "limited", registration, reset, model: "claude-sonnet-5-5" },
@@ -1583,4 +1620,51 @@ test("sdkSession assistant and stdin user raw-byte fast paths skip giant JSON.pa
   ], { waitForInitReply: true })
   assert.equal(tailRole.code, 0)
   assert.equal(tailRole.handoffs, 1)
+})
+
+test("indexOfInRange finds only matches that fit inside the range", () => {
+  const needle = Buffer.from("needle")
+  const buf = Buffer.from("needle--needle--needle")
+  assert.equal(indexOfInRange(buf, 0, buf.length, needle), 0)
+  assert.equal(indexOfInRange(buf, 8, buf.length, needle), 8, "match at start")
+  assert.equal(indexOfInRange(buf, 1, 14, needle), 8, "match ends exactly at end")
+  assert.equal(indexOfInRange(buf, 1, 13, needle), -1, "match crosses end")
+  assert.equal(indexOfInRange(buf, 1, 7, needle), -1, "match is past end")
+  assert.equal(indexOfInRange(buf, 9, 100, needle), 16, "end is past the buffer")
+  assert.equal(indexOfInRange(buf, 8, 8, needle), -1, "empty range")
+  assert.equal(indexOfInRange(buf, 14, 8, needle), -1, "start is past end")
+  assert.equal(indexOfInRange(buf.subarray(8), 0, 6, needle), 0, "offsets are relative to a sliced buffer")
+})
+
+test("relay line checks read each line of a chunk on its own and never search past it", t => {
+  const assistant = (extra = {}) => JSON.stringify({ type: "assistant", message: { model: "claude-opus-5-6", content: [{ type: "text", text: "héllo 🚀" }] }, parent_tool_use_id: null, ...extra })
+  const user = (extra = {}) => JSON.stringify({ type: "user", message: { role: "user", content: "日本語" }, parent_tool_use_id: null, ...extra })
+  const cases: [string, string | undefined, boolean][] = [
+    [assistant(), "claude-opus-5-6", false],
+    [user(), undefined, true],
+    [assistant({ parent_tool_use_id: "toolu_1" }), undefined, false],
+    [user({ parent_tool_use_id: "toolu_1" }), undefined, false],
+    // Each of these must not change the answer for the line before it.
+    [assistant(), "claude-opus-5-6", false],
+    [assistant({ error: "rate_limit" }), undefined, false],
+    [user(), undefined, true],
+    ["", undefined, false],
+    [assistant(), "claude-opus-5-6", false],
+  ]
+  const chunk = Buffer.from(cases.map(([line]) => line + "\n").join(""))
+  let searched = 0
+  const indexOf = Buffer.prototype.indexOf
+  t.mock.method(Buffer.prototype, "indexOf", function (this: Buffer, ...args: Parameters<typeof indexOf>) {
+    searched = Math.max(searched, this.length - (typeof args[1] === "number" ? args[1] : 0))
+    return indexOf.apply(this, args)
+  })
+  let start = 0
+  for (const [line, model, prompt] of cases) {
+    const end = start + Buffer.byteLength(line)
+    searched = 0
+    assert.equal(fastAssistantModel(chunk, start, end), model, line)
+    assert.equal(fastStdinUser(chunk, start, end), prompt, line)
+    assert.ok(searched <= end - start, `searched ${searched} bytes for a line of ${end - start}`)
+    start = end + 1
+  }
 })

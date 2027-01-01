@@ -138,6 +138,7 @@ export function client(dir: string, path: string, input?: string | object) {
       let body = ""
       res.on("data", chunk => { body += chunk })
       res.on("end", () => res.statusCode === 200 ? resolve(body) : reject(new Error("Control operation refused")))
+      res.on("error", reject)
     })
     req.on("error", reject)
     req.end(JSON.stringify(typeof input === "string" ? { auth_index: input } : input ?? {}))

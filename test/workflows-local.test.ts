@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import crypto from "node:crypto"
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import fs, { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -10,6 +11,10 @@ import { test, type TestContext } from "node:test"
 import { main } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
 import { forgetLimitations, localLimitations, workflowClient, workflowDays } from "../cli/src/usage/workflows.mjs"
+// @ts-expect-error plain JavaScript package
+import { workflowReport } from "../cli/src/usage/workflow-report.mjs"
+// @ts-expect-error plain JavaScript package
+import { workflowFolder } from "../cli/src/files.mjs"
 
 const project = "/private-project"
 const flags = ["--workflow-project", project, "--workflow-tool", "drop.publish"]
@@ -767,3 +772,254 @@ test("incremental gateway day_summaries maintain exact parity across external mu
   assert.equal(postClearRows[0].confirmed, 1)
   checkParity()
 })
+
+test("a refresh reads the 7 days it reports, a server report skips days without that server, and sharing and clearing cover all 90", async t => {
+  const { data } = fixture(t)
+  const folder = join(data, "workflows", "local")
+  const open = (values: object, config: object | null = null, send: (config: unknown, body: any) => unknown = () => {}) => workflowClient({ data }, config, values, () => {}, send)
+  // The first write creates the tables.
+  const recorder = open({ "collect-workflows": true })
+  recorder.record(Date.now(), [{ server: "drop", tool: "publish", status: "success", clientStatus: "success" }])
+  recorder.close()
+  const db = new DatabaseSync(join(folder, "workflows.db"))
+  t.after(() => db.close())
+  const [today] = workflowDays(folder)
+  const [sample] = today.rows
+  const day = (ago: number) => new Date(Date.now() - ago * 86_400_000).toISOString().slice(0, 10)
+  const row = (server: string, tool = "read") => ({ ...sample, server, tool })
+  const put = (ago: number, rows: object[] | string) => {
+    db.prepare("INSERT OR REPLACE INTO days VALUES (?, 1)").run(day(ago))
+    db.prepare("INSERT OR REPLACE INTO day_summaries VALUES (?, ?)").run(day(ago), typeof rows === "string" ? rows : JSON.stringify(rows))
+  }
+  for (let ago = 1; ago < 90; ago++) put(ago, [row("common"), row("Common"), row("docs", ago % 2 ? "rare" : "read"), ...(ago === 3 ? [row("rare")] : [])])
+  db.prepare("DELETE FROM day_summaries WHERE day = ?").run(day(0)) // one day without a cached summary
+
+  for (const server of ["common", "Common", "COMMON", "comm", "rare", "absent", "drop", "publish"]) {
+    for (const days of [1, 7, 30]) {
+      for (const name of ["get_workflows", "get_tool_friction"])
+        assert.deepEqual(open({}).report(name, { server, days }), workflowReport(name, workflowDays(folder), { server, days }), `${name} ${server} ${days}`)
+    }
+  }
+  assert.equal(open({}).report("get_workflows", { server: "absent" }).coverage.completeDays, 7)
+  for (const server of ["", "two words", 'a"b', "a\\b"]) assert.throws(() => open({}).report("get_workflows", { server }), /Check the server or page/)
+
+  // JSON escapes some names. The match uses the escaped form, so no such row is lost.
+  const odd = ['a"b', "a\\b", "tab\there", "ñandú", "日本", "\u{1F600}", "\uD800", "\u2028"]
+  put(2, odd.map(server => row(server)))
+  for (const server of [...odd, "a", "b", "\\", '"']) {
+    const all = workflowDays(folder)
+    assert.deepEqual(workflowDays(folder, undefined, server), all.map((entry: any) => ({ ...entry, rows: entry.rows.filter((r: any) => r.server === server) })), JSON.stringify(server))
+  }
+  put(2, [row("common")])
+
+  const expected = workflowReport("get_workflows", workflowDays(folder), {})
+  assert.deepEqual(await open({}).refresh(), expected)
+  const sent: string[] = []
+  const share = () => open({ "share-workflows": true }, { machineId: "test" }, (_config, body) => {
+    sent.push(body.day, ...(body.emptyDays ?? []))
+    return { stored: true }
+  })
+  // A paired computer keeps its days in a folder of its own.
+  const paired = workflowFolder({ data }, { machineId: "test" })
+  mkdirSync(paired, { recursive: true })
+  db.exec(`VACUUM INTO '${join(paired, "workflows.db")}'`)
+  assert.deepEqual((await share().refresh()).rows, expected.rows)
+  assert.equal(new Set(sent).size, 90)
+
+  // A day outside the report is never parsed.
+  put(20, "{broken")
+  assert.deepEqual(await open({}).refresh(), expected)
+  const cleared = await open({ "clear-workflows": true }).refresh()
+  assert.deepEqual(cleared.rows, [])
+  assert.equal(cleared.coverage.completeDays, 7)
+  assert.equal(workflowDays(folder).length, 90)
+  assert.ok(workflowDays(folder).every((entry: any) => !entry.rows.length))
+})
+
+for (const source of ["claude", "codex"] as const) {
+  const sessionId = "private-session"
+  const padding = " ".repeat(1 << 20) + "\n"
+  const event = (payload: object) => ({ type: "event_msg", payload })
+  const publish = (id: string) => source === "claude"
+    ? { type: "assistant", sessionId, message: { content: [{ type: "tool_use", name: "mcp__drop__publish", id, input: {} }] } }
+    : event({ type: "mcp_tool_call_end", call_id: id, invocation: { server: "drop", tool: "publish" }, result: { Ok: {} } })
+  const enter = (cwd: string) => source === "claude"
+    ? { type: "user", uuid: `turn-${cwd}`, sessionId, cwd, message: { content: "publish it" } }
+    : { type: "turn_context", payload: { cwd } }
+  const start = (cwd: string) => source === "claude" ? enter(cwd) : { type: "session_meta", payload: { id: sessionId, cwd } }
+
+  /** A transcript over 1 MiB outside the selected project, and a scan that reports the transcript bytes it read. */
+  const unrelated = (t: TestContext) => {
+    const { home, data, checkFiles } = fixture(t)
+    const dir = join(home, source === "claude" ? ".claude/projects" : ".codex/sessions")
+    mkdirSync(dir, { recursive: true })
+    const file = join(dir, "rollout-private.jsonl")
+    writeFileSync(file, messages(start("/private-other"), publish("first")) + padding)
+    const values = { "workflow-source": [source], "workflow-project": [project], "workflow-tool": ["drop.publish"] }
+    const refresh = (folder: string, extra = {}) =>
+      workflowClient({ home, data: folder }, null, { ...values, ...extra }, () => {}).refresh()
+    let fresh = 0
+    return {
+      data, file, checkFiles,
+      async scan(extra = {}) {
+        let bytes = 0
+        const readSync = fs.readSync
+        const spy = t.mock.method(fs, "readSync", (...args: unknown[]) => {
+          const n = Reflect.apply(readSync, fs, args)
+          bytes += n
+          return n
+        })
+        syncBuiltinESMExports()
+        try {
+          return { report: await refresh(data, extra), bytes }
+        } finally {
+          spy.mock.restore()
+          syncBuiltinESMExports()
+        }
+      },
+      /** What a store with no cursor reports, or the error it throws. */
+      full: (extra = {}) => refresh(join(data, `fresh-${fresh++}`), extra),
+      query: (sql: string) => {
+        const db = new DatabaseSync(join(data, "workflows", "local", "workflows.db"))
+        try {
+          return db.prepare(sql).all()
+        } finally {
+          db.close()
+        }
+      },
+    }
+  }
+  const counts = ({ rows, coverage }: { rows: unknown[], coverage: object }) => ({ rows, coverage: { ...coverage, cutoff: 0 } })
+
+  test(`${source}: a large transcript outside the selected project reads only its new lines`, async t => {
+    const { file, scan, full, query, checkFiles } = unrelated(t)
+    assert.ok((await scan()).bytes > 1 << 20)
+    const [first] = query("SELECT * FROM unrelated")
+    assert.equal(JSON.parse(String(first!.cursor)).offset, statSync(file).size)
+    for (let i = 0; i < 2; i++) {
+      const added = messages(publish(`more-${i}`), enter("/private-third"))
+      appendFileSync(file, added)
+      const { report, bytes } = await scan()
+      // Two hashes of 1 KiB check the old cursor and two make the next one.
+      assert.ok(bytes >= added.length && bytes <= added.length + 4096, `read ${bytes} bytes for ${added.length} new ones`)
+      assert.deepEqual(report.rows, [])
+      assert.deepEqual(counts(report), counts(await full()))
+      const rows = query("SELECT * FROM unrelated")
+      assert.equal(rows.length, 1)
+      assert.equal(JSON.parse(String(rows[0]!.cursor)).offset, statSync(file).size)
+    }
+    checkFiles()
+  })
+
+  test(`${source}: an unrelated transcript that enters the project is read whole and drops its cursor`, async t => {
+    const { file, scan, full, query } = unrelated(t)
+    // Codex opens the turn before it enters the project, so the run needs a line from before the cursor.
+    if (source === "codex") appendFileSync(file, messages(event({ type: "task_started", turn_id: "private-turn", started_at: 1 })))
+    await scan()
+    assert.equal(query("SELECT 1 FROM unrelated").length, 1)
+    appendFileSync(file, messages(enter(project), publish("selected")))
+    const { report, bytes } = await scan()
+    assert.ok(bytes > 1 << 20)
+    assert.equal(report.rows.length, 1)
+    assert.equal(report.rows[0].attempts, 1)
+    assert.equal(report.coverage.unattributed, 0)
+    assert.deepEqual(counts(report), counts(await full()))
+    assert.deepEqual(query("SELECT * FROM unrelated"), [])
+    // It stays related after it leaves the project again.
+    appendFileSync(file, messages(enter("/private-other"), publish("outside")))
+    assert.deepEqual(counts((await scan()).report), counts(await full()))
+    assert.deepEqual(query("SELECT * FROM unrelated"), [])
+  })
+
+  for (const [name, tail] of Object.entries({
+    "text that is not JSON": "not-json\n",
+    "a line that is not a record": "[]\n",
+    "an invalid timestamp": '{"timestamp":{},"type":"user"}\n',
+    "a missing payload": '{"type":"turn_context"}\n',
+    "an invalid turn": messages(event({ type: "task_started", turn_id: 9, started_at: 1 })),
+    "an unfinished line": '{"type":"user"',
+    ...(source === "claude" && { "an invalid session": messages({ type: "user", sessionId: 7 }, event({ type: "task_started" })) }),
+  })) {
+    test(`${source}: ${name} after the cursor fails like a full read and keeps the cursor`, async t => {
+      const { file, scan, full, query } = unrelated(t)
+      await scan()
+      const before = query("SELECT * FROM unrelated")
+      appendFileSync(file, tail)
+      const message = async (run: Promise<unknown>) => run.then(() => assert.fail("expected an error"), (error: Error) => error.message)
+      const expected = await message(full())
+      assert.match(expected, /Could not parse a workflow source|transcript is incomplete/)
+      assert.equal(await message(scan()), expected)
+      assert.deepEqual(query("SELECT * FROM unrelated"), before)
+    })
+  }
+
+  test(`${source}: a truncated or rewritten transcript ignores its cursor`, async t => {
+    const { file, scan, full, query } = unrelated(t)
+    await scan()
+    // Longer than before and with the same first KiB, so only the hash before the cursor tells it apart.
+    const head = messages(start("/private-other")) + " ".repeat(1024) + "\n"
+    writeFileSync(file, head + padding)
+    await scan()
+    writeFileSync(file, head + messages(enter(project), publish("rewritten")) + padding.repeat(2))
+    const rewritten = await scan()
+    assert.ok(rewritten.bytes > 2 << 20)
+    assert.equal(rewritten.report.rows[0].attempts, 1)
+    assert.deepEqual(counts(rewritten.report), counts(await full()))
+    writeFileSync(file, messages(start("/private-other")) + padding)
+    assert.deepEqual((await scan()).report.rows, [])
+    assert.equal(query("SELECT 1 FROM unrelated").length, 1)
+    // Below 1 MiB there is no cursor to keep.
+    writeFileSync(file, messages(start("/private-other")))
+    assert.deepEqual((await scan()).report.rows, [])
+    assert.deepEqual(query("SELECT * FROM unrelated"), [])
+  })
+
+  test(`${source}: selecting another project or tool reads an unrelated transcript whole again`, async t => {
+    const { file, scan, full, query } = unrelated(t)
+    await scan()
+    const [before] = query("SELECT scope FROM unrelated")
+    const tools = { "workflow-tool": ["drop.publish", "drop.read"] }
+    appendFileSync(file, messages(publish("tool")))
+    assert.ok((await scan(tools)).bytes > 1 << 20)
+    const [after] = query("SELECT scope FROM unrelated")
+    assert.notEqual(after!.scope, before!.scope)
+    // The lines before the cursor belong to the project selected now.
+    const wider = { ...tools, "workflow-project": [project, "/private-other"] }
+    appendFileSync(file, messages(publish("project")))
+    const { report } = await scan(wider)
+    assert.equal(report.rows.reduce((n: number, row: { attempts: number }) => n + row.attempts, 0), 3)
+    assert.deepEqual(counts(report), counts(await full(wider)))
+    assert.deepEqual(query("SELECT * FROM unrelated"), [])
+  })
+
+  test(`${source}: an unrelated cursor goes with its transcript, an orphaned input and --clear-workflows`, async t => {
+    const { data, file, scan, query } = unrelated(t)
+    await scan()
+    rmSync(file)
+    await scan()
+    assert.deepEqual(query("SELECT * FROM inputs"), [])
+    assert.deepEqual(query("SELECT * FROM unrelated"), [])
+
+    writeFileSync(file, messages(start("/private-other")) + padding)
+    await scan()
+    // An older CLI drops the input and knows nothing about the cursor. The next hourly pass removes it.
+    query("INSERT INTO unrelated VALUES ('orphan', 'scope', '{}')")
+    await scan()
+    assert.equal(query("SELECT 1 FROM unrelated").length, 2)
+    query("UPDATE store_maintenance SET at = 0")
+    await scan()
+    assert.equal(query("SELECT 1 FROM unrelated").length, 1)
+    assert.deepEqual(query("SELECT * FROM unrelated WHERE id = 'orphan'"), [])
+
+    // An older CLI's clear leaves the cursors without an inputs table, so that pass has nothing to compare with.
+    query("DROP TABLE inputs")
+    query("UPDATE store_maintenance SET at = 0")
+    await scan()
+    assert.equal(query("SELECT 1 FROM unrelated").length, 1)
+
+    await workflowClient({ data }, null, { "clear-workflows": true }, () => {}).refresh()
+    assert.deepEqual(query("SELECT name FROM sqlite_master WHERE name IN ('unrelated', 'inputs')"), [])
+    assert.ok((await scan()).bytes > 1 << 20)
+    assert.equal(query("SELECT 1 FROM unrelated").length, 1)
+  })
+}

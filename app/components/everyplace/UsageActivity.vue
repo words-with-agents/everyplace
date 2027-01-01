@@ -63,7 +63,7 @@ const timing = (r: Ranked) => (r.avgMs == null ? "–" : formatDuration(r.avgMs)
           </ul>
         </section>
 
-        <template v-for="(section, index) in sections" :key="section.title">
+        <template v-for="(section, index) in sections" :key="section.title" v-memo="[section, expanded.includes(section.title)]">
           <section v-if="section.rows.length" class="space-y-2" :aria-labelledby="`usage-${index}`">
             <h2 :id="`usage-${index}`" class="text-sm font-medium">{{ section.title }}</h2>
             <ul class="divide-y divide-default text-sm">

@@ -11,6 +11,7 @@ import { readLine, saveOauth } from "./connection-setup.mjs"
 export const URL_LINE = /^(https?:\/\/\S+)\r?\n/m
 // Codex prints it in seconds. A cold start on a busy disk, or a slow service that it asks first, takes longer.
 const ADDRESS_MS = 90_000
+const ANSWER_MS = 10_000
 const OFFLINE = [["access_type", "offline"], ["prompt", "consent"]]
 
 /**
@@ -36,10 +37,15 @@ export function answer(pasted, redirect, state) {
   return url.searchParams.get("code") ? "code" : url.searchParams.has("error") ? "refused" : undefined
 }
 
-async function json(url, failure, init) {
-  const res = await fetch(url, { redirect: "error", ...init, headers: { accept: "application/json", ...init?.headers } })
-  if (!res.ok) throw new Error(`${failure} (HTTP ${res.status}).`)
-  return res.json()
+/** One request to the service, with its JSON when it succeeds. The limit covers the body too. */
+async function ask(url, init) {
+  try {
+    const res = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(ANSWER_MS), ...init })
+    return { ok: res.ok, status: res.status, data: res.ok ? await res.json() : undefined }
+  } catch (error) {
+    if (error.name !== "TimeoutError") throw error
+    throw new Error(`${new URL(url).host} did not answer in ${ANSWER_MS / 1000} seconds, so the sign-in stopped. Check that the service is up, then run the command again.`)
+  }
 }
 
 const freePort = () => new Promise((resolve, reject) => {
@@ -68,17 +74,17 @@ async function registerClient(key, serverUrl, home) {
   if (needsClient(serverUrl)) return
   const { origin, pathname } = new URL(serverUrl)
   const metadata = origin + "/.well-known/oauth-protected-resource"
-  let resource = await fetch(metadata + (pathname === "/" ? "" : pathname), { redirect: "error" })
-  if (resource.status === 404 && pathname !== "/") resource = await fetch(metadata, { redirect: "error" })
+  let resource = await ask(metadata + (pathname === "/" ? "" : pathname))
+  if (resource.status === 404 && pathname !== "/") resource = await ask(metadata)
   if (!resource.ok) return
-  const issuer = new URL((await resource.json()).authorization_servers?.[0] ?? origin)
-  const server = await fetch(new URL(`/.well-known/oauth-authorization-server${issuer.pathname.replace(/\/$/, "")}`, issuer), { redirect: "error" })
-  const registration = server.ok ? (await server.json()).registration_endpoint : undefined
+  const issuer = new URL(resource.data.authorization_servers?.[0] ?? origin)
+  const server = await ask(new URL(`/.well-known/oauth-authorization-server${issuer.pathname.replace(/\/$/, "")}`, issuer))
+  const registration = server.data?.registration_endpoint
   if (!registration) return
   const callback = `http://127.0.0.1:${await freePort()}/callback`
-  const client = await json(registration, `${origin} refused to register Everyplace for ${key}`, {
+  const client = await ask(registration, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { accept: "application/json", "content-type": "application/json" },
     body: JSON.stringify({
       client_name: "Everyplace",
       redirect_uris: [callback, `${callback}/${callbackId(serverUrl)}`],
@@ -87,7 +93,8 @@ async function registerClient(key, serverUrl, home) {
       response_types: ["code"],
     }),
   })
-  saveOauth(home, key, serverUrl, { client_id: client.client_id, callback_url: callback })
+  if (!client.ok) throw new Error(`${origin} refused to register Everyplace for ${key} (HTTP ${client.status}).`)
+  saveOauth(home, key, serverUrl, { client_id: client.data.client_id, callback_url: callback })
   return callback
 }
 

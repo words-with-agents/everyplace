@@ -2215,10 +2215,11 @@ export async function setShareSessions(db: Db, userId: string, enabled: boolean,
 
 /** `everyplace link on|off`: the computer token stands for its owner. */
 export async function deviceShareSessions(db: Db, authorization: string | null | undefined, enabled?: boolean) {
-  const [row] = await db.select({ machineId: everyplaceMachines.id, userId: everyplaceWorkspaces.userId, enabled: everyplaceWorkspaces.shareSessions }).from(everyplaceMachines)
+  const [row] = await db.select({ machineId: everyplaceMachines.id, userId: everyplaceWorkspaces.userId, skillsOnly: everyplaceMachines.skillsOnly, enabled: everyplaceWorkspaces.shareSessions }).from(everyplaceMachines)
     .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, everyplaceMachines.workspaceId))
     .where(await machineWhere(authorization))
   if (!row) throw new HTTPError({ status: 401, message: "This computer was removed. Pair it again." })
+  if (enabled !== undefined && row.skillsOnly) throw new HTTPError({ status: 403, message: "This computer syncs skills only." })
   return enabled === undefined ? { enabled: row.enabled } : setShareSessions(db, row.userId, enabled, `machine:${row.machineId}`)
 }
 

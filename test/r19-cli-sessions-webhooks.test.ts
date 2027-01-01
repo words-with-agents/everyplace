@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
+import fsSync, { mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import fs from "node:fs/promises"
 import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
@@ -36,9 +36,10 @@ async function setup(t: TestContext, old = false) {
 
 test("missing ids refresh each provider once per list, preserving duplicates and validating old hits", async t => {
   const { sessions, claude, codex } = await setup(t, true)
-  const stats = t.mock.method(fs, "stat")
+  // A listing stats synchronously in batches, a lookup of one id asynchronously.
+  const stats = [t.mock.method(fs, "stat"), t.mock.method(fsSync, "statSync")]
   syncBuiltinESMExports()
-  const probes = (path: string) => stats.mock.calls.filter(call => call.arguments[0] === path).length
+  const probes = (path: string) => stats.flatMap(stat => stat.mock.calls as { arguments: unknown[] }[]).filter(call => call.arguments[0] === path).length
   const other = `codex:${CODEX_ID}`
   const misses = Array.from({ length: 30 }, (_, i) => `${i % 2 ? "claude" : "codex"}:missing-${i}`)
   const list = async () => (await sessions.list({ ids: [id, ...misses, other, id, ...misses.slice(0, 2)] })).sessions.map((s: { id: string }) => s.id)

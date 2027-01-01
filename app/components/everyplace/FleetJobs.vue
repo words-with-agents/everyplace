@@ -71,6 +71,21 @@ const usage = computed(() => jobUsage(scopedHistory.value, lane.value, today.val
 const projects = computed(() => scopedHistory.value.flatMap(r => r.projects.map(p => ({ ...p, machine: name(r.machineId) })))
   .sort((a, b) => b.runMs - a.runMs).slice(0, 10))
 const elapsed = (start: number) => formatDuration(Math.max(0, liveNow.value - start))
+function remaining(job: MachineJobs["queue"][number]) {
+  const left = job.startedAt && job.estimateMs ? job.startedAt + job.estimateMs - liveNow.value : 0
+  return left > 0 ? formatDuration(left) : ""
+}
+const QUEUE_ROWS = 50
+const allJobs = ref(false)
+watch([scopeId, () => props.workspace.id], () => { allJobs.value = false })
+const shownQueue = computed(() => allJobs.value ? queue.value : queue.value.slice(0, QUEUE_ROWS))
+const queueList = useTemplateRef("queueList")
+async function showAllJobs() {
+  allJobs.value = true
+  await nextTick()
+  // The button that had the focus is gone, so continue at the first new row.
+  queueList.value?.querySelectorAll<HTMLElement>("[tabindex]")[QUEUE_ROWS]?.focus()
+}
 </script>
 
 <template>
@@ -97,20 +112,22 @@ const elapsed = (start: number) => formatDuration(Math.max(0, liveNow.value - st
           </span>
         </h2>
         <p v-if="fresh.length && !queue.length" class="py-2 text-muted">No jobs running or queued.</p>
-        <div v-for="job in queue" :key="job.key" class="flex items-center justify-between gap-3 border-b border-default py-2.5 last:border-b-0" @mouseenter="active = job.key" @mouseleave="active = undefined">
-          <div class="min-w-0">
-            <p class="truncate font-medium">{{ job.project }}</p>
-            <p class="text-xs wrap-anywhere text-muted">{{ job.machine }} · {{ job.lane }}{{ job.remote ? ' · remote' : '' }}</p>
-          </div>
-          <div class="shrink-0 text-right">
-            <p>{{ job.startedAt ? 'Running' : 'Queued' }} · {{ elapsed(job.startedAt ?? job.submittedAt) }}</p>
-            <p v-if="job.startedAt" class="text-xs text-muted">Waited {{ formatDuration(job.startedAt - job.submittedAt) }}</p>
-            <p v-if="job.startedAt && job.estimateMs && job.startedAt + job.estimateMs > liveNow" class="text-xs text-muted">
-              About {{ formatDuration(job.startedAt + job.estimateMs - liveNow) }} left
-            </p>
-            <p v-else-if="job.estimateMs" class="text-xs text-muted">Est. run {{ formatDuration(job.estimateMs) }}</p>
+        <div ref="queueList">
+          <div v-for="job in shownQueue" :key="job.key" v-memo="[job, elapsed(job.startedAt ?? job.submittedAt), remaining(job)]" tabindex="-1"
+            class="flex items-center justify-between gap-3 border-b border-default py-2.5 last:border-b-0" @mouseenter="active = job.key" @mouseleave="active = undefined">
+            <div class="min-w-0">
+              <p class="truncate font-medium">{{ job.project }}</p>
+              <p class="text-xs wrap-anywhere text-muted">{{ job.machine }} · {{ job.lane }}{{ job.remote ? ' · remote' : '' }}</p>
+            </div>
+            <div class="shrink-0 text-right">
+              <p>{{ job.startedAt ? 'Running' : 'Queued' }} · {{ elapsed(job.startedAt ?? job.submittedAt) }}</p>
+              <p v-if="job.startedAt" class="text-xs text-muted">Waited {{ formatDuration(job.startedAt - job.submittedAt) }}</p>
+              <p v-if="remaining(job)" class="text-xs text-muted">About {{ remaining(job) }} left</p>
+              <p v-else-if="job.estimateMs" class="text-xs text-muted">Est. run {{ formatDuration(job.estimateMs) }}</p>
+            </div>
           </div>
         </div>
+        <UiButton v-if="shownQueue.length < queue.length" class="mt-2" variant="ghost" icon="i-lucide-chevron-down" :label="`Show all ${queue.length} jobs`" @click="showAllJobs" />
         <p v-if="queue.length < liveCount" class="mt-2 text-xs text-muted">Showing the first 100 jobs per computer.</p>
       </section>
       <div class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">

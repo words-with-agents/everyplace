@@ -172,6 +172,11 @@ test("repo metadata and last commit come from the pinned repository after an ide
   for (const args of calls) assert.deepEqual(args.slice(0, 4), ["api", "--hostname", "github.com", "--method"])
 })
 
+test("a request with U+2028 and U+2029 inside a string is one request", async () => {
+  const { replies } = await session([{ ...rpc(1, "ping"), params: { _meta: { note: "before\u2028middle\u2029after" } } }])
+  assert.deepEqual(replies, [{ jsonrpc: "2.0", id: 1, result: {} }])
+})
+
 test("a different signed-in account is refused before any repository read", async () => {
   const { replies, calls, text } = await session([call(1, "github_repo"), call(2, "github_last_commit")], { user: "intruder" })
   for (const reply of replies) {

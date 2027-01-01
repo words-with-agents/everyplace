@@ -268,6 +268,22 @@ test("write rejection reasons mask quoted data before trimming and replacing lin
   assert.equal(refused("400"), null)
 })
 
+test("write rejection reasons mask e-mails from the start of each word", () => {
+  const masked = (text: string) => rejection({ isError: true, content: [{ type: "text", text: "400 " + text }] }).reason
+  assert.equal(masked("a@b@c.d"), "a@[email]")
+  assert.equal(masked("x,user@example.com"), "[email]")
+  assert.equal(masked("ask ana@example.com or bo@example.org first"), "ask [email] or [email] first")
+})
+
+test("a long reason without spaces is masked without blocking the gateway", () => {
+  const ids = Array.from({ length: 20_000 }, (_, i) => "id" + i % 1000).join(",").padEnd(120_000, ",id7").slice(0, 120_000)
+  const started = performance.now()
+  const { reason } = rejection({ isError: true, content: [{ type: "text", text: "400 unknown ids: " + ids }] })
+  const elapsed = performance.now() - started
+  assert.match(reason, /^unknown ids: id0,id1,id2,.*…$/)
+  assert.ok(elapsed < 250, `took ${elapsed} ms`)
+})
+
 test("a write the tool refuses says it was rejected and why, without private data", async t => {
   const { home, env, run, setEndpoint } = fixture(t)
   Object.assign(env, { DOCS_AUTH: "oAuth" })
@@ -1228,6 +1244,18 @@ test("stdio server awaits parse-error writes in order under backpressure", async
     { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } },
     { jsonrpc: "2.0", id: 2, result: {} },
   ])
+})
+
+test("stdio server keeps U+2028 and U+2029 inside a request and its reply", async () => {
+  const input = new PassThrough()
+  const output = new PassThrough()
+  const text = "before\u2028middle\u2029after"
+  const tools = [{ name: "echo", inputSchema: { type: "object", properties: { text: {} } } }]
+  const served = serveTools(input, output, "echo", tools, async (_tool: object, args: object) => ({ result: args }), {})
+  input.end(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "echo", arguments: { text } } }) + "\r\n")
+  await served
+  assert.deepEqual(JSON.parse(String(output.read())), { jsonrpc: "2.0", id: 1, result: { text } })
+  for (const event of ["data", "end", "error"]) assert.equal(input.listenerCount(event), new PassThrough().listenerCount(event), event)
 })
 
 test("stdio server rejects a failed write without an uncaught stream error", async () => {

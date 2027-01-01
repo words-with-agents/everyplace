@@ -541,6 +541,39 @@ function extractMcpRecord(claude, row, p, event, mcpIds) {
   return null
 }
 
+function parseRow(text) {
+  const row = JSON.parse(text)
+  if (!isRecord(row)) throw new SyntaxError("Expected a transcript record.")
+  if (row.timestamp !== null && typeof row.timestamp === "object") throw new SyntaxError("Invalid transcript timestamp.")
+  if ((row.type === "session_meta" || row.type === "turn_context" || row.type === "response_item") && !isRecord(row.payload))
+    throw new SyntaxError("Expected a transcript payload.")
+  return row
+}
+
+// Smaller transcripts are cheap to read whole, so they keep no cursor.
+const UNRELATED_MIN_BYTES = 1 << 20
+const mentionsProject = (row, projects) => projects.has(row.cwd) || projects.has(row.payload?.cwd)
+
+// A transcript that never entered a selected project has no runs, so after one full read only its new lines
+// need checking. Returns null when a new line enters a project or looks wrong: the full read then decides what
+// to record or which error to throw.
+function resumeUnrelated(fd, stat, projects, buffer, cursor) {
+  if (cursor?.v !== CURSOR_VERSION || !verifyAnchor(fd, stat, cursor)) return null
+  let done
+  try {
+    done = readFd(fd, stat, cursor.offset, null, text => {
+      if (!text.trim()) return
+      const row = parseRow(text)
+      const badTurn = row.type === "event_msg" && row.payload?.type === "task_started" && row.payload.turn_id && typeof row.payload.turn_id !== "string"
+      if (mentionsProject(row, projects) || badTurn || (row.sessionId && typeof row.sessionId !== "string"))
+        throw new Error("Read the whole transcript.")
+    }, { strict: true, buffer })
+  } catch {
+    return null
+  }
+  return done === stat.size ? { v: CURSOR_VERSION, ...makeAnchor(fd, stat, done) } : null
+}
+
 // Replay from the start of the open turn (when verified) or from byte 0 so late
 // tool results join their original call without checkpointing prompts or outputs.
 function transcript(home, source, path, stat, projects, record, search, buffer, resumeOptions, projectHashes) {
@@ -551,6 +584,7 @@ function transcript(home, source, path, stat, projects, record, search, buffer, 
   let session, cwd, turn, pendingTurn
   let mcpIds = new Set()
   let openCheckpoint = null
+  let related = false
 
   let fd
   try {
@@ -561,6 +595,10 @@ function transcript(home, source, path, stat, projects, record, search, buffer, 
   }
 
   try {
+    if (!search && resumeOptions?.cursor) {
+      const cursor = resumeUnrelated(fd, stat, projects, buffer, resumeOptions.cursor)
+      if (cursor) return { cursor }
+    }
     let startOffset = 0
     const prevCursor = search && resumeOptions?.cursor && !resumeOptions.cursor.skipped ? resumeOptions.cursor : null
     if (prevCursor) {
@@ -622,12 +660,9 @@ function transcript(home, source, path, stat, projects, record, search, buffer, 
 
       context.lineIndex++
       if (!text.trim()) return
-      const row = JSON.parse(text)
-      if (!isRecord(row)) throw new SyntaxError("Expected a transcript record.")
-      if (row.timestamp !== null && typeof row.timestamp === "object") throw new SyntaxError("Invalid transcript timestamp.")
+      const row = parseRow(text)
       const p = row.payload
-      if ((row.type === "session_meta" || row.type === "turn_context" || row.type === "response_item") && !isRecord(p))
-        throw new SyntaxError("Expected a transcript payload.")
+      if (!search && !related) related = mentionsProject(row, projects)
       const event = row.type === "event_msg" && p
       if (claude) {
         if (row.forkedFrom) return
@@ -758,6 +793,8 @@ function transcript(home, source, path, stat, projects, record, search, buffer, 
     }
     flush()
     if (!search && done !== stat.size) throw new Error("A workflow transcript is incomplete. Retry after it finishes writing.")
+    if (!search && !related && stat.size >= UNRELATED_MIN_BYTES && typeof session === "string" && session)
+      return { cursor: { v: CURSOR_VERSION, ...makeAnchor(fd, stat, done) } }
     return search && resumeOptions ? { cursor: nextCursor } : undefined
   } finally {
     closeSync(fd)
@@ -1000,7 +1037,7 @@ export function scanTranscripts(home, source, projects, visit, archived, { searc
             return
           }
         }
-        const fullOpts = resumeOptions ? { onFull: resumeOptions.onFull } : undefined
+        const fullOpts = search && resumeOptions ? { onFull: resumeOptions.onFull } : resumeOptions
         return transcript(home, source, path, stat, projects, record, search, sharedBuf, fullOpts, projectHashes)
       })
     }

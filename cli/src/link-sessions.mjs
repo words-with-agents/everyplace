@@ -1,4 +1,4 @@
-import { readdirSync, realpathSync, watch } from "node:fs"
+import { readdirSync, realpathSync, statSync, watch } from "node:fs"
 import { open, readdir, readFile, stat } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
 import { createSource, listSourceSessions, readSourceSessionTail } from "@agntn/sessions"
@@ -21,6 +21,7 @@ const TAIL_CACHE_MAX = 48
 const OLD_SUMMARY_MAX = 256
 const FULL_SWEEP_MS = 5 * 60_000 // periodic full re-stat catches >7d sessions resumed in place
 const FS_CONCURRENCY = 16
+const STAT_BATCH = 256 // stats between two turns of the event loop
 const HEAD_CHUNK = 64 * 1024
 const SCAN_CHUNK = 64 * 1024
 const GUARD_BYTES = 64
@@ -50,6 +51,21 @@ function oncePerTool(toolFiles, tool, load) {
     toolFiles?.set(tool, pending)
   }
   return pending
+}
+
+/** Stats every path in order, undefined for an absent one. A sweep of thousands costs far less CPU this way than through the thread pool. */
+async function statAll(paths, skipped) {
+  const missing = absent(skipped)
+  const stats = []
+  for (const path of paths) {
+    try {
+      stats.push(statSync(path))
+    } catch (error) {
+      stats.push(missing(error))
+    }
+    if (stats.length % STAT_BATCH === 0) await new Promise(resolve => setImmediate(resolve))
+  }
+  return stats
 }
 
 /**
@@ -98,7 +114,7 @@ export function createClaudeFiles(projectsDirs, { fullSweepMs = FULL_SWEEP_MS, c
       }
     }
 
-    const dirStats = await mapConcurrent(projDirs, FS_CONCURRENCY, dir => stat(dir).catch(absent(skipped)))
+    const dirStats = await statAll(projDirs, skipped)
     const dirsToRead = []
     for (let i = 0; i < projDirs.length; i++) {
       const dir = projDirs[i]
@@ -160,10 +176,8 @@ export function createClaudeFiles(projectsDirs, { fullSweepMs = FULL_SWEEP_MS, c
         if (fullSweep || !info || info.mtime >= since) toStat.push([dir, cached.files, name, join(dir, name)])
       }
     }
-    const [fileStats, rootStats] = await Promise.all([
-      mapConcurrent(toStat, FS_CONCURRENCY, ([, , , path]) => stat(path).catch(absent(skipped))),
-      rootFiles.length ? mapConcurrent(rootFiles, FS_CONCURRENCY, path => stat(path).catch(absent(skipped))) : [],
-    ])
+    const fileStats = await statAll(toStat.map(([, , , path]) => path), skipped)
+    const rootStats = await statAll(rootFiles, skipped)
     for (let i = 0; i < toStat.length; i++) {
       const [dir, map, name, path] = toStat[i]
       const info = fileStats[i]
@@ -313,7 +327,7 @@ export function createCodexFiles(sessionsDirs, { fullSweepMs = FULL_SWEEP_MS, cl
       }
       if (toCheck.length === 0) break
 
-      const stats = await mapConcurrent(toCheck, FS_CONCURRENCY, node => stat(node.dir).catch(absent(skipped)))
+      const stats = await statAll(toCheck.map(node => node.dir), skipped)
       const toRead = []
       const nextLevel = []
       for (let i = 0; i < toCheck.length; i++) {
@@ -426,7 +440,7 @@ export function createCodexFiles(sessionsDirs, { fullSweepMs = FULL_SWEEP_MS, cl
         }
       }
     }
-    const fileStats = await mapConcurrent(toStat, FS_CONCURRENCY, ([, , , path]) => stat(path).catch(absent(skipped)))
+    const fileStats = await statAll(toStat.map(([, , , path]) => path), skipped)
     for (let i = 0; i < toStat.length; i++) {
       const [, map, name, path, info] = toStat[i]
       const st = fileStats[i]
@@ -1479,19 +1493,20 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
       }).catch(error => logger.warn({ link: { event: "session_read_failed", message: error.message } }))
       return w.chain
     }
-    const take = (read) => {
+    const take = (read, reset = read.restarted) => {
       w.position = read.position
-      const shaped = read.messages.map(shapeMessage)
-      if (read.restarted) {
-        w.recent = shaped.slice(-RECENT)
+      if (reset) {
+        w.recent = read.messages.slice(-RECENT).map(shapeMessage)
         events.append(topic, { type: "reset", messages: w.recent })
-        return
+        return w.recent
       }
+      const shaped = read.messages.map(shapeMessage)
       for (const message of shaped) {
         const [trace] = [...w.turns].map(turn => turn.see(message)).filter(Boolean)
         events.append(topic, { type: "message", message }, trace && { trace })
       }
       w.recent &&= [...w.recent, ...shaped].slice(-RECENT)
+      return shaped
     }
     /**
      * Reads the transcript from the top for a watcher that started at its end. The transcript can
@@ -1517,20 +1532,28 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
       // A transcript watched before is read from where that watcher stopped. One rewritten since then reads from the top.
       const last = positions.get(found.path)
       const kept = last && (following || last.recent) ? last : undefined
+      // A viewer can resume even at sequence zero, just after the first snapshot.
+      const replay = events.head(topic) > 0 || last?.recent !== undefined
       // A turn's first watcher starts at the end, unless the file changed since `since`: those messages are the turn's to see.
       const quiet = async () => following.since === undefined || (await stat(found.path)).mtimeMs < following.since
-      const end = !kept && following && await quiet()
+      const end = !kept && !replay && following && await quiet()
       const read = kept
         ? await found.source.resume(found.path, { position: kept.position })
         : end
           ? await found.source.resume(found.path, { from: "end" })
           : await readRecent(found.tool, found.source, found.path, RECENT)
-      w.fresh = read.messages.slice(-RECENT).map(shapeMessage)
-      w.position = read.position
-      w.recent = kept && !read.restarted ? kept.recent && [...kept.recent, ...w.fresh].slice(-RECENT) : end ? undefined : w.fresh
+      if (w.stopped) return false
+      // Resuming devices read the event log without asking for a snapshot.
+      if (replay) {
+        w.recent = kept?.recent
+        w.fresh = take(read, !kept || read.restarted).slice(-RECENT)
+      } else {
+        w.fresh = read.messages.slice(-RECENT).map(shapeMessage)
+        w.position = read.position
+        w.recent = end || (kept && !read.restarted) ? undefined : w.fresh
+      }
       remember(found.path, w)
       w.chain = Promise.resolve()
-      if (w.stopped) return false
       let debounce
       w.pull = () => queue(found.path, async () => take(await found.source.resume(found.path, { position: w.position })))
       w.hydrate = () => queue(found.path, () => whole(found.tool, found.source, found.path))

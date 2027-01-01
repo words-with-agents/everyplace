@@ -185,3 +185,41 @@ test("skillFields caches more than 512 distinct skills without reparsing on subs
   }
   assert.equal(keyAdds, 0, "all 1,000 warmed skills should hit fieldCache without reparsing")
 })
+
+test("trailing blanks are trimmed from plain values, before comments and in long headers", () => {
+  const fields = (header: string) => skillFields(`---\n${header}\n---\nBody`)
+  for (const [value, expected] of [
+    ["Check a page", "Check a page"],
+    ["Check a page  \t ", "Check a page"],
+    ["Check a page \t # note", "Check a page"],
+    ["Check a page\t# note  ", "Check a page"],
+    ["Check  \t a page", "Check  \t a page"],
+    ["Check a#b  ", "Check a#b"],
+    ["Check a page\u00A0", "Check a page\u00A0"],
+    ["\"Check a page\" \t", "Check a page"],
+    ["  # note", ""],
+    [" \t ", ""],
+  ] as const) {
+    const { name, description } = fields(`name: review \t\ndescription: ${value}`)
+    assert.deepEqual([name, description], ["review", expected], JSON.stringify(value))
+    // The same line in a 250 KB header, with blanks inside, at the end and before a comment.
+    const blanks = " \t".repeat(125_000)
+    for (const license of [`a${blanks}b`, `a${blanks}`, `a${blanks}# note`]) {
+      const long = fields(`name: review\ndescription: ${value}\nlicense: ${license}`)
+      assert.deepEqual([long.name, long.description], ["review", expected])
+    }
+  }
+})
+
+test("a 250 KB run of blanks costs about the same as 250 KB of text", () => {
+  const time = (fill: string) => {
+    const body = `---\nname: review\ndescription: Check a page\nlicense: a${fill.repeat(250 * 1024)}b\n---\nBody`
+    const start = performance.now()
+    assert.equal(skillFields(body).description, "Check a page")
+    return performance.now() - start
+  }
+  time("x")
+  // Quadratic trimming takes tens of seconds here, so the margin allows for a busy computer.
+  const elapsed = time(" ")
+  assert.ok(elapsed < 1000, `took ${elapsed} ms`)
+})

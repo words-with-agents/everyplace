@@ -135,9 +135,13 @@ function update(folder, write, read, connection) {
       state.schemaReady = true
     }
     // runs, days, day_summaries (one cached summary per day), limitation_days (and limitations, by cascade) and limitation_day_summaries (one cached summary per day) already age out with the 90-day window below; meta, inputs and grants are state.
+    // unrelated follows inputs. An older CLI removes an input without its cursor, so the hourly pass removes those.
     const now = Date.now()
     if (state.maintainAt === undefined || now - state.maintainAt >= MAINTAIN_EVERY_MS) {
-      maintain(db, { name: "workflows", now })
+      const budgets = hasTable(db, "unrelated") && hasTable(db, "inputs")
+        ? [{ table: "unrelated", where: "id NOT IN (SELECT id FROM inputs)" }]
+        : []
+      maintain(db, { name: "workflows", now, budgets })
       state.maintainAt = now
     }
     db.exec("BEGIN IMMEDIATE")
@@ -208,7 +212,8 @@ function readDays(db, { from = firstDay(), to = utcDay(Date.now()) } = {}, serve
   const name = server && JSON.stringify(server)
   return days.map(({ day, updated, summary }) => {
     if (summary !== null) {
-      const parsed = JSON.parse(summary)
+      // JSON.stringify wrote the summary, so a server it lists appears in exactly this encoding.
+      const parsed = name && !summary.includes(name) ? [] : JSON.parse(summary)
       return { day, complete: true, updatedAt: updated, rows: server ? parsed.filter(row => row.server === server) : parsed }
     }
     // Use the day index so only one day of raw evidence stays in memory.
@@ -239,8 +244,8 @@ function readSnapshot(folder, read) {
   }
 }
 
-export function workflowDays(folder, range) {
-  return readSnapshot(folder, db => readDays(db, range))
+export function workflowDays(folder, range, server) {
+  return readSnapshot(folder, db => readDays(db, range, server))
 }
 
 export function forgetLimitations(where, config, disconnect) {
@@ -479,11 +484,11 @@ export function workflowClient(where, config, values, checkPairing, send) {
     if (values["clear-workflows"]) {
       close()
       return update(folder, db => {
-        db.exec("DELETE FROM runs; DELETE FROM day_summaries; DELETE FROM meta WHERE key != 'limitationSync'; DROP TABLE IF EXISTS inputs; DROP TABLE IF EXISTS grants")
+        db.exec("DELETE FROM runs; DELETE FROM day_summaries; DELETE FROM meta WHERE key != 'limitationSync'; DROP TABLE IF EXISTS inputs; DROP TABLE IF EXISTS grants; DROP TABLE IF EXISTS unrelated")
         handles.delete(db)
       }, readCachedDays)
     }
-    if (!sources.size && !share) return workflowDays(folder)
+    if (!sources.size && !share) return workflowDays(folder, workflowWindow()) // the report covers these days, sharing needs all of them
     try {
       return update(folder, (db, hash, save) => collect(db, hash, save, where.home, sources, projects, tools, share, sourcesMod), readCachedDays)
     } catch (error) {
@@ -520,7 +525,7 @@ export function workflowClient(where, config, values, checkPairing, send) {
     },
     report(name, query) {
       checkPairing()
-      return workflowReport(name, workflowDays(folder, workflowWindow(query?.days)), query)
+      return workflowReport(name, workflowDays(folder, workflowWindow(query?.days), query?.server), query)
     },
     async saveReport(report) {
       const sharing = update(folder, db => {
@@ -577,10 +582,14 @@ function collect(db, hash, save, home, sources, projects, tools, sharing, source
   db.exec(`
     CREATE TABLE IF NOT EXISTS inputs(id TEXT PRIMARY KEY, source TEXT NOT NULL, stamp TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS grants(source TEXT PRIMARY KEY, scope TEXT NOT NULL);
+    -- Where to resume a transcript of 1 MiB or more that never entered a selected project. At most one row per input,
+    -- overwritten as the file grows and removed with its input, when the file enters a project, or by --clear-workflows.
+    CREATE TABLE IF NOT EXISTS unrelated(id TEXT PRIMARY KEY, scope TEXT NOT NULL, cursor TEXT NOT NULL);
     CREATE TEMP TABLE seen(id TEXT PRIMARY KEY);
   `)
   const scope = [...projects, ...tools].map(name => hash(name)).sort()
   const scopeSet = new Set(scope)
+  const scopeHash = hash(JSON.stringify(scope))
   for (const { source, scope: previous } of db.prepare("SELECT * FROM grants").all()) {
     if (!sources.has(source) && !sharing) continue
     if (!sources.has(source) || JSON.parse(previous).some(key => !scopeSet.has(key)))
@@ -593,6 +602,9 @@ function collect(db, hash, save, home, sources, projects, tools, sharing, source
   const seen = db.prepare("INSERT INTO seen VALUES (?)")
   const remove = db.prepare("DELETE FROM runs WHERE origin = ?")
   const dropInputs = db.prepare("DELETE FROM inputs WHERE source = ? AND id NOT IN (SELECT id FROM seen) RETURNING id")
+  const unrelated = db.prepare("SELECT cursor FROM unrelated WHERE id = ? AND scope = ?")
+  const keepUnrelated = db.prepare("INSERT OR REPLACE INTO unrelated VALUES (?, ?, ?)")
+  const forgetUnrelated = db.prepare("DELETE FROM unrelated WHERE id = ?")
   const dropped = []
   const trusted = (server, tool) => tools.has(server + "." + tool) && safe(server, tool)
   for (const source of sources) {
@@ -603,11 +615,14 @@ function collect(db, hash, save, home, sources, projects, tools, sharing, source
       const next = hash(JSON.stringify(inputs))
       if (stamp.get(id)?.stamp === next) return
       remove.run(id)
-      read(input => {
+      const saved = unrelated.get(id, scopeHash)?.cursor
+      const result = read(input => {
         const steps = input.steps.filter(step => trusted(step.server, step.tool))
         if (!steps.length && (!input.prompt || input.steps.length)) return
         save({ ...input, eventId: hash(id, input.eventId), steps, trusted }, id)
-      })
+      }, { cursor: saved && JSON.parse(saved) })
+      if (result?.cursor) keepUnrelated.run(id, scopeHash, JSON.stringify(result.cursor))
+      else forgetUnrelated.run(id)
       remember.run(id, source, next)
     }
     if (source === "t3") scanT3(home, projects, visit)
@@ -621,6 +636,8 @@ function collect(db, hash, save, home, sources, projects, tools, sharing, source
   }
   // An unreadable source aborts the transaction before any day can be retracted.
   if (dropped.length) {
-    db.prepare("DELETE FROM runs WHERE origin IN (SELECT value FROM json_each(?))").run(JSON.stringify(dropped))
+    const ids = JSON.stringify(dropped)
+    db.prepare("DELETE FROM runs WHERE origin IN (SELECT value FROM json_each(?))").run(ids)
+    db.prepare("DELETE FROM unrelated WHERE id IN (SELECT value FROM json_each(?))").run(ids)
   }
 }

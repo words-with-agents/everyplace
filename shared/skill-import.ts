@@ -3,6 +3,7 @@
 // while streaming tar entries directly without buffering the unpacked archive.
 import { skillFields } from "./skill-fields.ts"
 import { skillSlug } from "./skill-slug.ts"
+import { trimEndChars } from "./trim-end.ts"
 
 export { skillSlug }
 
@@ -640,7 +641,7 @@ export async function untar(data: ArchiveInput, keep: (path: string) => boolean,
           if (chunk.byteLength - offset >= pad) offset += pad
           else await skipSlow(pad)
         }
-        nextLongName = headerDecoder.decode(payload).replace(/\0+$/, "")
+        nextLongName = trimEndChars(headerDecoder.decode(payload), "\0")
         continue
       }
 

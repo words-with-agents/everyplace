@@ -320,36 +320,45 @@ export async function link(argv, { where, env, siteOrigin, log, share }) {
 
 /**
  * Wait for a successful sync before hosting, then follow the shared policy.
- * A host that already runs elsewhere is skipped quietly; any other failure logs one line per message and never throws.
+ * A host that already runs elsewhere is skipped quietly; any other failed start logs one line per message and never throws.
+ * sync --watch does not wait for a tick, so one that comes while another works joins it, and `close` waits for it.
  */
 export function linkHost({ where, env, siteOrigin, log, start = startLink }) {
   const quiet = { info() {}, warn() {} }
+  const allowed = () => !closed && where.sessionPolicyKnown && linkEnabled(where)
   let running
-  let starting
+  let working
+  let closed = false
   let lastError
+  const stop = async () => {
+    const stopping = running
+    running = undefined
+    await stopping?.close()
+  }
+  async function follow() {
+    if (!allowed()) {
+      lastError = undefined
+      return stop()
+    }
+    if (running) return
+    try {
+      running = await start({ where, env, siteOrigin, logger: quiet })
+      lastError = undefined
+    } catch (error) {
+      if (error.message === ALREADY_RUNNING || error.message === lastError) return
+      lastError = error.message
+      log(`Session link is off for now: ${error.message}`)
+    }
+    // Sharing can be switched off, or the watcher can stop, while it starts.
+    if (!allowed()) await stop()
+  }
   return {
-    async tick() {
-      if (!where.sessionPolicyKnown || !linkEnabled(where)) {
-        const stopping = running
-        running = undefined
-        lastError = undefined
-        await stopping?.close()
-        return
-      }
-      if (running || starting) return
-      starting = start({ where, env, siteOrigin, logger: quiet })
-      try {
-        running = await starting
-        lastError = undefined
-      } catch (error) {
-        if (error.message === ALREADY_RUNNING || error.message === lastError) return
-        lastError = error.message
-        log(`Session link is off for now: ${error.message}`)
-      } finally {
-        starting = undefined
-      }
+    tick: () => working ??= follow().finally(() => { working = undefined }),
+    async close() {
+      closed = true
+      await working?.catch(() => {})
+      await stop()
     },
-    close: () => running?.close(),
   }
 }
 

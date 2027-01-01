@@ -429,7 +429,7 @@ test("jobUsage matches reference across empty, zero-count, multi-machine, and la
 test("FleetJobs groups dials by machine and validates active keys in O(1)", async t => {
   const code = compileSfc(
     "components/everyplace/FleetJobs.vue",
-    `import { computed, ref, watch } from "vue";\n`,
+    `import { computed, nextTick, ref, useTemplateRef, watch } from "vue";\n`,
     true,
   )
   const now = Date.UTC(2026, 11, 27, 10, 0, 0)
@@ -551,7 +551,7 @@ test("savedWorkflow handles CRLF, non-frontmatter, marker-in-body, unclosed fenc
 test("HistoryList caches all 1,440 minutes and local days with exact Intl parity and handles colons/newlines in actor and subject", async t => {
   const code = compileSfc(
     "components/everyplace/HistoryList.vue",
-    `import { computed, ref, shallowRef, watch } from "vue";\n`,
+    `import { computed, ref, shallowReactive, shallowRef, watch } from "vue";\n`,
   )
   const mod: { exports: { default?: vue.ComponentOptions } } = { exports: {} }
   const modules: Record<string, unknown> = {

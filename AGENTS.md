@@ -84,7 +84,7 @@ These hold for D1 and local SQLite alike. The profile's event history follows it
 | `teleproxy-history.sqlite` | hourly readings 90 days, daily summaries 2 years, reset and state events indefinitely, one baseline per retained account |
 | `claude-rotation.db` | cooldowns 7 days after they end, newest 10,000 session owners |
 | `usage/usage.db` | 2 years of events and daily rollups (`daily_summary`, `daily_tokens`, `daily_model_costs`) |
-| `workflows.db`, `*-shared.db` | 90 days of runs, limitations and daily rollups (`day_summaries`, `limitation_day_summaries`) |
+| `workflows.db`, `*-shared.db` | 90 days of runs, limitations and daily rollups (`day_summaries`, `limitation_day_summaries`). In `workflows.db`, `unrelated` keeps one resume cursor per transcript of 1 MiB or more outside the selected projects, overwritten as the file grows and removed with its `inputs` row, when the file enters a selected project, or by `--clear-workflows` |
 
 Tables that still expire activity by age (`computer_actions`, `computer_sessions`, usage counters, `workflow_days`, `limitation_days`, `direct_limitations`) are candidates for migration into the profile's event history. Don't add another table like them.
 

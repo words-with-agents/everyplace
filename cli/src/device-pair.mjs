@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises"
-import { UnreadableAnswer } from "./usage/failure.mjs"
+import { unreached, UnreadableAnswer } from "./usage/failure.mjs"
 
 // The client id and scope Better Auth stores for `everyplace pair`. shared/device-pairing.ts holds the server's copy.
 const CLIENT_ID = "everyplace-cli"
@@ -25,14 +25,24 @@ export async function startDevicePair({ server, skillsOnly, post, log, computer 
  */
 export async function waitForApproval({ server, deviceCode, name, skillsOnly, post, expiresIn = DEVICE_CODE_TTL_S, interval = DEVICE_POLL_INTERVAL_S, wait = sleep, now = Date.now }) {
   const deadline = now() + expiresIn * 1000
-  while (now() < deadline) {
-    const paired = await post(server, "/api/device/pair", { deviceCode, name, skillsOnly })
+  let lost
+  for (let remaining = deadline - now(); remaining > 0; remaining = deadline - now()) {
+    lost = undefined
+    // A poll the network dropped says nothing about the approval, so the next one asks again.
+    const signal = AbortSignal.timeout(Math.min(10_000, remaining))
+    const paired = await post(server, "/api/device/pair", { deviceCode, name, skillsOnly }, undefined, undefined, signal).catch((error) => {
+      if (!unreached(error)) throw error
+      lost = error
+      return { pending: true }
+    })
     if (paired?.pending !== true) {
       if (![paired?.token, paired?.machineId, paired?.workspaceId].every(value => typeof value === "string" && value.trim())) throw new UnreadableAnswer()
       return paired
     }
-    await wait(interval * 1000)
+    const delay = Math.min(interval * 1000, deadline - now())
+    if (delay > 0) await wait(delay)
   }
+  if (lost) throw new Error(`Could not reach ${server} to finish pairing (${lost.message}). Run everyplace pair again.`)
   throw new Error("Nobody approved this computer in time. Run everyplace pair again.")
 }
 

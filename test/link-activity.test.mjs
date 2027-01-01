@@ -209,6 +209,51 @@ test("a link that cannot start logs one line and never throws; one already servi
   assert.equal(lines.length, 1)
 })
 
+/** A host whose starts wait for the test, and what happened to them in order. */
+function slowHost(t) {
+  const { where, env, config, lines, log } = setup(t)
+  const events = []
+  const starts = []
+  const host = linkHost({ where, env, siteOrigin: "https://example.test", log, start: () => {
+    events.push("start")
+    const { promise, resolve, reject } = Promise.withResolvers()
+    starts.push({ reject, finish: () => resolve({ close: async () => events.push("closed") }) })
+    return promise
+  } })
+  return { where, config, lines, events, starts, host }
+}
+
+test("closing the host waits for a start in progress and then closes what it started", async (t) => {
+  const { events, starts, host } = slowHost(t)
+  const ticks = [host.tick(), host.tick()]
+  const closing = host.close().then(() => events.push("done"))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(events, ["start"])
+  starts[0].finish()
+  await Promise.all([...ticks, closing])
+  assert.deepEqual(events, ["start", "closed", "done"])
+  await host.tick()
+  assert.equal(starts.length, 1)
+})
+
+test("closing the host also waits for a start that fails", async (t) => {
+  const { lines, starts, host } = slowHost(t)
+  host.tick()
+  const closing = host.close()
+  starts[0].reject(new Error("no port"))
+  await closing
+  assert.deepEqual(lines, ["Session link is off for now: no port"])
+})
+
+test("sharing switched off while the host starts closes it without another tick", async (t) => {
+  const { where, config, events, starts, host } = slowHost(t)
+  const tick = host.tick()
+  saveSessionPolicy(where, config, { shareSessions: false })
+  starts[0].finish()
+  await tick
+  assert.deepEqual(events, ["start", "closed"])
+})
+
 test("browser activity routes a question back through the paired send connection", async (t) => {
   const { where, env, lines, log } = setup(t)
   env.PATH = process.env.PATH
