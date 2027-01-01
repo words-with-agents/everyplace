@@ -4,9 +4,9 @@ export const releases = [
     date: "2027-01-01",
     title: "Add a computer with one command",
     changes: [
-      "Open Computers, choose Add computer and copy the command under Manual. It pairs the computer, asks you to approve it in the browser and keeps it in sync while it runs. Run the same command again to resume. It needs Node.js 22.20 or newer. Pairing over Tailscale still takes two commands.",
+      "Open Computers and choose Add computer. Select Manual if you see tabs. Run the command on the new computer, then open the page it prints and approve pairing in your browser. The computer stays in sync while the command runs. Run the same command again to resume. It needs Node.js 22.20 or newer. Pairing over Tailscale still takes two commands.",
       "Plugins is now called Library and Workflows is now called Templates. Links, saved items and commands stay the same.",
-      "Share Claude Code and Codex hooks with every enrolled computer by adding _shared to agent-settings.json. Hooks run commands, so run everyplace settings enable again on each computer after a change. You can also set a minimum number of days of agent history to keep.",
+      "Share Claude Code and Codex hooks with every enrolled computer by adding _shared to agent-settings.json. Hooks run commands, so review each change to _shared before running everyplace settings enable <profile> again on each computer. Use the settings profile name for that computer. You can also set a minimum number of days of agent history to keep.",
       "Repeat --repo in everyplace github to let agents read several repositories. They can also read issues, why a check failed and how long each Actions job took. Access stays read-only.",
     ],
   },
