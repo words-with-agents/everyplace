@@ -1,4 +1,4 @@
-import { UnsupportedFeatureError, type Payload, type Protocol, type TranslateOptions } from "../contract.ts"
+import { UnsupportedFeatureError, type Payload, type TranslateOptions } from "../contract.ts"
 import { decodeBase64, isRecord, records, reportUnknown } from "../fields.ts"
 import { REDACTED_PREFIX } from "./shared.ts"
 
@@ -26,18 +26,18 @@ const STATEFUL = ["previous_response_id", "conversation", "prompt"]
 type Role = "user" | "assistant"
 interface Turn { role: Role; content: Payload[] }
 
-export function request(payload: Payload, options: TranslateOptions = {}, target: Protocol = "messages"): Payload {
+export function request(payload: Payload, options: TranslateOptions = {}): Payload {
   const dropped = (path: string) => options.onDropped?.(path)
   reportUnknown(payload, KNOWN, "", options)
   for (const key of STATEFUL) if (payload[key] !== undefined && payload[key] !== null) throw new UnsupportedFeatureError(key)
   if (payload.background === true) throw new UnsupportedFeatureError("background")
 
   const maxTokens = typeof payload.max_output_tokens === "number" ? payload.max_output_tokens : options.maxTokens
-  if (target === "messages" && maxTokens === undefined) throw new UnsupportedFeatureError("max_output_tokens")
+  if (maxTokens === undefined) throw new UnsupportedFeatureError("max_output_tokens")
 
   const out: Payload = {}
   if (payload.model !== undefined) out.model = payload.model
-  if (maxTokens !== undefined) out.max_tokens = maxTokens
+  out.max_tokens = maxTokens
 
   const system: Payload[] = []
   if (typeof payload.instructions === "string" && payload.instructions.trim()) system.push({ type: "text", text: payload.instructions })
@@ -343,7 +343,7 @@ function convertToolChoice(choice: unknown): Payload | undefined {
   throw new UnsupportedFeatureError("tool_choice")
 }
 
-function convertReasoning(reasoning: unknown, maxTokens: number | undefined, options: TranslateOptions, outputConfig: Payload): Payload | undefined {
+function convertReasoning(reasoning: unknown, maxTokens: number, options: TranslateOptions, outputConfig: Payload): Payload | undefined {
   if (!isRecord(reasoning)) return undefined
   reportUnknown(reasoning, REASONING_CONFIG_KEYS, "reasoning", options)
   // Messages returns its own thinking summary and has no length setting for it.
@@ -357,7 +357,7 @@ function convertReasoning(reasoning: unknown, maxTokens: number | undefined, opt
     return { type: "adaptive" }
   }
   // The budget has to stay below max_tokens and at or above 1024.
-  const fitted = maxTokens === undefined ? budget : Math.min(budget, maxTokens - 1)
+  const fitted = Math.min(budget, maxTokens - 1)
   if (fitted < 1024) throw new UnsupportedFeatureError("reasoning.effort")
   return { type: "enabled", budget_tokens: fitted }
 }
