@@ -811,6 +811,8 @@ describe("multi-turn", () => {
               yield { type: deltaType, output_index: index, delta: `${index}-${i} `.padEnd(16, "x") }
             }
             yield { type: "response.output_item.done", output_index: index, item: { type } }
+            // Late deltas must not refill a lane the pump already drained.
+            yield { type: deltaType, output_index: index, delta: "x".repeat(128 * 1024).slice(1) }
           }
           bytes = await heap() - before
           yield { type: "response.completed", response: { output: [] } }

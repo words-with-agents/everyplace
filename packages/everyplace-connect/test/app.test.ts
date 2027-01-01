@@ -850,6 +850,39 @@ test("a changed answer during an aborted first claim replaces the original decis
   assert.deepEqual(body.events.map((event: { id: string }) => event.id), ["changed"])
 })
 
+test("an aborted read cannot release a later claim by the same listener in the same millisecond", async () => {
+  const controller = new AbortController()
+  const store = memoryStore()
+  const resume = Promise.withResolvers<void>()
+  let claims = 0
+  const app = createConnectApp({
+    authenticate: () => "ada",
+    store: {
+      ...store,
+      async update(owner, match, patch) {
+        if (patch.takenBy !== "one") return store.update(owner, match, patch)
+        if (++claims === 1) {
+          await resume.promise
+          return store.update(owner, match, patch)
+        }
+        const updated = await store.update(owner, match, patch)
+        await ack(app, { id: updated[0]!.id, status: "elsewhere", listener: "one" })
+        resume.resolve()
+        assert.equal((await delayed).status, 200)
+        controller.abort()
+        return updated
+      },
+    },
+  })
+  await read(app, { id: "two" })
+  await app.add(decision())
+  const delayed = read(app, { id: "one" })
+  await flush()
+  const request = new Request(`${ORIGIN}/api/agent/feed?id=one&after=0`, { signal: controller.signal })
+  assert.equal((await app.feed(request)).status, 204)
+  assert.equal((await read(app, { id: "two" })).status, 204)
+})
+
 test("the previous holder can still say elsewhere after a retry aborts", async () => {
   const controller = new AbortController()
   const store = memoryStore()

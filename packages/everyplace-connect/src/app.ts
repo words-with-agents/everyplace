@@ -174,7 +174,8 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
       .slice(0, FEED_PAGE)
     if (!page.length || signal.aborted) return []
     const ids = page.map((notice) => notice.id)
-    const taken = await store.update(owner, { ...due, ids }, { takenAt: now, takenBy: listener })
+    const claimId = randomId()
+    const taken = await store.update(owner, { ...due, ids }, { takenAt: now, takenBy: listener, claimId })
     if (signal.aborted && taken.length) {
       // An intervening elsewhere appends a decline and clears takenAt. Compare
       // against the declines returned atomically with the claim.
@@ -182,12 +183,12 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
       // Notices claimed together can restore the same holder and timestamp in one write.
       const batches = new Map<string, { ids: string[], patch: NoticePatch }>()
       // Release first claims first so the room notification names a new event when possible.
-      const first = { takenAt: RELEASED_FIRST, takenBy: null, cancelSupersededAt: now }
+      const first = { takenAt: RELEASED_FIRST, takenBy: null, claimId: null, cancelSupersededAt: now }
       batches.set(JSON.stringify(first), { ids: [], patch: first })
       for (const notice of taken) {
         const prior = previous.get(notice.id)
         const patch = prior && prior.takenAt != null && prior.takenAt > RELEASED_FIRST && prior.declined.length === notice.declined.length
-          ? { takenAt: prior.takenAt, takenBy: prior.takenBy ?? null }
+          ? { takenAt: prior.takenAt, takenBy: prior.takenBy ?? null, claimId: prior.claimId ?? null }
           : first
         const key = JSON.stringify(patch)
         const batch = batches.get(key)
@@ -199,7 +200,7 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
         if (!batch.ids.length) continue
         // Guard against a newer claim by the same listener.
         const released = await store.update(owner, {
-          ids: batch.ids, status: ["sent"], takenBy: listener, takenBefore: now,
+          ids: batch.ids, status: ["sent"], takenBy: listener, claimId,
         }, batch.patch)
         releasedId ??= released.find((notice) => notice.status === "sent")?.id
       }
@@ -221,7 +222,7 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
   async function elsewhere(notice: Notice, listener: string): Promise<NoticeStatus> {
     const { owner, id } = notice
     const declined = [...notice.declined, listener]
-    const [back] = await store.update(owner, { ids: [id], status: ["sent"], takenBy: listener }, { takenAt: null, takenBy: null, declined })
+    const [back] = await store.update(owner, { ids: [id], status: ["sent"], takenBy: listener }, { takenAt: null, takenBy: null, claimId: null, declined })
     if (!back) return notice.status
     const now = Date.now()
     const heard = await store.heard(owner, now)
@@ -338,7 +339,7 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
         }
         return answer(notice.status)
       }
-      const patch = { status, via, session, ackedAt: now, takenBy: null }
+      const patch = { status, via, session, ackedAt: now, takenBy: null, claimId: null }
       if (status === "delivered" && !session) {
         const [recorded] = await store.update(owner, { ids, kinds: KINDS_BUT_START, status: OPEN_STATUSES }, patch)
         if (recorded) return answer(recorded.status)

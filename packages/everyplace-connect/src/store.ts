@@ -27,6 +27,8 @@ export interface Notice extends NewNotice {
   /** When a listener last took it. Null when nobody holds it. */
   takenAt?: number | null
   takenBy?: string | null
+  /** One identifier per current claim, replaced on retry and cleared on release. */
+  claimId?: string | null
   /** Listeners that answered `elsewhere`. */
   declined: string[]
 }
@@ -35,7 +37,7 @@ export interface Notice extends NewNotice {
 export type NoticeRow = Omit<Notice, "seq">
 
 /** Fields `update` may change. `undefined` leaves a field as it is, `null` clears it. */
-export type NoticePatch = Partial<Pick<Notice, "status" | "via" | "session" | "ackedAt" | "takenAt" | "takenBy" | "declined">> & {
+export type NoticePatch = Partial<Pick<Notice, "status" | "via" | "session" | "ackedAt" | "takenAt" | "takenBy" | "claimId" | "declined">> & {
   /** On first-claim rollback, atomically cancel decisions with a newer answer for the same subject and session.
    * SQL stores should use CASE WHEN EXISTS in the release UPDATE, setting cancelled and ackedAt together. */
   cancelSupersededAt?: number
@@ -59,6 +61,7 @@ export interface Match {
   /** Nobody took it, or the last take was at or before this time. */
   takenBefore?: number
   takenBy?: string
+  claimId?: string
   createdSince?: number
   createdBefore?: number
   ackedBefore?: number
@@ -107,6 +110,7 @@ export function matches(notice: Notice, match: Match): boolean {
     equal(match.via, notice.via) &&
     equal(match.session, notice.session) &&
     equal(match.takenBy, notice.takenBy ?? undefined) &&
+    equal(match.claimId, notice.claimId ?? undefined) &&
     (!match.untaken || taken === null) &&
     (match.takenBefore === undefined || taken === null || taken <= match.takenBefore) &&
     (match.createdSince === undefined || notice.createdAt >= match.createdSince) &&
@@ -149,6 +153,7 @@ function applyPatch(notice: Notice, patch: NoticePatch): void {
   if (patch.ackedAt !== undefined) notice.ackedAt = patch.ackedAt
   if (patch.takenAt !== undefined) notice.takenAt = patch.takenAt
   if (patch.takenBy !== undefined) notice.takenBy = patch.takenBy
+  if (patch.claimId !== undefined) notice.claimId = patch.claimId
   if (patch.declined !== undefined) notice.declined = patch.declined.slice()
 }
 
