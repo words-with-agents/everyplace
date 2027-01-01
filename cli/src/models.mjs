@@ -100,15 +100,18 @@ function writeBundledCache(cacheFile, stamp, models) {
 }
 
 // One local snapshot per catalog, overwritten on refresh and removed when rules are disabled.
-function readSnapshot(file, settings) {
+function readSnapshot(file) {
   const saved = readCatalog(readText(file))
-  return saved?.configHash === hash(settings) && Number.isFinite(saved.checkedAt) && saved.checkedAt <= Date.now() + 5000 ? saved : undefined
+  if (typeof saved?.configHash !== "string" || !/^[a-f0-9]{64}$/.test(saved.configHash)) return
+  return Number.isFinite(saved.checkedAt) && saved.checkedAt <= Date.now() + 5000 ? saved : undefined
 }
 
 function providerState(home, snapshot, settings) {
   const cache = join(home, "models_cache.json")
   const local = stat(cache)
-  const saved = readSnapshot(snapshot, settings)
+  const saved = readSnapshot(snapshot)
+  // The native cache has no provider identity and may still belong to the previous configuration.
+  if (saved && saved.configHash !== hash(settings)) return { fresh: false }
   const native = local && (!saved || local.mtimeMs > saved.checkedAt)
   const source = native ? JSON.parse(readText(cache)) : saved
   const checkedAt = native ? local.mtimeMs : saved?.checkedAt
@@ -174,7 +177,7 @@ export async function refreshProviderModels({ home, agentEnv = {}, store, data }
       }
       models ??= source?.models
       if (readText(file) !== before) return
-      if (!models?.length) return { probeFailed: true, cacheStamp: fileStamp(cache).stamp }
+      if (!models?.length) return { probeFailed: true, configHash: hash(original.text), cacheStamp: fileStamp(cache).stamp }
       writeFile(snapshot, JSON.stringify({ configHash: hash(original.text), checkedAt: Date.now(), models }))
       return { refreshed: true }
     } finally {
@@ -191,7 +194,8 @@ export async function refreshProviderModels({ home, agentEnv = {}, store, data }
 function providerModels(home, snapshot, settings, prefetched, bundledCache) {
   const { source, fetchedAt, fresh } = providerState(home, snapshot, settings)
   if (fresh) return { models: source.models, fetchedAt }
-  if (prefetched?.probeFailed && !source?.models?.length && fileStamp(join(home, "models_cache.json")).stamp === prefetched.cacheStamp) {
+  if (prefetched?.probeFailed && prefetched.configHash === hash(settings) && !source?.models?.length
+    && fileStamp(join(home, "models_cache.json")).stamp === prefetched.cacheStamp) {
     throw new Error("No Codex catalog")
   }
 

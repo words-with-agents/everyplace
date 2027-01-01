@@ -479,6 +479,20 @@ test("a catalog edited while Codex runs stays untouched", async t => {
   assert.equal(spawns(), 2)
 })
 
+test("a provider switch retries a failed prefetch with an unchanged cache", async t => {
+  const { home, store, source, file } = setup(t)
+  const where = { home, store }
+  const spawns = countingCodex(t, home, [astra], `
+if (!fs.readFileSync(process.env.CODEX_HOME + "/config.toml", "utf8").includes("model_provider")) process.exit(1)
+`)
+  rmSync(source)
+  const prefetched = await refreshProviderModels(where, rules)
+  assert.equal(prefetched?.probeFailed, true)
+  writeFileSync(file, `model_provider = "other"\n${original}`)
+  assert.equal(syncModels(where, rules, prefetched).status, "applied")
+  assert.equal(spawns(), 2)
+})
+
 test("a provider switch after prefetch forces a new probe under the lock", async t => {
   const { home, store, source, file } = setup(t)
   const where = { home, store, agentEnv: {} }
@@ -486,6 +500,7 @@ test("a provider switch after prefetch forces a new probe under the lock", async
   rmSync(source)
   const prefetched = await refreshProviderModels(where, rules)
   assert.deepEqual(prefetched, { refreshed: true })
+  writeFileSync(source, JSON.stringify({ models: [sol] }))
   writeFileSync(file, `model_provider = "other"\n${original}`)
   assert.equal(syncModels(where, rules, prefetched).status, "applied")
   assert.equal(spawns(), 2)
