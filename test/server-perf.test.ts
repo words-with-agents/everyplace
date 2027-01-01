@@ -367,7 +367,7 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
   assert.equal(queries[0]!.includes('"items"."body"'), false)
   assert.equal(queries[0]!.includes('"items"."files"'), false)
 
-  // organizationDirectory, organization list/members, and installOrganizationSkill (3 RTTs on happy path)
+  // organizationDirectory, organization list/members, and installOrganizationSkill (1 batch after the membership lookup)
   const auth = testAuth(d1Like).as("owner")
   await createOrganization(auth.api, "owner", "acme")
   await organizationRequest(d1Like, auth, "owner", ws.id, {
@@ -389,7 +389,7 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
   resetCounts()
   const installed = await organizationRequest(d1Like, auth, "owner", ws.id, { action: "install", slug: "acme", name: "team-skill" }, { email: "owner@example.org", emailVerified: true })
   assert.equal((installed as { ok: boolean }).ok, true)
-  assert.equal(queries.length, 4) // 1 membership lookup + 3 install queries (original+release, insert grant returning, insert item returning)
+  assert.equal(queries.length, 4) // 1 membership lookup + 1 batch of 3 install statements (grant, item, what is installed)
 
   // Hosted MCP create_skill and set_computer_icon reuse loaded workspaces + caller.user (2 queries total each!)
   const handler = defineHandler(agentMcp(d1Like, {

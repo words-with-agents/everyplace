@@ -523,17 +523,23 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
         const grantId = item.grantId
         if (!grantId || (input.following && access.memberId != null)) throw forbidden()
         if (input.following && input.version !== original.version) throw stale()
-        const { name, version, body, files, digest } = await releaseAt(original.id, input.version)
+        const release = and(eq(releases.itemId, original.id), eq(releases.version, input.version))
         const [updated] = await writeWithAction(
-          () => db.update(items).set({ name, version, body, files, digest, following: input.following, updatedAt: Date.now() })
-            .where(and(eq(items.id, item.id), eq(items.grantId, grantId),
-              input.following ? sql`exists (select 1 from ${items} where id = ${original.id} and version = ${version})` : undefined))
+          () => db.update(items).set({
+            name: sql`${releases.name}`, version: input.version, body: sql`${releases.body}`, files: sql`${releases.files}`,
+            digest: sql`${releases.digest}`, following: input.following, updatedAt: Date.now(),
+          }).from(releases)
+            .where(and(release, eq(items.id, item.id), eq(items.grantId, grantId),
+              input.following ? sql`exists (select 1 from ${items} where id = ${original.id} and version = ${input.version})` : undefined))
             .returning({ id: items.id }),
           input,
           item.id,
           recordAction,
         )
-        if (!updated) throw stale()
+        if (!updated) {
+          const [exists] = await db.select({ version: releases.version }).from(releases).where(release)
+          throw exists ? stale() : missing()
+        }
         break
       }
       case "propose": {
