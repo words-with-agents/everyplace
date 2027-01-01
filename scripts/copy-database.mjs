@@ -47,30 +47,36 @@ function literal(value) {
   if (value === null) return "NULL"
   if (typeof value === "number" || typeof value === "bigint") return String(value)
   if (value instanceof Uint8Array) return `X'${Buffer.from(value).toString("hex")}'`
-  if (value.split("\0", NULS + 2).length > NULS + 1) {
-    // Quote the runs that save the most bytes. Each adds at most two
-    // concatenations, so the same expression depth budget applies.
-    const hex = text => `CAST(X'${Buffer.from(text).toString("hex")}' AS TEXT)`
-    const runs = []
-    for (const { 0: text, index } of value.matchAll(/[^\0]+/g)) {
-      // Interior runs also split one hex literal into two.
-      const edge = index === 0 || index + text.length === value.length
-      const overhead = edge ? 6 : 10 + hex("").length
-      const savings = Buffer.byteLength(text.replaceAll("'", "")) - overhead
-      if (savings > 0) runs.push({ index, text, savings })
-    }
-    const best = runs.sort((a, b) => b.savings - a.savings).slice(0, NULS)
-    const parts = []
-    let at = 0
-    for (const { index, text } of best.sort((a, b) => a.index - b.index)) {
-      if (at < index) parts.push(hex(value.slice(at, index)))
-      parts.push(literal(text))
-      at = index + text.length
-    }
-    if (at < value.length) parts.push(hex(value.slice(at)))
-    return parts.join(" || ")
+  const quoted = `'${value.replaceAll("'", "''")}'`
+  if (!value.includes("\0")) return quoted
+  const compact = compactLiteral(value)
+  if (value.split("\0", NULS + 2).length > NULS + 1) return compact
+  const expanded = quoted.replaceAll("\0", "' || char(0) || '")
+  return Buffer.byteLength(compact) < Buffer.byteLength(expanded) ? compact : expanded
+}
+
+function compactLiteral(value) {
+  // Quote the runs that save the most bytes. Each adds at most two
+  // concatenations, so the same expression depth budget applies.
+  const hex = text => `CAST(X'${Buffer.from(text).toString("hex")}' AS TEXT)`
+  const runs = []
+  for (const { 0: text, index } of value.matchAll(/[^\0]+/g)) {
+    // Interior runs also split one hex literal into two.
+    const edge = index === 0 || index + text.length === value.length
+    const overhead = edge ? 6 : 10 + hex("").length
+    const savings = Buffer.byteLength(text.replaceAll("'", "")) - overhead
+    if (savings > 0) runs.push({ index, text, savings })
   }
-  return `'${value.replaceAll("'", "''").replaceAll("\0", "' || char(0) || '")}'`
+  const best = runs.sort((a, b) => b.savings - a.savings).slice(0, NULS)
+  const parts = []
+  let at = 0
+  for (const { index, text } of best.sort((a, b) => a.index - b.index)) {
+    if (at < index) parts.push(hex(value.slice(at, index)))
+    parts.push(literal(text))
+    at = index + text.length
+  }
+  if (at < value.length) parts.push(hex(value.slice(at)))
+  return parts.join(" || ")
 }
 
 function* appendStatements(text, update) {

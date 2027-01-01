@@ -120,6 +120,7 @@ test("NUL-heavy keys and deferred references fit D1 expression limits", () => {
   add.run(null, "\0".repeat(41), null)
   add.run(null, "\0".repeat(46_000), null)
   add.run(null, "x".repeat(60_000) + "\0".repeat(41), null)
+  add.run(null, "x".repeat(99_500) + "\0".repeat(40), null)
   add.run(null, "\0".repeat(20) + "x".repeat(60_000) + "\0".repeat(21), null)
   add.run(null, ("\0" + "界".repeat(200)).repeat(100), null)
   add.run(null, "\0".repeat(41) + "it's 🧭".repeat(8_000), null)
