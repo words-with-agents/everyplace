@@ -77,11 +77,13 @@ export function claudeServers(home, show, problems, env, checkPortable) {
   }
   return scopes.flatMap(([scope, servers]) =>
     Object.entries(servers ?? {}).flatMap(([name, server]) => {
-      if (!isRecord(server)) {
-        problems.push(`${show ? show(file) : "Claude MCP configuration"} has an invalid MCP server`)
-        return []
+      try {
+        if (isRecord(server)) return [describeServer("claude-code", scope, name, server, checkPortable)]
+      } catch {
+        // A malformed nested value can fail string conversion.
       }
-      return [describeServer("claude-code", scope, name, server, checkPortable)]
+      problems.push(`${show ? show(file) : "Claude MCP configuration"} has an invalid MCP server`)
+      return []
     }),
   )
 }

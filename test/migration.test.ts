@@ -638,7 +638,7 @@ test("one malformed Claude MCP entry is reported and the other servers are still
   const expected = await inventory()
   assert.deepEqual(doctorMcp(home).claude, { configured: 4, executor: 1 })
   for (const scope of [config, config.projects[join(home, "repo")]]) {
-    for (const bad of [null, 42, "text", []]) {
+    for (const bad of [null, 42, "text", [], { env: { TOKEN: { toString: null } } }]) {
       scope.mcpServers.bad = bad
       writeFileSync(file, JSON.stringify(config))
       const report = await inventory()

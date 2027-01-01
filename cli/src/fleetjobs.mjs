@@ -53,7 +53,7 @@ function summary(job) {
 }
 
 function timestampMs(seconds) {
-  return Number.isFinite(seconds) ? new Date(ms(seconds)).getTime() : NaN
+  return Number.isFinite(seconds) && seconds >= 0 ? new Date(ms(seconds)).getTime() : NaN
 }
 
 function parseFinishedLine(line) {
