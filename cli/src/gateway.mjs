@@ -575,7 +575,7 @@ async function readOne(invoke, target, input, step, subject) {
 }
 
 // What an online service answered goes through the same checks as what a local connection answers.
-function serviceReply(tool, answer) {
+function serviceReply(name, tool, answer) {
   if (["done", "failed"].includes(answer.status)) {
     if (!isRecord(answer.result)) throw new UnreadableAnswer()
     const { content, structuredContent } = answer.result
@@ -584,6 +584,7 @@ function serviceReply(tool, answer) {
     if (!read || (!read.screened && resultContainsSecret(read.result))) return sensitive
     return { result: { ...read.result, ...(answer.status === "failed" && { isError: true }) } }
   }
+  if (name === "read_service" && answer.status !== "needs_person") throw new UnreadableAnswer()
   // The words of one tool or the name of an account can look like a secret. The rest is still of use.
   const safe = value => !valueContainsSecret(JSON.stringify(value ?? ""))
   const shown = answer.services
@@ -1056,7 +1057,7 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
       }
       if (services && serviceTools.some(tool => tool.name === name)) {
         try {
-          return serviceReply(args.tool, await services(name, args))
+          return serviceReply(name, args.tool, await services(name, args))
         } catch (error) {
           return serviceFailure(name, error)
         }

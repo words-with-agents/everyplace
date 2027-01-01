@@ -2409,9 +2409,11 @@ test("a computer with no connections of its own reads online services", async t 
   for (const status of [500, 502, 503, 504]) {
     assert.match((await refused(status, "Server error")).content[0].text, /outcome is unknown/)
   }
-  const missing = await ask("read_service", { service: "sv_1", tool: "find_notes" }, () => Response.json({ status: "done" }))
-  assert.equal(missing.isError, true)
-  assert.match(missing.content[0].text, /outcome is unknown/)
+  for (const answer of [{}, { status: "unexpected" }, { status: "done" }]) {
+    const incomplete = await ask("read_service", { service: "sv_1", tool: "find_notes" }, () => Response.json(answer))
+    assert.equal(incomplete.isError, true)
+    assert.match(incomplete.content[0].text, /outcome is unknown/)
+  }
   const empty = await read({})
   assert.equal(empty.isError, true)
   assert.match(empty.content[0].text, /outcome is unknown/)
