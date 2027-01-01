@@ -407,16 +407,18 @@ test("late 429 headers still trigger cooldown when the handshake deadline interr
   assert.ok(account.blockedUntil > Date.now())
 })
 
-test("a complete 429 body still records the exact reset time", { timeout: 5000 }, async t => {
-  const reset = Math.floor(Date.now() / 1000) + 86_400
-  const body = JSON.stringify({ error: { type: "usage_limit_reached", resets_at: reset } })
-  const { response, account } = await rejectedByPool(t, 3000,
-    `HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n${body}`)
-  assert.equal(response.statusCode, 429)
-  assert.equal(account.usageBlockedUntil, reset * 1000)
-  assert.equal(account.blockedUntil, reset * 1000)
-  assert.ok(Math.abs(Number(response.headers["retry-after"]) - 86_400) < 5)
-})
+for (const seconds of [20, 86_400]) {
+  test(`a complete 429 body records the exact reset ${seconds} seconds away`, { timeout: 5000 }, async t => {
+    const reset = Math.floor(Date.now() / 1000) + seconds
+    const body = JSON.stringify({ error: { type: "usage_limit_reached", resets_at: reset } })
+    const { response, account } = await rejectedByPool(t, 3000,
+      `HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n${body}`)
+    assert.equal(response.statusCode, 429)
+    assert.equal(account.usageBlockedUntil, reset * 1000)
+    assert.equal(account.blockedUntil, reset * 1000)
+    assert.ok(Math.abs(Number(response.headers["retry-after"]) - seconds) < 5)
+  })
+}
 
 for (const status of [401, 503]) {
   test(`a ${status} handshake passes through without a quota block`, { timeout: 5000 }, async t => {
