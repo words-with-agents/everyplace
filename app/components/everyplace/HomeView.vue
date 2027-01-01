@@ -79,7 +79,7 @@ function refreshTeleproxy() {
 }
 const teleproxyPoll = useIntervalFn(refreshTeleproxy, TELEPROXY_POLL_MS, { immediate: false })
 watch(canPollTeleproxy, (active) => {
-  if (active) teleproxyPoll?.resume()
+  if (active && !import.meta.server) teleproxyPoll?.resume()
   else teleproxyPoll?.pause()
 }, { immediate: true })
 if (visibility) {

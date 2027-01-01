@@ -94,7 +94,12 @@ async function lookUp() {
 }
 
 const chosen = computed(() => candidates.value.filter((c) => c.selected))
-const duplicate = (name: string) => chosen.value.filter(c => c.name === name).length > 1
+const nameCounts = computed(() => {
+  const counts = new Map<string, number>()
+  for (const { name } of chosen.value) counts.set(name, (counts.get(name) ?? 0) + 1)
+  return counts
+})
+const duplicate = (name: string) => (nameCounts.value.get(name) ?? 0) > 1
 const invalid = computed(() => chosen.value.some(c => !SKILL_NAME.test(c.name) || duplicate(c.name) || !c.body.trim()))
 const canSave = computed(() =>
   way.value === "write" ? !!writeName.value && !existing(writeName.value) : chosen.value.length > 0 && !invalid.value,

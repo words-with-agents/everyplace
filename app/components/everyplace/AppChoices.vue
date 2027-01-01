@@ -10,7 +10,16 @@ defineEmits<{ custom: []; retry: [] }>()
 const picker = useTemplateRef("picker")
 const strip = useTemplateRef("strip")
 const visible = ref(0)
-const list = computed(() => [...selected.value, ...props.apps.filter(app => !selected.value.some(a => a.id === app.id)).slice(0, 5)])
+const list = computed(() => {
+  const ids = new Set(selected.value.map(app => app.id))
+  const shown = [...selected.value]
+  const end = shown.length + 5
+  for (const app of props.apps) {
+    if (shown.length === end) break
+    if (!ids.has(app.id)) shown.push(app)
+  }
+  return shown
+})
 function measure() {
   const row = strip.value
   if (!row) return

@@ -128,7 +128,7 @@ export function useAgentTargets(workspace: () => WorkspaceDetail, refresh: () =>
       return
     }
     if (!visibility || visibility.value === "visible") {
-      resume()
+      if (!import.meta.server) resume()
     } else {
       pausedWhilePending = true
       pause()

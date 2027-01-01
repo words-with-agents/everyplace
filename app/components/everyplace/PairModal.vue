@@ -38,7 +38,7 @@ const { pause, resume } = useIntervalFn(() => emit("refresh"), 3000, { immediate
 watch([open, visibility], ([isOpen, state], prev) => {
   if (isOpen && state === "visible") {
     if (prev?.[1] === "hidden") emit("refresh")
-    resume()
+    if (!import.meta.server) resume()
   } else {
     pause()
   }
