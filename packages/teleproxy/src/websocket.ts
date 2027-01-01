@@ -59,7 +59,8 @@ export function upgradeResponses(
       const body = new Response(Readable.toWeb(response) as ReadableStream<Uint8Array>, {
         status, headers: { "content-type": "application/json" },
       })
-      await discardLimitResponse(body, options.onLimit)
+      // A stalled body must not outlast the handshake timer, which would turn this 429 into a 504.
+      await discardLimitResponse(body, options.onLimit, AbortSignal.timeout(Math.min(200, Math.max(1, Math.floor(timeoutMs / 2)))))
     }
     response.destroy()
     settle(status >= 400 && status < 600 ? status : 502)

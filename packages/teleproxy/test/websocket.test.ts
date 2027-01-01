@@ -1,12 +1,16 @@
 import assert from "node:assert/strict"
 import { randomBytes } from "node:crypto"
 import { once } from "node:events"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { createServer, request, type IncomingMessage, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import type { Duplex } from "node:stream"
 import { test, type TestContext } from "node:test"
 import { guardTurns, upgradeResponses } from "../src/websocket.ts"
 import { observeWebSocketTurnState } from "../src/continuations.ts"
+import { Pool } from "../src/pool.ts"
 import { createTeleproxy, loadConfig, type TeleproxyConfig } from "../src/server.ts"
 
 // The handshake example from RFC 6455, section 1.3.
@@ -313,6 +317,72 @@ test("honors upstream errors and deadlines, refusing redirects and invalid upgra
   assert.equal((await connect()).response.statusCode, 504)
   assert.equal(attempts.length, cases.length + 1)
 })
+
+async function rejectedByPool(t: TestContext, timeoutMs: number, reply: string) {
+  const dir = mkdtempSync(join(tmpdir(), "websocket-limit-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  writeFileSync(join(dir, "codex-a.json"), JSON.stringify({
+    type: "codex", account_id: "acct-a", access_token: "private-a", refresh_token: "refresh-a", expired: new Date(Date.now() + 3600_000).toISOString(),
+  }), { mode: 0o600 })
+  const pool = new Pool(dir, {}, async () => assert.fail("must not use HTTP"))
+  const config = loadConfig({ TELEPROXY_CLIENT_TOKEN: clientToken, TELEPROXY_POOL_DIR: dir })
+  config.pool = pool
+  config.timeoutMs = timeoutMs
+  const mock = createServer()
+  const target = new URL(await listen(t, mock))
+  const upstream = pool.upstream.bind(pool)
+  pool.upstream = (...args) => ({ ...upstream(...args), target })
+  const closed = new Promise<void>(resolve => mock.once("upgrade", (_, peer) => {
+    t.after(() => { peer.destroy() })
+    // The server side stays half open, so the proxy closing its socket arrives as "end".
+    peer.once("end", resolve).resume().write(reply)
+  }))
+  const url = await listen(t, createTeleproxy(config, () => {}))
+  const started = performance.now()
+  const response = await new Promise<IncomingMessage>((resolve, reject) => {
+    request(`${url}/v1/responses`, { headers: {
+      connection: "Upgrade", upgrade: "websocket", "sec-websocket-key": key, "sec-websocket-version": "13", authorization: `Bearer ${clientToken}`,
+    } }).once("response", resolve).once("error", reject).end()
+  })
+  const ms = performance.now() - started
+  response.resume()
+  await closed
+  return { response, ms, account: pool.accounts[0] }
+}
+
+for (const timeoutMs of [3000, 100]) {
+  test(`a stalled 429 body keeps its status and cools the account down with a ${timeoutMs} ms deadline`, { timeout: 5000 }, async t => {
+    const started = Date.now()
+    const { response, ms, account } = await rejectedByPool(t, timeoutMs,
+      "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{")
+    assert.equal(response.statusCode, 429)
+    assert.ok(ms < 1500, `took ${ms} ms`)
+    assert.ok(account.blockedUntil >= started + 60_000)
+    // The reset time never arrived, so the account gets the short cooldown instead of a quota block.
+    assert.equal(account.usageBlockedUntil, undefined)
+  })
+}
+
+test("a complete 429 body still records the exact reset time", { timeout: 5000 }, async t => {
+  const reset = Math.floor(Date.now() / 1000) + 86_400
+  const body = JSON.stringify({ error: { type: "usage_limit_reached", resets_at: reset } })
+  const { response, account } = await rejectedByPool(t, 3000,
+    `HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n${body}`)
+  assert.equal(response.statusCode, 429)
+  assert.equal(account.usageBlockedUntil, reset * 1000)
+  assert.equal(account.blockedUntil, reset * 1000)
+  assert.ok(Math.abs(Number(response.headers["retry-after"]) - 86_400) < 5)
+})
+
+for (const status of [401, 503]) {
+  test(`a ${status} handshake passes through without a quota block`, { timeout: 5000 }, async t => {
+    const { response, account } = await rejectedByPool(t, 3000,
+      `HTTP/1.1 ${status} Rejected\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{`)
+    assert.equal(response.statusCode, status)
+    assert.equal(account.usageBlockedUntil, undefined)
+    assert.equal(account.blockedUntil, 0)
+  })
+}
 
 test("cancelling while the upgrade is pending closes the provider connection", { timeout: 5000 }, async t => {
   const { mock, connect, attempts, log } = await setup(t)
