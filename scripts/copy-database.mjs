@@ -9,7 +9,7 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs"
 const RENAMED = { usage: "usage_days" }
 const migrationTables = new Set(["d1_migrations", "__drizzle_migrations", "_hub_migrations", "__vitehub_d1_migration_identities"])
 // D1 refuses statements over 100 KB, so a long row goes in with empty text and then appended pieces.
-// Even hex encoding takes at most six bytes per UTF-16 code unit.
+const D1_LIMIT = 100_000
 const LIMIT = 90_000
 const PIECE = 15_000
 // Each NUL adds two concatenations. Switch to hex before D1 reaches 100 nested operators.
@@ -52,12 +52,19 @@ function literal(value) {
   return `'${value.replaceAll("'", "''").replaceAll("\0", "' || char(0) || '")}'`
 }
 
-function* pieces(text) {
+function* appendStatements(text, update) {
   for (let at = 0; at < text.length;) {
     let end = Math.min(at + PIECE, text.length)
     // Keep both halves of a surrogate pair in one piece.
     if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--
-    yield text.slice(at, end)
+    let statement = update(text.slice(at, end))
+    while (Buffer.byteLength(statement) > D1_LIMIT) {
+      end = at + Math.floor((end - at) / 2)
+      if (end > at && /[\uD800-\uDBFF]/.test(text[end - 1])) end--
+      if (end === at) throw new Error("An update is too long for one D1 statement.")
+      statement = update(text.slice(at, end))
+    }
+    yield statement
     at = end
   }
 }
@@ -160,11 +167,14 @@ function copyRows(source, schema) {
       if (Buffer.byteLength(insert()) > LIMIT) throw new Error(`A row of "${from}" is too long for one D1 statement.`)
       statements.push(insert())
       for (const column of appends) {
-        for (const piece of pieces(row[column])) statements.push(`UPDATE "${to}" SET "${column}" = "${column}" || ${literal(piece)} WHERE ${where()};`)
+        const condition = where()
+        const update = piece => `UPDATE "${to}" SET "${column}" = "${column}" || ${literal(piece)} WHERE ${condition};`
+        for (const statement of appendStatements(row[column], update)) statements.push(statement)
       }
     }
   }
   statements.push(...patches, ...triggers.map(trigger => trigger.sql + ";"))
+  if (statements.some(statement => Buffer.byteLength(statement) > D1_LIMIT)) throw new Error("Generated SQL is too long for one D1 statement.")
   const sql = statements.join("\n") + "\n"
 
   // D1 may run each statement on its own, so check every one with foreign keys on.

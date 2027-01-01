@@ -115,6 +115,7 @@ test("NUL-heavy keys and deferred references fit D1 expression limits", () => {
   source.exec(schema[0])
   const key = "🧭\0".repeat(50)
   const add = source.prepare("INSERT INTO notes VALUES (?, ?, ?)")
+  add.run("k".repeat(11_000), "界".repeat(14_959) + "\0".repeat(41), null)
   add.run(key, "x".repeat(100_000), key)
   add.run(null, "\0".repeat(41), null)
   const copy = new DatabaseSync(":memory:", { limits: { exprDepth: 100, sqlLength: 100_000 } })
@@ -125,4 +126,13 @@ test("NUL-heavy keys and deferred references fit D1 expression limits", () => {
 
   add.run(null, "x".repeat(100_000), null)
   assert.throws(() => copyDatabase(source, schema), /non-null primary key/)
+})
+
+test("rejects a deferred reference whose update exceeds D1's statement limit", () => {
+  const schema = ["CREATE TABLE notes (id TEXT PRIMARY KEY, parent TEXT REFERENCES notes(id))"]
+  const source = new DatabaseSync(":memory:")
+  source.exec(schema[0])
+  const key = "k".repeat(51_000)
+  source.prepare("INSERT INTO notes VALUES (?, ?)").run(key, key)
+  assert.throws(() => copyDatabase(source, schema), /too long for one D1 statement/)
 })
