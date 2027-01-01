@@ -108,3 +108,21 @@ test("text with NUL characters arrives byte for byte, and other text keeps its S
   plain.prepare("INSERT INTO notes VALUES (?, ?, ?)").run("it's", "two\nlines || char(0) 🧭", null)
   assert.equal(copyDatabase(plain, schema).sql, `INSERT INTO "notes" ("id", "body", "title") VALUES ('it''s', 'two\nlines || char(0) 🧭', NULL);\n`)
 })
+
+test("NUL-heavy keys and deferred references fit D1 expression limits", () => {
+  const schema = ["CREATE TABLE notes (id TEXT PRIMARY KEY, body TEXT, parent TEXT REFERENCES notes(id))"]
+  const source = new DatabaseSync(":memory:")
+  source.exec(schema[0])
+  const key = "🧭\0".repeat(50)
+  const add = source.prepare("INSERT INTO notes VALUES (?, ?, ?)")
+  add.run(key, "x".repeat(100_000), key)
+  add.run(null, "\0".repeat(41), null)
+  const copy = new DatabaseSync(":memory:", { limits: { exprDepth: 100, sqlLength: 100_000 } })
+  copy.exec(schema[0])
+  for (const statement of copyDatabase(source, schema).sql.split(";\n")) copy.exec(statement)
+  const bytes = (db: DatabaseSync) => db.prepare("SELECT hex(id), hex(body), hex(parent), typeof(id), typeof(body) FROM notes ORDER BY rowid").all()
+  assert.deepEqual(bytes(copy), bytes(source))
+
+  add.run(null, "x".repeat(100_000), null)
+  assert.throws(() => copyDatabase(source, schema), /non-null primary key/)
+})

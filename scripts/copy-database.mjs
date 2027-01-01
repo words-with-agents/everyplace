@@ -9,10 +9,10 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs"
 const RENAMED = { usage: "usage_days" }
 const migrationTables = new Set(["d1_migrations", "__drizzle_migrations", "_hub_migrations", "__vitehub_d1_migration_identities"])
 // D1 refuses statements over 100 KB, so a long row goes in with empty text and then appended pieces.
-// A piece of 15,000 characters stays under the limit even when every character takes four bytes.
+// Even hex encoding takes at most six bytes per UTF-16 code unit.
 const LIMIT = 90_000
 const PIECE = 15_000
-// SQLite ends a statement at a NUL, so each one is joined in with two operators. D1 allows 100 nested operators.
+// Each NUL adds two concatenations. Switch to hex before D1 reaches 100 nested operators.
 const NULS = 40
 
 export function migrations(root = new URL("../server/databases/default/migrations/", import.meta.url)) {
@@ -48,20 +48,17 @@ function literal(value) {
   if (value === null) return "NULL"
   if (typeof value === "number" || typeof value === "bigint") return String(value)
   if (value instanceof Uint8Array) return `X'${Buffer.from(value).toString("hex")}'`
+  if (value.split("\0", NULS + 2).length > NULS + 1) return `CAST(X'${Buffer.from(value).toString("hex")}' AS TEXT)`
   return `'${value.replaceAll("'", "''").replaceAll("\0", "' || char(0) || '")}'`
 }
-
-const manyNuls = text => text.split("\0").length - 1 > NULS
 
 function* pieces(text) {
   for (let at = 0; at < text.length;) {
     let end = Math.min(at + PIECE, text.length)
     // Keep both halves of a surrogate pair in one piece.
     if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--
-    let piece = text.slice(at, end)
-    if (manyNuls(piece)) piece = piece.split("\0", NULS).join("\0") + "\0"
-    yield piece
-    at += piece.length
+    yield text.slice(at, end)
+    at = end
   }
 }
 
@@ -146,13 +143,14 @@ function copyRows(source, schema) {
       counts[to]++
       const where = () => {
         if (!key.length) throw new Error(`"${to}" has no primary key to update a copied row.`)
+        if (key.some(column => row[column] == null || later.has(column))) throw new Error(`"${to}" needs a non-null primary key to update a copied row.`)
         return key.map(column => `"${column}" = ${literal(row[column])}`).join(" AND ")
       }
-      const appends = present.filter(column => typeof row[column] === "string" && !later.has(column) && !key.includes(column) && manyNuls(row[column]))
-      const values = present.map(column => later.has(column) ? "NULL" : appends.includes(column) ? "''" : literal(row[column]))
+      const appends = []
+      const values = present.map(column => later.has(column) ? "NULL" : literal(row[column]))
       for (const column of present) if (later.has(column) && row[column] !== null) patches.push(`UPDATE "${to}" SET "${column}" = ${literal(row[column])} WHERE ${where()};`)
       const insert = () => `INSERT INTO "${to}" (${list}) VALUES (${values.join(", ")});`
-      const long = present.map((column, i) => [column, i]).filter(([column]) => typeof row[column] === "string" && !appends.includes(column))
+      const long = present.map((column, i) => [column, i]).filter(([column]) => typeof row[column] === "string" && !key.includes(column) && !later.has(column))
         .sort(([a], [b]) => row[b].length - row[a].length)
       while (Buffer.byteLength(insert()) > LIMIT && long.length) {
         const [column, i] = long.shift()
