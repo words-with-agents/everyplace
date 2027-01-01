@@ -754,6 +754,25 @@ test("an event added while a read claims from the store wakes it at once", async
   assert.equal(early, 200)
 })
 
+test("aborting during the retry lookup leaves the event for the next read", async () => {
+  const controller = new AbortController()
+  const store = memoryStore()
+  let finds = 0
+  const late: ConnectStore = {
+    ...store,
+    async find(...args) {
+      const found = await store.find(...args)
+      if (++finds === 1) await app.add(comment("m1"))
+      else if (finds === 2) controller.abort()
+      return found
+    },
+  }
+  const app = createConnectApp({ store: late, authenticate: () => "ada" })
+  const request = new Request(`${ORIGIN}/api/agent/feed?after=0&wait=10`, { signal: controller.signal })
+  assert.equal((await app.feed(request)).status, 204)
+  assert.equal((await read(app)).body.events.length, 1)
+})
+
 test("a read aborted as an event arrives leaves the event for the next read", async () => {
   const { channel } = fakeChannel()
   const controller = new AbortController()

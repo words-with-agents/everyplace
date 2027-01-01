@@ -162,7 +162,7 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
   const connections = async (owner: string) => (channel ? await channel.connections(owner) : 0)
 
   /** First reader wins: the claim only holds a notice that is still due. */
-  async function take(owner: string, listener: string, after: number, starts: boolean) {
+  async function take(owner: string, listener: string, after: number, starts: boolean, signal: AbortSignal) {
     const now = Date.now()
     const due = { status: ["sent"], takenBefore: now - RESEND_MS } satisfies Match
     const candidates = await store.find(owner, { ...due, kinds: starts ? EVENT_KINDS : KINDS_BUT_START })
@@ -171,7 +171,7 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
       .filter((notice) => notice.takenAt != null || notice.seq > after || notice.kind === "start" || notice.declined.length)
       .slice(0, FEED_PAGE)
       .map((notice) => notice.id)
-    if (!ids.length) return []
+    if (!ids.length || signal.aborted) return []
     const taken = await store.update(owner, { ...due, ids }, { takenAt: now, takenBy: listener })
     return taken.sort((a, b) => a.seq - b.seq)
   }
@@ -234,7 +234,7 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
         let changed = false
         const off = onWake(owner, () => { changed = true })
         try {
-          const events = await take(owner, listener, after, mayStart)
+          const events = await take(owner, listener, after, mayStart, request.signal)
           if (events.length) return Response.json({ events: events.map(toEvent), cursor: Math.max(after, events.at(-1)!.seq) }, { headers })
           left = until - Date.now()
           if (left <= 0 || request.signal.aborted) return new Response(null, { status: 204, headers })
