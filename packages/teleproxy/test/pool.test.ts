@@ -410,6 +410,33 @@ test("a control answer that stops halfway is an error", async t => {
   await assert.rejects(client(dir, "/status"), { code: "ECONNRESET" })
 })
 
+test("the control socket keeps characters whole when they are split between chunks", async t => {
+  const label = "café 日本 📱"
+  const writeInBytes = async (stream: NodeJS.WritableStream, text: string) => {
+    for (const byte of Buffer.from(text)) await new Promise<void>(resolve => stream.write(Buffer.of(byte), () => setImmediate(resolve)))
+    stream.end()
+  }
+  const answering = fixture(t)
+  const server = createServer((_req, res) => { void writeInBytes(res, JSON.stringify({ label })) }).listen(join(answering, "control.sock"))
+  t.after(() => { server.close() })
+  await once(server, "listening")
+  assert.deepEqual(JSON.parse(await client(answering, "/status")), { label })
+
+  const dir = fixture(t)
+  const pool = new Pool(dir, {})
+  const recover = t.mock.method(pool, "recoverCodex", () => true)
+  const service = control(pool)
+  t.after(() => { service.close() })
+  await once(service, "listening")
+  const req = request({ socketPath: join(dir, "control.sock"), method: "POST", path: "/recover-codex" })
+  const answered = once(req, "response")
+  await writeInBytes(req, JSON.stringify({ model: label }))
+  const [res] = await answered
+  res.resume()
+  assert.equal(res.statusCode, 200)
+  assert.deepEqual(recover.mock.calls[0].arguments, [{ model: label }])
+})
+
 test("login records stay private, control uses opaque handles, logout removes only the chosen account", async t => {
   const dir = fixture(t)
   const pool = new Pool(dir, {})

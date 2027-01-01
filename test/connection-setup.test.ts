@@ -607,6 +607,28 @@ test("setup C4: search survives a broken config.toml and names no step for Execu
   await waiting.close()
 })
 
+test("setup C4: search offers no registration for an address another live server already answers", { timeout: 40_000 }, async t => {
+  const box = sandbox(t)
+  box.connections([
+    { name: "google_drive", url: DRIVE_URL }, { name: "drive_again", url: DRIVE_URL.replace("https://drivemcp", "HTTPS://DRIVEMCP") },
+    { name: "linear", url: LINEAR_URL }, { name: "notion", url: NOTION_URL }, { name: "google_gmail", url: GMAIL_URL },
+  ])
+  const live = ["carrier", "twin", "broken", "empty"]
+  for (const key of live) {
+    box.register(key, `https://${key}.example.com/mcp`)
+    box.signIn(key)
+  }
+  box.writeConfig(readFileSync(box.config, "utf8") + `\n[mcp_servers.notion]\nurl = "${NOTION_URL}"\nenabled = false\n`)
+  box.status({ carrier: { httpUrl: DRIVE_URL }, twin: { httpUrl: DRIVE_URL }, broken: { httpUrl: "not a url" }, empty: { httpUrl: null } })
+  const gw = box.gateway(live.flatMap(key => ["--allow", `${key}.search`]))
+  const setup = (await gw.search({})).filter((entry: any) => entry.setup)
+  assert.deepEqual(setup.map((entry: any) => [entry.path, entry.setup]), [
+    ["linear", { missing: "registration", command: "everyplace connections add linear" }],
+    ["google_gmail", { missing: "registration", command: "everyplace connections add google_gmail" }],
+  ])
+  await gw.close()
+})
+
 test("setup C4: search adds no setup entries without connections.json", { timeout: 30_000 }, async t => {
   const box = sandbox(t)
   box.register("google_calendar", CALENDAR_URL)

@@ -17,7 +17,7 @@ export function control(pool: Pool) {
     try {
       if (req.method !== "POST") throw new Error()
       let body = ""
-      for await (const chunk of req) {
+      for await (const chunk of req.setEncoding("utf8")) {
         body += chunk
         if (body.length > 8192) throw new Error()
       }
@@ -136,6 +136,7 @@ export function client(dir: string, path: string, input?: string | object) {
   return new Promise<string>((resolve, reject) => {
     const req = request({ socketPath: socket(dir), method: "POST", path, signal: AbortSignal.timeout(10000) }, res => {
       let body = ""
+      res.setEncoding("utf8")
       res.on("data", chunk => { body += chunk })
       res.on("end", () => res.statusCode === 200 ? resolve(body) : reject(new Error("Control operation refused")))
       res.on("error", reject)

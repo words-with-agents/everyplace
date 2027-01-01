@@ -855,6 +855,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
     const listedByName = new Map()
     for (const row of listed) if (!listedByName.has(row.name)) listedByName.set(row.name, row)
     const steps = new Map()
+    let liveAddresses
     const addKey = registrationKeys(saved.names, new Set(Object.keys(cfg.servers)))
     for (const row of saved.rows) {
       const bucket = cfg.byUrl.get(row.address)
@@ -883,7 +884,9 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
       } else {
         // Codex can also load a server that config.toml doesn't name, and a gateway limited to one team's
         // Netlify lists serves no other connection.
-        if (lists || live.some(server => URL.parse(server.httpUrl)?.href === row.address)) continue
+        if (lists) continue
+        liveAddresses ??= new Set(live.map(server => URL.parse(server.httpUrl)?.href))
+        if (liveAddresses.has(row.address)) continue
         missing = "registration"
       }
       const path = enabled[0] ?? addKey(row.name)
