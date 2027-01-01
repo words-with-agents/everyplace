@@ -476,6 +476,46 @@ test("stream-json SDK refusal completes control handshake and emits an error res
   assert.equal(stderr, message + "\n")
 })
 
+test("stream-json SDK refusal reads each prompt as one line and keeps its message ID", async t => {
+  const { launcher, listen, env } = fixture(t)
+  await listen(res => res.end(JSON.stringify({ error: "no_capacity", message: "Out of quota." })))
+  const uuid = "11111111-1111-4111-8111-111111111111"
+  const prompt = (content: string) => Buffer.from(JSON.stringify({ type: "user", message: { role: "user", content }, uuid }))
+  const init = Buffer.from(JSON.stringify({ type: "control_request", request_id: "r1", request: { subtype: "initialize" } }))
+  const split = (line: Buffer, character: string) => {
+    const at = line.indexOf(character) + 1
+    return [line.subarray(0, at), line.subarray(at)]
+  }
+  const cases: Record<string, { chunks: Array<Buffer | string>, end?: boolean, replies?: number }> = {
+    "U+2028": { chunks: [prompt("a\u2028b"), "\n"] },
+    "U+2029": { chunks: [prompt("a\u2029b"), "\n"] },
+    "CRLF": { chunks: [Buffer.concat([init, Buffer.from("\r\n"), prompt("a\u2028b"), Buffer.from("\r\n")])], replies: 1 },
+    "a character split between chunks": { chunks: [...split(prompt("a\u2028😀b"), "😀"), "\n"] },
+    "a separator split between chunks": { chunks: [...split(prompt("a\u2029b"), "\u2029"), "\n"] },
+    "no final newline": { chunks: [prompt("a\u2028b")], end: true },
+  }
+  await Promise.all(Object.entries(cases).map(async ([name, { chunks, end, replies = 0 }]) => {
+    const child = spawn(process.execPath, [
+      launcher, "--output-format", "stream-json", "--input-format", "stream-json",
+    ], { env, stdio: ["pipe", "pipe", "ignore"] })
+    t.after(() => child.kill())
+    let stdout = ""
+    child.stdout.on("data", chunk => { stdout += chunk })
+    const closed = once(child, "close")
+    for (const chunk of chunks) {
+      child.stdin.write(chunk)
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
+    // Except for the last case, stdin stays open: a missed prompt would wait for the 5 s timeout and lose the ID.
+    if (end) child.stdin.end()
+    const [code] = await closed
+    const frames = stdout.trimEnd().split("\n").map(line => JSON.parse(line))
+    assert.equal(code, 1, name)
+    assert.equal(frames.length, replies + 1, name)
+    assert.equal(frames.at(-1).user_message_uuid, uuid, name)
+  }))
+})
+
 test("stream-json keeps unexpected launcher exceptions out of the result frame", async t => {
   const { home, listen, launch } = fixture(t)
   writeFileSync(join(home, "settings.json"), '{"env":{"API_KEY":PRIVATE_DEMO}}')
@@ -941,7 +981,7 @@ test("runPoolClaude forwards safe UUID sessionId on --resume and omits it for no
   assert.ok(readFileSync(join(home, "launches"), "utf8").includes(uuid))
 })
 
-test("claude-launch.mjs defers node:child_process, node:events, node:readline, node:util, and node:http on lightweight import and route", async t => {
+test("claude-launch.mjs defers node:child_process, node:events, node:util, and node:http on lightweight import and route", async t => {
   const dir = mkdtempSync(join(tmpdir(), "claude-lazy-imports-"))
   const server = createServer((_req, res) => res.end(JSON.stringify({ name: "studio", registration: "test" })))
   server.listen(join(dir, "control.sock"))
@@ -969,11 +1009,11 @@ test("claude-launch.mjs defers node:child_process, node:events, node:readline, n
   `
   const { stdout } = await promisify(execFile)(process.execPath, ["--input-type=module", "-e", script], { timeout: 10_000 })
   const { afterImport, afterRoute } = JSON.parse(stdout)
-  for (const mod of ["node:child_process", "node:events", "node:readline", "node:util", "node:http", "node:net"]) {
+  for (const mod of ["node:child_process", "node:events", "node:util", "node:http", "node:net"]) {
     assert.equal(afterImport.includes(mod), false, `expected ${mod} not loaded at top-level`)
   }
   assert.equal(afterRoute.includes("node:net"), true)
-  for (const mod of ["node:child_process", "node:events", "node:readline", "node:util", "node:http"]) {
+  for (const mod of ["node:child_process", "node:events", "node:util", "node:http"]) {
     assert.equal(afterRoute.includes(mod), false, `expected ${mod} not loaded during route()`)
   }
 })
