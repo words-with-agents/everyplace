@@ -784,6 +784,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
   // Sends ended turns beside an open long poll. Cutting the poll could lose an event the app just handed over.
   let tellEnds = () => {}
   let telling = Promise.resolve()
+  let endHalt: Error | undefined
   // A room notice shortens the gap between two turns to a short pause that a burst of notices keeps pushing back.
   let hasten = () => {}
   let noticed = false
@@ -860,6 +861,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
   const current = (other?: Tokens) => other?.accessToken === tokens?.accessToken && other?.refreshToken === tokens?.refreshToken
   const checkConnection = () => {
     if (!current(state.tokens(origin))) throw replaced
+    if (endHalt) throw endHalt
   }
 
   type Send = (path: string, init?: RequestInit) => Promise<Response>
@@ -983,8 +985,14 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       for (const project of projectNames((await host.projects?.()) ?? [])) query.append(project.includes("/") ? "repo" : "project", project)
     }
     if (pollLong && !refused) {
-      // What fails here is sent again next turn.
-      tellEnds = () => void (telling = telling.then(flushEnds).catch(() => {}))
+      // Transient failures retry next turn. Loss of permission stops even an open poll.
+      tellEnds = () => {
+        telling = telling.then(flushEnds).catch((error) => {
+          if (!error?.halt) return
+          endHalt = error
+          poll?.abort()
+        })
+      }
       // A turn may have ended since the flush above.
       tellEnds()
     }
@@ -994,7 +1002,11 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       })
       .finally(() => (tellEnds = () => {}))
     poll = undefined
-    if (!res) return 0
+    if (!res) {
+      await telling
+      if (refused) throw refused
+      return 0
+    }
     if (!res.ok) {
       await res.body?.cancel()
       throw new Error(`The app answered ${res.status}. Retrying.`)
@@ -1216,7 +1228,13 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       let next: number
       let failed = false
       try {
-        next = await turn()
+        endHalt = undefined
+        try {
+          next = await turn()
+        } finally {
+          await telling
+          if (endHalt) checkConnection()
+        }
         if (next < 0) break
       } catch (error) {
         if (signal.aborted) break
@@ -1239,8 +1257,6 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
         } catch {}
         note({ event: "poll_failed", reason: message })
         next = backoff
-      } finally {
-        await telling
       }
       await pause(next, !failed)
     }

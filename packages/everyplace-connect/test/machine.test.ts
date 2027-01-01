@@ -1101,3 +1101,39 @@ test("a second end during a poll does not retry a refused end", async (t) => {
   await until(() => acks.includes("b"))
   assert.deepEqual(acks, ["a", "b"])
 })
+
+for (const status of [403, 429]) {
+  test(`an ended turn answered ${status} during a poll still ${status === 403 ? "stops the reader" : "backs off across a room reconnect"}`, async (t) => {
+    const { dir } = leftover(t, "https://app.test", { turns: [{ id: "a", session: "claude:a", pid: 1 }] })
+    const ended = Promise.withResolvers<boolean>()
+    const answer = Promise.withResolvers<Response>()
+    let roomStatus = "connecting"
+    let changed: (status: string) => void
+    const joinRoom: JoinRoom = () => ({
+      status: () => roomStatus,
+      onStatus(listener) { changed = listener },
+      onNotice() {},
+      destroy() {},
+    })
+    let reads = 0
+    let ends = 0
+    t.mock.method(globalThis, "fetch", async (input: URL, init: RequestInit) => {
+      if (input.pathname === FEED_PATH) {
+        if (++reads === 1) return new Response(null, { status: 204, headers: { "agent-feed-room": "room" } })
+        return new Promise<Response>((_, reject) => init.signal!.addEventListener("abort", () => reject(init.signal!.reason)))
+      }
+      if (input.pathname !== `${FEED_PATH}/ack`) return new Response(null, { status: 204 })
+      ends++
+      return answer.promise
+    })
+    const connect = run(t, dir, { ...fakeHost().host, turnEnded: () => ended.promise }, { joinRoom, backoffMs: 60_000 })
+    await until(() => reads === 2)
+    ended.resolve(true)
+    await until(() => ends === 1)
+    if (status === 429) changed!(roomStatus = "connected")
+    answer.resolve(new Response(null, { status }))
+    await until(() => status === 403 ? connect.status()[0].stopped === "not_admin" : connect.status()[0].error?.includes("429"))
+    assert.equal(ends, 1)
+    assert.equal(reads, 2)
+  })
+}
