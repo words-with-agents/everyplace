@@ -954,13 +954,14 @@ test("a full page of refused replays leaves newer wakes reachable before retryin
 
 test("a full page of malformed events with refused acknowledgements leaves newer wakes reachable", async (t) => {
   const events = Array.from({ length: 20 }, (_, i) => ({ ...queued(`bad-${i}`, "claude:bad", i + 1), kind: "invalid" }))
-  const { dir } = leftover(t, "https://app.test", {})
+  const { dir } = leftover(t, "https://app.test", { pending: [{ id: "bad-1", status: "delivered" }] })
   const app = refusing(t, 503, events.map((event) => event.id), [...events, queued("good", "claude:good", 21)])
   const { host, sent } = fakeHost(["claude:good"])
   run(t, dir, host, { backoffMs: 60_000 })
   await until(() => app.of("good").length === 1)
   assert.deepEqual(sent, ["good"])
   assert.equal(app.of("bad-0")[0].status, "failed")
+  assert.deepEqual(app.of("bad-1").map((ack) => ack.status), ["delivered"])
   assert.equal(app.acks.length, 21)
 })
 

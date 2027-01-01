@@ -1048,6 +1048,8 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
         if (typeof id === "string") {
           if (seen.has(id)) continue
           seen.add(id)
+          // Count replays for pagination, but only the flush may retry a saved acknowledgement.
+          if (pendingAcks.has(id)) continue
         }
         const key = parsed.success ? (parsed.output.session ?? parsed.output.dropId) : raw
         const item: ParsedItem = parsed.success ? { ok: true, event: parsed.output } : { ok: false, raw }
