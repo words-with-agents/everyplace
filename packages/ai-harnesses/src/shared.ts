@@ -78,6 +78,16 @@ export function count(value: unknown) {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined
 }
 
+/**
+ * `value.slice(from)` for a snapshot that repeats the text already sent. V8 keeps the
+ * whole snapshot alive while a slice of it is in use, so an event with a short suffix of
+ * a large one gets a copy. Unlike a UTF-8 round trip, this preserves lone surrogates.
+ */
+export function detachedSuffix(value: string, from: number) {
+  const suffix = value.slice(from)
+  return from > 16_384 && suffix.length < 1024 ? suffix.split("").join("") : suffix
+}
+
 export function inspectError(error: unknown, signal?: AbortSignal): HarnessInspection {
   signal?.throwIfAborted()
   return {
