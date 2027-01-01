@@ -2,11 +2,12 @@ import { forReader, formatAuthor, type Action } from "whoacted"
 import { skillActions, type SkillWriter } from "./skill-authorship.ts"
 import { agentActor, OWNER, withHistory, type HistoryInput } from "./history.ts"
 import { alias } from "drizzle-orm/sqlite-core"
-import { and, desc, eq, exists, isNotNull, isNull, or, sql } from "drizzle-orm"
+import { and, desc, eq, exists, isNotNull, isNull, or, sql, type SQLWrapper } from "drizzle-orm"
 import { HTTPError } from "h3"
 import { skillDigest } from "vite-hub/skills"
 import { folderSkill, publicEntry, publicIndex, publicReleases } from "./skill-catalog.ts"
 import { apikey, user, organization } from "../databases/default/auth.ts"
+import { DESIGN_SHEET } from "../../shared/design-sheet.ts"
 import type { SkillAction, SkillLibrary, SkillDetails, SkillFolder, SkillSummary } from "../../shared/skill-releases.ts"
 import { everyplaceItems as items, skillGrants as grants, skillReleases as releases, skillActivity, publicSkills, skillProposals as proposals, everyplaceMachines, everyplaceWorkspaces } from "../databases/default/everyplace.ts"
 import { type Db, batchQueries, newId, ownWorkspace, ownWorkspaceQuery, parseIfNoneMatch, setSkillTarget, isUniqueViolation } from "./everyplace.ts"
@@ -17,6 +18,19 @@ const missing = () => new HTTPError({ status: 404, message: "Skill or release un
 const notFound = () => new HTTPError({ status: 404, message: "No profile with that id." })
 const stale = () => new HTTPError({ status: 409, message: "The skill changed. Read the latest version and review your changes." })
 const forbidden = () => new HTTPError({ status: 403, message: "You do not have permission for this skill action." })
+
+export const SHEET_PATH = `$."${DESIGN_SHEET}"`
+
+/**
+ * A design sheet repeats the design's other files for people. Agents read those files, so they get its name only,
+ * and the sheet, often most of the folder, stays in the database.
+ */
+export function sheetColumns(files: SQLWrapper) {
+  return {
+    files: sql<Record<string, string> | null>`json_remove(${files}, ${SHEET_PATH})`.mapWith(items.files),
+    sheet: sql<boolean>`json_type(${files}, ${SHEET_PATH}) is not null`.mapWith(Boolean),
+  }
+}
 
 export type VerifiedSkillUser = { email: string; emailVerified: boolean; checkOwnership?: boolean }
 
@@ -146,6 +160,8 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
     updatedAt: number
     body: string
     files: Record<string, string> | null
+    /** Whether `files` leaves out a design sheet. */
+    sheet: boolean
   }
 
   async function resolve(itemId: string, includeContent = false) {
@@ -154,6 +170,8 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
     // Unquoted table name matches the inline SQL style in `publish` and keeps
     // grant-list SQL inspection scoped to `from "skill_grants"` queries.
     const grantTable = sql`skill_grants as g`
+    const own = sheetColumns(items.files)
+    const shared = sheetColumns(original.files)
     const query = () => db.select({
       id: items.id,
       name: items.name,
@@ -167,7 +185,8 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
         ? sql<string>`case when ${items.grantId} is null then ${items.body} else '' end`
         : sql<string>`case when ${items.digest} is null then ${items.body} else '' end`).as("body"),
       ...(includeContent && {
-        files: sql<Record<string, string> | null>`case when ${items.grantId} is null then ${items.files} else null end`.mapWith(items.files).as("files"),
+        files: sql<Record<string, string> | null>`case when ${items.grantId} is null then ${own.files} else null end`.mapWith(items.files).as("files"),
+        sheet: own.sheet.as("sheet"),
       }),
       grantRole: sql<typeof grants.$inferSelect.role | null>`g.role`.as("grant_role"),
       memberId: sql<string | null>`g.member_id`.as("member_id"),
@@ -183,7 +202,8 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
         ? sql<string | null>`${original.body}`
         : sql<string | null>`case when ${original.id} is null then null when ${original.digest} is null then ${original.body} else '' end`).as("orig_body"),
       ...(includeContent && {
-        origFiles: sql<Record<string, string> | null>`${original.files}`.mapWith(original.files).as("orig_files"),
+        origFiles: shared.files.as("orig_files"),
+        origSheet: shared.sheet.as("orig_sheet"),
       }),
       ownerSpaceId: sql<string | null>`${ownerSpace.id}`.as("owner_space_id"),
       fromOwner: sql<string | null>`coalesce(${organization.slug}, ${user.email})`.as("from_owner"),
@@ -219,6 +239,7 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
       updatedAt: row.updatedAt,
       body: row.body,
       files: "files" in row ? row.files ?? null : null,
+      sheet: "sheet" in row && row.sheet === true,
     }
     if (!row.grantId) return { item, original: item, role: localRole, memberId: null }
     if (row.origId === null || row.origName === null || row.origVersion === null || row.origFollowing === null
@@ -235,6 +256,7 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
       updatedAt: row.origUpdatedAt,
       body: row.origBody,
       files: "origFiles" in row ? row.origFiles ?? null : null,
+      sheet: "origSheet" in row && row.origSheet === true,
     }
     return { item, original: orig, role: row.grantRole, memberId: row.memberId, from: row.fromOwner ?? "" }
   }
@@ -311,7 +333,7 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
   async function proposalBase(itemId: string) {
     const { original, role } = await resolve(itemId, true)
     if (role === "read") throw forbidden()
-    return { itemId, version: original.version, name: original.name, body: original.body, files: original.files ?? {} }
+    return { itemId, version: original.version, name: original.name, body: original.body, files: original.files ?? {}, ...(original.sheet && { omitted: [DESIGN_SHEET] }) }
   }
 
   /** Refuses an edit this person cannot make, and returns the match that refuses it again inside the write. */

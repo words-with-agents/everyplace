@@ -10,7 +10,7 @@ import { type Db, type Machine, batchQueries, cuaTargets, isUniqueViolation, new
 import { agentActor, OWNER, withHistory, type Actor } from "./history.ts"
 import { skillActions } from "./skill-authorship.ts"
 import { folderSkill } from "./skill-catalog.ts"
-import { skillLibrary } from "./skill-library.ts"
+import { SHEET_PATH, sheetColumns, skillLibrary } from "./skill-library.ts"
 import { sha256 } from "./tokens.ts"
 import type { SkillFolder } from "../../shared/skill-releases.ts"
 import { searchSkills } from "../../shared/skill-search.ts"
@@ -39,14 +39,8 @@ export function listAgentAccess(db: Db, userId: string) {
     .from(spaces).where(eq(spaces.userId, userId)).orderBy(asc(spaces.createdAt), asc(spaces.name))
 }
 
-// A design sheet repeats the design's other files for people. Agents read those files, so they get its name only.
-function withoutSheet<T extends { files: Record<string, string> | null }>(item: T) {
-  const { [DESIGN_SHEET]: sheet, ...files } = item.files ?? {}
-  return { ...item, files, ...(sheet !== undefined && { omitted: [DESIGN_SHEET] }) }
-}
-
 // The other files can be large, so an edit reads the sheet alone.
-const sheetOf = (files: unknown) => sql<string | null>`json_extract(${files}, ${`$."${DESIGN_SHEET}"`})`
+const sheetOf = (files: unknown) => sql<string | null>`json_extract(${files}, ${SHEET_PATH})`
 
 // An agent that never saw the sheet cannot send it back, so leaving it out must not delete it.
 // Everyplace finds the sheet by its exact name, so another casing would be saved as an ordinary file.
@@ -156,10 +150,12 @@ export function agentLibrary(db: Db, userId: string, client?: string, preloaded?
       return db.select(summary).from(items).innerJoin(spaces, eq(spaces.id, items.workspaceId)).where(filter).orderBy(items.name)
     },
     async read(id: string, itemId: string) {
-      const [item] = await db.select({ ...summary, body: items.body, files: items.files }).from(items)
+      const [item] = await db.select({ ...summary, body: items.body, ...sheetColumns(items.files) }).from(items)
         .innerJoin(spaces, eq(spaces.id, items.workspaceId))
         .where(and(inSpace(id), eq(items.id, itemId), inArray(items.kind, ["skill", "instruction"])))
-      return item && withoutSheet(item)
+      if (!item) return
+      const { sheet, ...rest } = item
+      return { ...rest, files: rest.files ?? {}, ...(sheet && { omitted: [DESIGN_SHEET] }) }
     },
     async setLogo(id: string, logo: string | null) {
       await requirePublishing(id)
@@ -222,7 +218,7 @@ export function agentLibrary(db: Db, userId: string, client?: string, preloaded?
       const saved = await saveItem(db, userId, id, input, undefined, true, by)
       return { id: saved.id, name: saved.name, version: saved.version, ...change, from: next.from }
     },
-    proposalBase: async (id: string, itemId: string) => withoutSheet(await (await proposalLibrary(id)).proposalBase(itemId)),
+    proposalBase: async (id: string, itemId: string) => (await proposalLibrary(id)).proposalBase(itemId),
     async propose(id: string, { agent, ...proposal }: SkillFolder & { itemId: string; version: number; agent?: Agent }) {
       let row: Awaited<ReturnType<typeof resolveProposalQuery>>[number] | undefined
       let resolvedUser = preloaded?.user
