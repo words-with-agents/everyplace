@@ -65,6 +65,7 @@ function parseFinishedLine(line) {
     return null // A crashed writer can leave a partial line.
   }
   if (job?.schema !== "fleetjobs/job@1" || job.state !== "done" || !Array.isArray(job.attempts)) return null
+  if (job.lane !== "heavy" && job.lane !== "light") return null
   const submittedAt = timestampMs(job.submittedAt)
   const endedAt = timestampMs(job.endedAt)
   const startedAt = job.startedAt == null ? undefined : timestampMs(job.startedAt)

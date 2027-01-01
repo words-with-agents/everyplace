@@ -274,6 +274,7 @@ test("skips log lines that hold no finished job object", t => {
   const { attempts: _, ...noAttempts } = job
   const bad = [
     null, 42, "text", [], noAttempts,
+    { ...job, lane: { toString: null } }, { ...job, lane: "unknown" }, { ...job, lane: undefined },
     { ...job, endedAt: 10_000_000_000_000 },
     { ...job, submittedAt: undefined }, { ...job, submittedAt: null }, { ...job, submittedAt: -10_000_000_000_000 },
     { ...job, startedAt: "invalid" }, { ...job, startedAt: end - 11 }, { ...job, startedAt: end + 1 },
