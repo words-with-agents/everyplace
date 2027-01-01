@@ -395,8 +395,11 @@ const text = (value: unknown) => value === undefined || value === null ? ""
 export function passesFilters(filters: WebhookFilter[], source: Source) {
   return filters.every(({ path, equals, not }) => {
     const found = readPath(source, path)
-    const matched = equals === undefined ? found !== undefined && found !== null
-      : (Array.isArray(equals) ? equals : [equals]).some(option => text(option) === text(found))
+    let matched = found !== undefined && found !== null
+    if (equals !== undefined) {
+      const foundText = text(found)
+      matched = (Array.isArray(equals) ? equals : [equals]).some(option => text(option) === foundText)
+    }
     return not ? !matched : matched
   })
 }
