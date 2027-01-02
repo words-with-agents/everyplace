@@ -492,6 +492,7 @@ export function codexFailure(error, subject, stopped = false, read) {
   const after = stopped ? " Nothing after it ran." : ""
   switch (error?.code) {
     case "CODEX_TIMEOUT":
+    case "LOCAL_TIMEOUT":
       // A long script is not a slow server, so the advice is fewer reads and not a connection check.
       if (read && cutShort(read.ms)) {
         const done = read.before ? ` The ${read.before} read${read.before === 1 ? "" : "s"} before it finished.` : ""
@@ -1281,17 +1282,17 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
         }
         if (name === "execute" && remote.length > 0) prewarmWorker()
         if (remote.length === paths.length) return await session.use(handle, wait)
-        const controller = name === "execute" ? new AbortController() : undefined
         const withLocal = (servers, invoke, publicSearch, invalidateStatus) => handle(servers, (server, name, input) => {
           const item = local.find(item => item.server === server)
-          return item ? item.invoke(name, input, controller?.signal) : invoke(server, name, input)
+          if (!item) return invoke(server, name, input)
+          if (writing) return item.invoke(name, input)
+          const signal = AbortSignal.timeout(Math.max(0, Math.ceil(deadline - performance.now())))
+          return item.invoke(name, input, signal).catch(error => {
+            throw signal.aborted ? Object.assign(new Error("Local read timed out"), { code: "LOCAL_TIMEOUT" }) : error
+          })
         }, publicSearch, invalidateStatus)
-        try {
-          if (!remote.length) return await withLocal([])
-          return await session.use(withLocal, wait)
-        } finally {
-          controller?.abort()
-        }
+        if (!remote.length) return await withLocal([])
+        return await session.use(withLocal, wait)
       } catch (error) {
         invalidateSearch()
         if (writing && (!dispatching || error?.unsent)) {

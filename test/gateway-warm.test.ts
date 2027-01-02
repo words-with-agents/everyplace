@@ -795,9 +795,8 @@ test("a script whose thread waits for a CPU keeps its running time and still end
   })
   assert.deepEqual(await runScript(code, echo, { runMs: 250 }), { text: "3" })
 
-  // A thread that never gets a CPU cannot say how much it used either.
+  // A thread that never gets a CPU neither answers nor ends.
   t.mock.method(Worker.prototype, "postMessage", () => {})
-  t.mock.method(Worker.prototype, "cpuUsage", () => new Promise(() => {}))
   const terminate = Worker.prototype.terminate
   t.mock.method(Worker.prototype, "terminate", function (this: Worker) {
     void terminate.call(this)
@@ -826,14 +825,25 @@ test("a loop still stops on Node versions without worker CPU sampling", async t 
   assert.match(result.stopped, /more than 2 seconds/)
 })
 
-test("the script deadline also stops a pending read", async t => {
-  await closeWarm()
-  t.after(closeWarm)
-  let started = false
-  const result = await runScript('return await call("docs.read", {})', () => {
-    started = true
-    return new Promise(() => {})
-  }, { deadline: performance.now() + 1000 })
-  assert.ok(started)
-  assert.match(result.stopped, /did not finish within the 45 seconds/)
+test("a read the gateway makes itself ends with the request and is named", async t => {
+  const home = mkdtempSync(join(tmpdir(), "gateway-warm-local-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const helper = join(home, "actions")
+  writeFileSync(helper, `#!${process.execPath}\nsetTimeout(() => {}, 20_000)\n`, { mode: 0o700 })
+  const left: number[] = []
+  const timeout = AbortSignal.timeout
+  t.mock.method(AbortSignal, "timeout", (ms: number) => {
+    left.push(ms)
+    return timeout.call(AbortSignal, 300)
+  })
+  const input = new PassThrough()
+  const output = new PassThrough()
+  const done = serveGateway({ env: { PATH: home, CODEX_HOME: home, EVERYPLACE_ACTIONS_HELPER: helper }, home, input, output, allowed: ["everyplace.actions-access"] })
+  const code = 'return await call("everyplace.actions-access", { repository: "example/project" })'
+  input.end(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "execute", arguments: { code } } }) + "\n")
+  const { result } = JSON.parse(String((await once(output, "data"))[0]))
+  await done
+  assert.match(result.content[0].text, /^Read 1 \(everyplace\.actions-access\) ran out of time/)
+  assert.equal(left.length, 1)
+  assert.ok(left[0]! > 30_000 && left[0]! <= 45_000, `${left[0]} ms left`)
 })

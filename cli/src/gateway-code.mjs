@@ -129,7 +129,8 @@ function encodeResult(result, preStructuredJson) {
 /**
  * `read(path, input, position)` resolves to `{ result }` or `{ reply }`. A reply ends the run and
  * is returned as it is, so a script can neither catch a refused read nor learn why it was refused.
- * `deadline` is when the request ends, on the `performance.now()` clock.
+ * `deadline` is when the request ends, on the `performance.now()` clock. `read` has to end by then itself, so its
+ * reply can name the read that was too slow.
  * Returns `{ reply }`, `{ stopped: message }` or `{ text }` with the script's value as JSON.
  */
 export async function runScript(code, read, { runMs = RUN_MS, deadline = Infinity } = {}) {
@@ -165,7 +166,7 @@ export async function runScript(code, read, { runMs = RUN_MS, deadline = Infinit
     let timer
     try {
       return await Promise.race([pending, new Promise(resolve => {
-        timer = setTimeout(resolve, deadline - performance.now())
+        timer = setTimeout(resolve, Math.max(0, deadline - performance.now()))
       })])
     } finally {
       clearTimeout(timer)
@@ -233,12 +234,11 @@ export async function runScript(code, read, { runMs = RUN_MS, deadline = Infinit
     let message = await turn(false)
     if (message.started) message = await turn(true)
     for (let reads = 1; message.read; reads++) {
-      const outcome = await withinDeadline(read(message.read.path, message.read.input, reads))
-      if (!outcome || performance.now() >= deadline) return stop(EXPIRED)
+      const outcome = await read(message.read.path, message.read.input, reads)
       if (outcome.reply) {
         if (!broken) {
           worker.postMessage({ id: runId, cancel: true })
-          await arrival(Math.min(CANCEL_MS, deadline - performance.now()))
+          await arrival(Math.max(0, Math.min(CANCEL_MS, deadline - performance.now())))
           const ack = inbox.shift()
           if (ack?.id === runId && ack.cancelled && !ack.recycle) reusable = true
         }
