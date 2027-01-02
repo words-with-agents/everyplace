@@ -113,7 +113,7 @@ const nextMessage = () => incoming.length
   : new Promise(resolve => { waiter = resolve })
 
 // The gateway limits a script by its thread's CPU time, so each message says how much that is so far.
-const send = message => parentPort.postMessage({ ...message, cpu: process.threadCpuUsage() })
+const send = message => parentPort.postMessage({ ...message, cpu: process.threadCpuUsage?.() })
 
 const engine = await newQuickJSWASMModuleFromVariant(newVariant(variant, { wasmMemory }))
 

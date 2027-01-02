@@ -798,6 +798,41 @@ test("a script whose thread waits for a CPU keeps its running time and still end
   // A thread that never gets a CPU cannot say how much it used either.
   t.mock.method(Worker.prototype, "postMessage", () => {})
   t.mock.method(Worker.prototype, "cpuUsage", () => new Promise(() => {}))
+  const terminate = Worker.prototype.terminate
+  t.mock.method(Worker.prototype, "terminate", function (this: Worker) {
+    void terminate.call(this)
+    return new Promise(() => {})
+  })
   const starved = await runScript(code, echo, { runMs: 250, deadline: performance.now() + 600 })
   assert.match(starved.stopped, /did not finish within the 45 seconds/)
+})
+
+test("a request that expires during worker startup reports the deadline", async t => {
+  await closeWarm()
+  t.after(closeWarm)
+  const result = await runScript("return 1", assert.fail, { deadline: performance.now() })
+  assert.match(result.stopped, /did not finish within the 45 seconds/)
+})
+
+test("a loop still stops on Node versions without worker CPU sampling", async t => {
+  await closeWarm()
+  t.after(closeWarm)
+  const descriptor = Object.getOwnPropertyDescriptor(Worker.prototype, "cpuUsage")
+  if (!descriptor) return
+  Object.defineProperty(Worker.prototype, "cpuUsage", { value: undefined })
+  t.after(() => { Object.defineProperty(Worker.prototype, "cpuUsage", descriptor) })
+  const result = await runScript("while (true) {}", assert.fail, { runMs: 100 })
+  assert.match(result.stopped, /more than 2 seconds/)
+})
+
+test("the script deadline also stops a pending read", async t => {
+  await closeWarm()
+  t.after(closeWarm)
+  let started = false
+  const result = await runScript('return await call("docs.read", {})', () => {
+    started = true
+    return new Promise(() => {})
+  }, { deadline: performance.now() + 1000 })
+  assert.ok(started)
+  assert.match(result.stopped, /did not finish within the 45 seconds/)
 })

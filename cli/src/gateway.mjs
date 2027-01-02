@@ -1286,12 +1286,17 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
         }
         if (name === "execute" && remote.length > 0) prewarmWorker()
         if (remote.length === paths.length) return await session.use(handle, wait)
+        const controller = name === "execute" ? new AbortController() : undefined
         const withLocal = (servers, invoke, publicSearch, invalidateStatus) => handle(servers, (server, name, input) => {
           const item = local.find(item => item.server === server)
-          return item ? item.invoke(name, input) : invoke(server, name, input)
+          return item ? item.invoke(name, input, controller?.signal) : invoke(server, name, input)
         }, publicSearch, invalidateStatus)
-        if (!remote.length) return await withLocal([])
-        return await session.use(withLocal, wait)
+        try {
+          if (!remote.length) return await withLocal([])
+          return await session.use(withLocal, wait)
+        } finally {
+          controller?.abort()
+        }
       } catch (error) {
         invalidateSearch()
         if (writing && (!dispatching || error?.unsent)) {

@@ -9,6 +9,7 @@ export const MAX_READS = 30
 export const MAX_OUTPUT = 65_536
 export const MAX_INPUT = 65_536
 const RUN_MS = 2000
+const EXPIRED = "The script did not finish within the 45 seconds one request has. Retry with fewer reads in one script."
 const OVERRAN = "The script ran for more than 2 seconds."
 const IDLE_MS = 120_000
 const CANCEL_MS = 200
@@ -183,11 +184,20 @@ export async function runScript(code, read, { runMs = RUN_MS, deadline = Infinit
     left = runMs - (used - base)
   }
   const turn = async timed => {
-    while (!inbox.length) {
-      const rest = deadline - performance.now()
-      if (rest <= 0) return stop("The script did not finish within the 45 seconds one request has. Retry with fewer reads in one script.")
+    while (true) {
+      const began = performance.now()
+      const rest = deadline - began
+      if (rest <= 0) return stop(EXPIRED)
+      if (inbox.length) break
       await arrival(timed ? Math.min(left, rest) : rest)
-      if (!timed || inbox.length) continue
+      if (!timed) continue
+      // Node 23 and early Node 24 lack worker CPU sampling. Keep the previous elapsed-time limit there.
+      if (!worker.cpuUsage) {
+        left -= performance.now() - began
+        if (left <= 0) return stop(OVERRAN)
+        continue
+      }
+      if (inbox.length || performance.now() >= deadline) continue
       // A looping script sends nothing, so ask its thread, which answers even then. One without a CPU answers late.
       worker.cpuUsage().then(usage => {
         charge(usage)
@@ -197,7 +207,7 @@ export async function runScript(code, read, { runMs = RUN_MS, deadline = Infinit
       if (!inbox.length && left <= 0) return stop(OVERRAN)
     }
     const message = inbox.shift()
-    if (message.cpu) charge(message.cpu)
+    if (worker.cpuUsage && message.cpu) charge(message.cpu)
     return left <= 0 ? stop(OVERRAN) : message
   }
 
@@ -205,17 +215,28 @@ export async function runScript(code, read, { runMs = RUN_MS, deadline = Infinit
   try {
     if (fresh) {
       const ready = await turn(false)
+      if (ready.stopped === EXPIRED) return ready
       if (!ready.ready) return { stopped: "The script engine could not start." }
     }
     worker.postMessage({ id: runId, code })
     let message = await turn(false)
     if (message.started) message = await turn(true)
     for (let reads = 1; message.read; reads++) {
-      const outcome = await read(message.read.path, message.read.input, reads)
+      let timer
+      let outcome
+      try {
+        const pending = read(message.read.path, message.read.input, reads)
+        outcome = await Promise.race([pending, new Promise(resolve => {
+          if (Number.isFinite(deadline)) timer = setTimeout(resolve, deadline - performance.now())
+        })])
+      } finally {
+        clearTimeout(timer)
+      }
+      if (!outcome || performance.now() >= deadline) return stop(EXPIRED)
       if (outcome.reply) {
         if (!broken) {
           worker.postMessage({ id: runId, cancel: true })
-          await arrival(CANCEL_MS)
+          await arrival(Math.min(CANCEL_MS, deadline - performance.now()))
           const ack = inbox.shift()
           if (ack?.id === runId && ack.cancelled && !ack.recycle) reusable = true
         }
@@ -232,6 +253,7 @@ export async function runScript(code, read, { runMs = RUN_MS, deadline = Infinit
     worker.off("error", onDead)
     worker.off("exit", onDead)
     if (reusable && !broken) parkWarm(worker)
+    else if (performance.now() >= deadline) void worker.terminate()
     else await worker.terminate()
   }
 }
