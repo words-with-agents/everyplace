@@ -590,8 +590,28 @@ function serviceContentBlock(block) {
   }
 }
 
+function serviceIdentifier(value) {
+  return typeof value === "string" && value.trim().length > 0
+}
+
+function serviceReviewLink(value, service, tool) {
+  const url = typeof value === "string" && URL.parse(value)
+  if (!url || !/^https?:$/.test(url.protocol) || url.pathname !== "/services") return false
+  const query = url.searchParams
+  if (!serviceIdentifier(service) || !serviceIdentifier(tool) || query.get("service") !== service || query.get("approval")) return false
+  const draft = query.get("draft")
+  if (!draft) return query.get("tool") === tool
+  if (draft !== tool) return false
+  // Match takeDraft in the web app. Only the fragment carries the input.
+  try {
+    return isRecord(JSON.parse(decodeURIComponent(url.hash.slice(1))))
+  } catch {
+    return false
+  }
+}
+
 // What an online service answered goes through the same checks as what a local connection answers.
-function serviceReply(name, tool, answer) {
+function serviceReply(name, { service, tool }, answer) {
   if (!isRecord(answer)) throw new UnreadableAnswer()
   if (name === "read_service" && ["done", "failed"].includes(answer.status)) {
     if (!isRecord(answer.result)) throw new UnreadableAnswer()
@@ -605,9 +625,11 @@ function serviceReply(name, tool, answer) {
   }
   if (name === "read_service") {
     if (answer.status !== "needs_person" || typeof answer.message !== "string" || !answer.message.trim()
-      || typeof answer.url !== "string" || !/^https?:$/.test(URL.parse(answer.url)?.protocol)) throw new UnreadableAnswer()
+      || !serviceReviewLink(answer.url, service, tool)) throw new UnreadableAnswer()
   }
-  else if (!Array.isArray(answer.services) || !answer.services.every(service => isRecord(service) && Array.isArray(service.tools))) {
+  else if (!Array.isArray(answer.services) || !answer.services.every(entry =>
+    isRecord(entry) && serviceIdentifier(entry.id) && Array.isArray(entry.tools)
+    && entry.tools.every(item => isRecord(item) && serviceIdentifier(item.name)))) {
     throw new UnreadableAnswer()
   }
   // The words of one tool or the name of an account can look like a secret. The rest is still of use.
@@ -1082,7 +1104,7 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
       }
       if (services && serviceTools.some(tool => tool.name === name)) {
         try {
-          return serviceReply(name, args.tool, await services(name, args))
+          return serviceReply(name, args, await services(name, args))
         } catch (error) {
           return serviceFailure(name, error)
         }

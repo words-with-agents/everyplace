@@ -2396,6 +2396,14 @@ test("a computer with no connections of its own reads online services", async t 
   const link = { status: "needs_person", url: "https://example.test/services?service=sv_1&tool=find_notes", message: "Give the person this link." }
   assert.deepEqual(JSON.parse((await ask("read_service", { service: "sv_1", tool: "find_notes" }, () => Response.json(link), link.url)).content[0].text), link)
 
+  const draft = "https://example.test/services?service=sv_1&draft=find_notes"
+  const review = (url: string) => ask("read_service", { service: "sv_1", tool: "find_notes" }, () => Response.json({ ...link, url }), url)
+  const valid = draft + "#%7B%7D"
+  assert.equal(JSON.parse((await review(valid)).content[0].text).url, valid)
+  for (const url of ["https://example.test/services", link.url.replace("sv_1", "sv_2"), link.url.replace("find_notes", "other"), draft, draft + "#%", draft + "#[]"]) {
+    assert.match((await review(url)).content[0].text, /outcome is unknown/)
+  }
+
   const refused = (status: number, message: string) => ask("read_service", { service: "sv_1", tool: "find_notes" }, () => Response.json({ message }, { status }))
   assert.equal((await refused(400, "This tool needs title.")).content[0].text, "This tool needs title.")
   assert.doesNotMatch((await refused(502, "The service answered an error: api_key=abcdefgh12345678")).content[0].text, /abcdefgh/)
@@ -2411,6 +2419,10 @@ test("a computer with no connections of its own reads online services", async t 
   assert.match((await ask("read_service", { service: "sv_1", tool: "find_notes" }, interrupted)).content[0].text, /outcome is unknown/)
   for (const status of [500, 502, 503, 504]) {
     assert.match((await refused(status, "Server error")).content[0].text, /outcome is unknown/)
+  }
+  for (const entry of [{ tools: [note] }, { id: "sv_1", tools: [null] }, { id: "sv_1", tools: [{ name: " " }] }]) {
+    const incomplete = await ask("search_services", {}, () => Response.json({ services: [entry] }))
+    assert.equal(incomplete.isError, true)
   }
   for (const answer of [{}, { services: {} }, { services: [null] }, { services: [{ tools: null }] }, { status: "done", result: { content: [] } }]) {
     const incomplete = await ask("search_services", {}, () => Response.json(answer))
