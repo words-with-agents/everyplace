@@ -720,7 +720,7 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
         if (off(name, agent)) continue
         const link = dirPrefix + name
         const target = skillsPrefix + name
-        if (linkable.has(name) || (keepLinks.has(name) && manifest.links[link] === target && lexists(link))) {
+        if (linkable.has(name) || (keepLinks.has(name) && manifest.links[link] && lexists(link))) {
           if (!linkable.has(name)) dirState.clean = false
           applyLink(link, target, false, dir, dirState, name)
         }

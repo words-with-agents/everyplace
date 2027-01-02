@@ -166,6 +166,17 @@ test("a local edit keeps older Node links after refresh without installed depend
   assert.deepEqual(report.removed, [])
 })
 
+test("a blocked update keeps links through an equivalent data folder", t => {
+  const { paths } = olderInstall(t)
+  const alias = join(paths.root, "alias")
+  symlinkSync(join(paths.store, ".."), alias, "dir")
+  writeFileSync(join(paths.store, "skills/pdf/scripts/fill.sh"), "edited here")
+  const source = required(["assets/logo.png", "scripts/fill.sh"])
+  const report = apply({ items: [{ ...skill(), source }], store: join(alias, "workspace"), home: paths.home, sidecars: paths.dir })
+  assert.match(report.conflicts[0], /local changes/)
+  assert.deepEqual([report.linked, report.removed], [[], []])
+})
+
 test("a pending older re-export preserves both existing links across retries", t => {
   const { paths, sync } = olderInstall(t)
   for (let attempt = 0; attempt < 2; attempt++) {
