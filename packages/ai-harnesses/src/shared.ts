@@ -80,12 +80,14 @@ export function count(value: unknown) {
 
 /**
  * `value.slice(from)` for a snapshot that repeats the text already sent. V8 keeps the
- * whole snapshot alive while a slice of it is in use, so an event with a short suffix of
- * a large one gets a copy. Unlike a UTF-8 round trip, this preserves lone surrogates.
+ * whole snapshot alive while a slice of it is in use, so a suffix that is small next to the
+ * text before it gets a copy. A UTF-16 buffer forces a copy and preserves lone surrogates.
  */
 export function detachedSuffix(value: string, from: number) {
   const suffix = value.slice(from)
-  return from > 16_384 && suffix.length < 1024 ? suffix.split("").join("") : suffix
+  return from >= 1_024 && from >= suffix.length * 8 && suffix.length <= 8_192
+    ? Buffer.from(suffix, "utf16le").toString("utf16le")
+    : suffix
 }
 
 export function inspectError(error: unknown, signal?: AbortSignal): HarnessInspection {

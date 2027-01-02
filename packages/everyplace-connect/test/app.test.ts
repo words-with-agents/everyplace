@@ -668,9 +668,9 @@ test("a feed request aborted while checking room connections ends at once withou
   const { app } = setup({
     channel: {
       ...channel,
-      async connections(owner) {
+      connections() {
         controller.abort()
-        return channel.connections(owner)
+        return new Promise<number>(() => {})
       },
     },
   })
@@ -687,6 +687,465 @@ test("a feed request aborted while checking room connections ends at once withou
   await flush()
   assert.equal(settled, true)
   assert.equal((await pending).status, 204)
+})
+
+/** How many of ada's reads the app would wake during `run`. They are private, so this watches the lookup. */
+async function readersWoken(run: () => Promise<unknown>) {
+  const { get } = Map.prototype
+  let woken = 0
+  const spy = mock.method(Map.prototype, "get", function (this: Map<unknown, unknown>, key: unknown) {
+    const value: unknown = get.call(this, key)
+    if (key === "ada" && value instanceof Set) for (const one of value) if (typeof one === "function") woken++
+    return value
+  })
+  try {
+    await run()
+  } finally {
+    spy.mock.restore()
+  }
+  return woken
+}
+
+test("a stalled socket count cannot delay a wake or the feed deadline", async () => {
+  const { channel } = fakeChannel()
+  const { app } = setup({
+    channel: { ...channel, connections: () => new Promise<number>(() => {}) },
+  })
+  const waiting = read(app, { wait: 5 })
+  await flush()
+  await app.add(comment("m1"))
+  assert.equal((await waiting).status, 200)
+
+  const silent = read(app, { wait: 1, after: 1 })
+  await flush()
+  await advance(1000)
+  assert.equal((await silent).status, 204)
+  assert.equal(await readersWoken(() => app.add(comment("m2"))), 0)
+})
+
+for (const sockets of [0, 1]) {
+  test(`an event added while a read counts ${sockets} open sockets wakes it at once and leaves no listener`, async () => {
+    const { channel } = fakeChannel()
+    let checks = 0
+    const { app } = setup({
+      channel: {
+        ...channel,
+        async connections() {
+          if (++checks === 1) await app.add(comment("m1"))
+          return sockets
+        },
+      },
+    })
+    let settled: Awaited<ReturnType<typeof read>> | undefined
+    const pending = read(app, { wait: 1 }).then((result) => (settled = result))
+    // The clock never moves here, so only the event itself can end the read.
+    await flush()
+    const early = settled
+    await advance(1000)
+    await pending
+    assert.equal(early?.status, 200)
+    assert.deepEqual(early.body.events.map((event: { messageId: string }) => event.messageId), ["m1"])
+    assert.equal(checks, 1)
+    assert.equal(await readersWoken(() => app.add(comment("m2"))), 0)
+  })
+}
+
+test("an event added while a read claims from the store wakes it at once", async () => {
+  const store = memoryStore()
+  let finds = 0
+  const late: ConnectStore = {
+    ...store,
+    async find(...args) {
+      const found = await store.find(...args)
+      if (++finds === 1) await app.add(comment("m1"))
+      return found
+    },
+  }
+  const { channel } = fakeChannel()
+  const app = createConnectApp({
+    store: late,
+    authenticate: () => "ada",
+    channel: { ...channel, connections() { throw new Error("unexpected connection check") } },
+  })
+  let status = 0
+  const pending = read(app, { wait: 1 }).then((result) => (status = result.status))
+  await flush()
+  const early = status
+  await advance(1000)
+  await pending
+  assert.equal(early, 200)
+})
+
+test("aborting while a claim is pending makes the notice immediately available again", async () => {
+  const controller = new AbortController()
+  const store = memoryStore()
+  const late: ConnectStore = {
+    ...store,
+    async update(owner, match, patch) {
+      const updated = await store.update(owner, match, patch)
+      if (patch.takenBy) controller.abort()
+      return updated
+    },
+  }
+  const app = createConnectApp({ store: late, authenticate: () => "ada" })
+  await app.add(comment("m1"))
+  const request = new Request(`${ORIGIN}/api/agent/feed?after=0&wait=10`, { signal: controller.signal })
+  assert.equal((await app.feed(request)).status, 204)
+  assert.equal((await read(app, { after: 1 })).body.events.length, 1)
+})
+
+test("aborted claims notify the room and only undelivered decisions suppress a changed answer", async () => {
+  const { channel, notices } = fakeChannel()
+  const controller = new AbortController()
+  const store = memoryStore()
+  const app = createConnectApp({
+    authenticate: () => "ada",
+    channel,
+    store: {
+      ...store,
+      async update(owner, match, patch) {
+        const updated = await store.update(owner, match, patch)
+        if (patch.takenBy === "replacement") controller.abort()
+        return updated
+      },
+    },
+  })
+  await app.add(decision())
+  assert.equal((await read(app)).status, 200)
+  await advance(RESEND_MS, 10_000)
+  const fresh = decision({ version: 4 })
+  const added = await app.add(fresh)
+  assert.ok(added)
+  notices.length = 0
+  const request = new Request(`${ORIGIN}/api/agent/feed?id=replacement&after=0`, { signal: controller.signal })
+  assert.equal((await app.feed(request)).status, 204)
+  assert.ok(notices.some(([owner, notice]) => owner === "ada" && notice.type === "feed" && notice.id === added.id))
+  assert.equal(await app.add(fresh), null)
+  assert.ok(await app.add(decision()))
+  assert.equal((await read(app, { after: 3 })).body.events.length, 2)
+})
+
+test("a changed answer during an aborted first claim replaces the original decision", async () => {
+  const controller = new AbortController()
+  const store = memoryStore()
+  const app = createConnectApp({
+    authenticate: () => "ada",
+    store: {
+      ...store,
+      async update(owner, match, patch) {
+        const updated = await store.update(owner, match, patch)
+        if (patch.takenBy === "first") {
+          assert.ok(await app.add(decision({ id: "changed" })))
+          controller.abort()
+        }
+        return updated
+      },
+    },
+  })
+  await app.add(decision({ id: "original" }))
+  const request = new Request(`${ORIGIN}/api/agent/feed?id=first&after=0`, { signal: controller.signal })
+  assert.equal((await app.feed(request)).status, 204)
+  assert.equal(await app.add(decision()), null)
+  const { body } = await read(app)
+  assert.deepEqual(body.events.map((event: { id: string }) => event.id), ["changed"])
+})
+
+for (const declines of [false, true]) test(declines
+  ? "a delayed claim skips a notice the same listener just declined"
+  : "an aborted read cannot release a later claim by the same listener in the same millisecond", async () => {
+  const controller = new AbortController()
+  const store = memoryStore()
+  const resume = Promise.withResolvers<void>()
+  let claims = 0
+  const app = createConnectApp({
+    authenticate: () => "ada",
+    store: {
+      ...store,
+      async update(owner, match, patch) {
+        if (patch.takenBy !== "one") return store.update(owner, match, patch)
+        if (++claims === 1) {
+          await resume.promise
+          return store.update(owner, match, patch)
+        }
+        const updated = await store.update(owner, match, patch)
+        if (declines) await ack(app, { id: updated[0]!.id, status: "elsewhere", listener: "one" })
+        else {
+          // Simulate another rollback releasing the claim before the delayed update.
+          await store.update(owner, { ids: match.ids! }, { takenAt: null, takenBy: null, claimId: null })
+        }
+        resume.resolve()
+        assert.equal((await delayed).status, declines ? 204 : 200)
+        controller.abort()
+        return updated
+      },
+    },
+  })
+  await read(app, { id: "two" })
+  await app.add(decision())
+  const delayed = read(app, { id: "one" })
+  await flush()
+  const request = new Request(`${ORIGIN}/api/agent/feed?id=one&after=0`, { signal: controller.signal })
+  assert.equal((await app.feed(request)).status, 204)
+  assert.equal((await read(app, { id: "two" })).status, declines ? 200 : 204)
+})
+
+for (const changed of [false, true]) test(`the previous holder declines after a retry aborts (changed answer: ${changed})`, async () => {
+  const controller = new AbortController()
+  const store = memoryStore()
+  const app = createConnectApp({
+    authenticate: () => "ada",
+    store: {
+      ...store,
+      async update(owner, match, patch) {
+        const updated = await store.update(owner, match, patch)
+        if (patch.takenBy === "replacement") {
+          if (changed) assert.ok(await app.add(decision({ id: "changed" })))
+          controller.abort()
+        }
+        return updated
+      },
+    },
+  })
+  const notice = await app.add(decision())
+  assert.ok(notice)
+  assert.equal((await read(app, { id: "one" })).status, 200)
+  await advance(RESEND_MS, 10_000)
+  const request = new Request(`${ORIGIN}/api/agent/feed?id=replacement&after=0`, { signal: controller.signal })
+  assert.equal((await app.feed(request)).status, 204)
+  const result = await ack(app, { id: notice.id, status: "elsewhere", listener: "one" })
+  if (!changed) assert.equal((await read(app, { id: "one" })).status, 204)
+  const { body } = await read(app, { id: "two" })
+  assert.deepEqual(body.events.map((event: { id: string }) => event.id), [changed ? "changed" : notice.id])
+  assert.equal(result.body.status, changed ? "cancelled" : "sent")
+})
+
+for (const extraRetry of [false, true]) test(`a predecessor's decline survives another decline (extra retry: ${extraRetry})`, async () => {
+  const { app, store } = setup()
+  const notice = await app.add(decision())
+  assert.ok(notice)
+  assert.equal((await read(app, { id: "one" })).status, 200)
+  await advance(RESEND_MS, 10_000)
+  assert.equal((await read(app, { id: "two" })).status, 200)
+  const decline = (listener: string) => ack(app, { id: notice.id, status: "elsewhere", listener })
+  await decline("one")
+  await decline("one")
+  if (extraRetry) {
+    await advance(RESEND_MS, 10_000)
+    assert.equal((await read(app, { id: "one" })).status, 204)
+    assert.equal((await read(app, { id: "two" })).status, 200)
+  }
+  assert.equal((await decline("two")).body.status, "gone")
+  assert.deepEqual((await store.find("ada", {}))[0]!.declined, ["one", "two"])
+})
+
+for (const timing of ["during", "after"]) test(`a predecessor declines ${timing} rollback of a third claim`, async () => {
+  const controller = new AbortController()
+  const store = memoryStore()
+  const app = createConnectApp({
+    authenticate: () => "ada",
+    store: {
+      ...store,
+      async update(owner, match, patch) {
+        const result = await store.update(owner, match, patch)
+        if (patch.takenBy === "three") {
+          if (timing === "during") await ack(app, { id: match.ids![0]!, status: "elsewhere", listener: "one" })
+          controller.abort()
+        }
+        return result
+      },
+    },
+  })
+  const notice = await app.add(decision())
+  assert.ok(notice)
+  for (const id of ["one", "two"]) {
+    assert.equal((await read(app, { id })).status, 200)
+    await advance(RESEND_MS, 10_000)
+  }
+  const request = new Request(`${ORIGIN}/api/agent/feed?id=three&after=0`, { signal: controller.signal })
+  assert.equal((await app.feed(request)).status, 204)
+  await post(app, "bye", { id: "three" })
+  const decline = (listener: string) => ack(app, { id: notice.id, status: "elsewhere", listener })
+  if (timing === "after") await decline("one")
+  assert.equal((await decline("two")).body.status, "gone")
+  assert.deepEqual((await store.find("ada", {}))[0]!.declined, ["one", "two"])
+})
+
+for (const timing of ["before", "after", "initial lookup"]) test(`an aborted last listener finishes a declined notice (timing: ${timing})`, async () => {
+  const controller = new AbortController()
+  const store = memoryStore()
+  let abortOnFind = false
+  const app = createConnectApp({
+    authenticate: () => "ada",
+    store: {
+      ...store,
+      async find(...args) {
+        const found = await store.find(...args)
+        if (abortOnFind) {
+          abortOnFind = false
+          await post(app, "bye", { id: "two" })
+          controller.abort()
+        }
+        return found
+      },
+      async update(owner, match, patch) {
+        if (timing === "after" && patch.takenBy === "two") await decline(match.ids![0]!)
+        const updated = await store.update(owner, match, patch)
+        if (patch.takenBy === "two" && updated.length) {
+          await post(app, "bye", { id: "two" })
+          controller.abort()
+        }
+        return updated
+      },
+    },
+  })
+  async function decline(id: string) {
+    assert.equal((await read(app, { id: "one" })).status, 200)
+    assert.equal((await ack(app, { id, status: "elsewhere", listener: "one" })).body.status, "sent")
+  }
+  assert.equal((await read(app, { id: "two" })).status, 204)
+  const notice = await app.add(decision())
+  assert.ok(notice)
+  if (timing !== "after") await decline(notice.id)
+  abortOnFind = timing === "initial lookup"
+  const request = new Request(`${ORIGIN}/api/agent/feed?id=two&after=0`, { signal: controller.signal })
+  assert.equal((await app.feed(request)).status, 204)
+  const [released] = await store.find("ada", {})
+  assert.equal(released!.status, "gone")
+  assert.equal(released!.takenAt, null)
+})
+
+for (const timing of ["before", "before with goodbye", "before retry lookup with goodbye", "after", "after with goodbye", "stalled"]) test(`an aborted retry preserves a decline (timing: ${timing})`, async () => {
+  const controller = new AbortController()
+  const store = memoryStore()
+  const { channel, notices } = fakeChannel()
+  let abortOnFind = false
+  const app = createConnectApp({
+    channel: timing === "stalled" ? { ...channel, connections: () => new Promise<number>(() => {}) } : undefined,
+    authenticate: () => "ada",
+    store: {
+      ...store,
+      async find(...args) {
+        const found = await store.find(...args)
+        if (abortOnFind) {
+          abortOnFind = false
+          await post(app, "bye", { id: "replacement" })
+          controller.abort()
+        }
+        return found
+      },
+      async update(owner, match, patch) {
+        if (patch.takenBy === "replacement") {
+          const claimed = !timing.startsWith("before") ? await store.update(owner, match, patch) : undefined
+          const result = await ack(app, { id: match.ids![0]!, status: "elsewhere", listener: "one" })
+          assert.deepEqual(result.body, { recorded: true, status: "sent" })
+          if (timing === "before retry lookup with goodbye") {
+            const missed = await store.update(owner, match, patch)
+            assert.equal(missed.length, 0)
+            abortOnFind = true
+            return missed
+          }
+          if (timing.endsWith("with goodbye") || timing === "stalled") await post(app, "bye", { id: "replacement" })
+          controller.abort()
+          if (claimed) return claimed
+        }
+        return store.update(owner, match, patch)
+      },
+    },
+  })
+  await app.add(decision())
+  assert.equal((await read(app, { id: "one" })).status, 200)
+  await advance(RESEND_MS, 10_000)
+  const request = new Request(`${ORIGIN}/api/agent/feed?id=replacement&after=0`, { signal: controller.signal })
+  notices.length = 0
+  const pending = app.feed(request)
+  if (timing === "stalled") {
+    await flush()
+    await advance(500)
+    assert.equal(notices.length, 1)
+  }
+  assert.equal((await pending).status, 204)
+  const [notice] = await store.find("ada", {})
+  assert.deepEqual(notice!.declined, ["one"])
+  if (timing.endsWith("with goodbye")) {
+    assert.equal(notice!.status, "gone")
+    return
+  }
+  assert.equal(await app.add(decision()), null)
+  assert.equal((await read(app, { id: "two" })).status, 200)
+})
+
+test("aborting during the retry lookup leaves the event for the next read", async () => {
+  const controller = new AbortController()
+  const store = memoryStore()
+  let finds = 0
+  const late: ConnectStore = {
+    ...store,
+    async find(...args) {
+      const found = await store.find(...args)
+      if (++finds === 1) await app.add(comment("m1"))
+      else if (finds === 2) controller.abort()
+      return found
+    },
+  }
+  const app = createConnectApp({ store: late, authenticate: () => "ada" })
+  const request = new Request(`${ORIGIN}/api/agent/feed?after=0&wait=10`, { signal: controller.signal })
+  assert.equal((await app.feed(request)).status, 204)
+  assert.equal((await read(app)).body.events.length, 1)
+})
+
+test("a read aborted as an event arrives leaves the event for the next read", async () => {
+  const { channel } = fakeChannel()
+  const controller = new AbortController()
+  let checks = 0
+  const { app } = setup({
+    channel: {
+      ...channel,
+      async connections() {
+        if (++checks === 1) {
+          await app.add(comment("m1"))
+          controller.abort()
+        }
+        return 1
+      },
+    },
+  })
+  const request = new Request(`${ORIGIN}/api/agent/feed?after=0&wait=10`, { headers: { authorization: "Bearer ada" }, signal: controller.signal })
+  assert.equal((await app.feed(request)).status, 204)
+  assert.equal((await read(app)).body.events.length, 1)
+})
+
+test("a read that is waiting is heard, and none is left once it answers, times out, is aborted or fails", async () => {
+  const { channel } = fakeChannel()
+  let broken = false
+  const { app } = setup({
+    channel: {
+      ...channel,
+      connections() {
+        if (broken) throw new Error("room is down")
+        return 1
+      },
+    },
+  })
+  const waiting = read(app, { wait: 5 })
+  await flush()
+  assert.equal(await readersWoken(() => app.add(comment("m1"))), 1)
+  assert.equal((await waiting).status, 200)
+
+  const silent = read(app, { wait: 1, after: 1 })
+  await flush()
+  await advance(1000)
+  assert.equal((await silent).status, 204)
+
+  const controller = new AbortController()
+  const aborted = app.feed(new Request(`${ORIGIN}/api/agent/feed?after=1&wait=5`, { headers: { authorization: "Bearer ada" }, signal: controller.signal }))
+  await flush()
+  controller.abort()
+  assert.equal((await aborted).status, 204)
+
+  broken = true
+  await assert.rejects(read(app, { wait: 5, after: 1 }), /room is down/)
+  broken = false
+  assert.equal(await readersWoken(() => app.add(comment("m2"))), 0)
 })
 
 test("normal acks take a single store update with zero find calls", async () => {
@@ -885,4 +1344,45 @@ test("sweep runs answered checks for stale starts with bounded concurrency 6 and
   await advance(TURN_MS, 600_000)
   await assert.rejects(failingApp.sweep(Date.now()), /lookup failed/)
   assert.ok(checked <= 6, `expected failure to stop wave 2, checked ${checked}`)
+})
+
+test("the predecessor can finish declining after the replacement releases", async () => {
+  const { app, store } = setup()
+  const notice = await app.add(decision())
+  assert.ok(notice)
+  assert.equal((await read(app, { id: "one" })).status, 200)
+  await advance(RESEND_MS, 10_000)
+  assert.equal((await read(app, { id: "two" })).status, 200)
+  const decline = (listener: string) => ack(app, { id: notice.id, status: "elsewhere", listener })
+  assert.equal((await decline("two")).body.status, "sent")
+  assert.equal((await decline("one")).body.status, "gone")
+  assert.deepEqual((await store.find("ada", {}))[0]!.declined, ["two", "one"])
+})
+
+test("an aborted retry cannot restore a claim released after selection", async () => {
+  const controller = new AbortController()
+  const store = memoryStore()
+  let released = false
+  const app = createConnectApp({
+    authenticate: () => "ada",
+    store: {
+      ...store,
+      async update(owner, match, patch) {
+        if (patch.takenBy === "two" && !released) {
+          released = true
+          await store.update(owner, { ids: match.ids! }, { takenAt: null, takenBy: null, claimId: null })
+        }
+        const updated = await store.update(owner, match, patch)
+        if (patch.takenBy === "two" && updated.length) controller.abort()
+        return updated
+      },
+    },
+  })
+  await app.add(decision())
+  assert.equal((await read(app, { id: "one" })).status, 200)
+  await advance(RESEND_MS, 10_000)
+  const request = new Request(`${ORIGIN}/api/agent/feed?id=two&after=0`, { signal: controller.signal })
+  assert.equal((await app.feed(request)).status, 204)
+  assert.ok(controller.signal.aborted)
+  assert.equal((await store.find("ada", {}))[0]!.takenBy, null)
 })

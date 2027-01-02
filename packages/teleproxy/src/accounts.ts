@@ -166,6 +166,8 @@ async function renew(account: Account, clientId: string, http: typeof fetch) {
   })
   if (!response.ok) {
     if ([400, 401, 403].includes(response.status)) account.needsLogin = true
+    // An unread body keeps its socket open until the provider closes it or the request times out.
+    await response.body?.cancel().catch(() => {})
     throw new Error("Provider refused renewal")
   }
   const value = await response.json()

@@ -1449,13 +1449,18 @@ export async function getWorkspaceSummary(db: Db, userId: string, workspaceId: s
     }).from(everyplaceItems)
       .where(eq(everyplaceItems.workspaceId, workspaceId))
       .orderBy(asc(everyplaceItems.kind), asc(everyplaceItems.name)),
-    () => workspaceMachines(db, workspaceId),
+    // Icons, model reports and agent files can add hundreds of KB per computer, and `everyplace.show` promises none of them.
+    () => db.select({ machine: { ...workspaceMachineLiveColumns, doctor: everyplaceMachines.doctor }, jobsAt: computerJobs.reportedAt }).from(everyplaceMachines)
+      .leftJoin(computerJobs, eq(computerJobs.machineId, everyplaceMachines.id))
+      .where(eq(everyplaceMachines.workspaceId, workspaceId)).orderBy(asc(everyplaceMachines.createdAt)),
     () => workspaceExclusions(db, workspaceId),
   ] as const)
   const workspace = owned[0]
   if (!workspace) throw notFound()
   const items = rows.map(({ id, name, kind, version, updatedAt }) => ({ id, name, kind, version, updatedAt }))
-  return buildWorkspaceUpdate(workspace, rows, items, machines, exclusions)
+  const summary = buildWorkspaceUpdate(workspace, rows, items,
+    machines.map(({ machine, jobsAt }) => ({ machine: { ...machine, icon: null, modelReport: null, agentFiles: null }, jobsAt })), exclusions)
+  return { ...summary, machines: summary.machines.map(({ icon: _icon, modelReport: _modelReport, agentFiles: _agentFiles, ...machine }) => machine) }
 }
 
 export async function getItem(db: Db, userId: string, workspaceId: string, itemId: string): Promise<Item | null> {
@@ -1502,7 +1507,11 @@ export async function getDoctorWorkspace(db: Db, userId: string, workspaceId: st
       id: everyplaceMachines.id, name: everyplaceMachines.name, revision: everyplaceMachines.revision,
       lastSeen: everyplaceMachines.lastSeen, conflict: everyplaceMachines.conflict,
       diskFree: everyplaceMachines.diskFree, memoryFree: everyplaceMachines.memoryFree,
-      setup: everyplaceMachines.setup, doctor: everyplaceMachines.doctor, agentFiles: everyplaceMachines.agentFiles,
+      setup: everyplaceMachines.setup, doctor: everyplaceMachines.doctor,
+      // Doctor never reads shared file text, which can reach 100 KB per computer, so it stays in the database.
+      agentFiles: sql<Machine["agentFiles"]>`CASE WHEN ${everyplaceMachines.agentFiles} IS NOT NULL THEN (
+        SELECT json_group_array(json_remove(value, '$.instructions.text', '$.memory.indexes')) FROM json_each(${everyplaceMachines.agentFiles})
+      ) END`.mapWith(everyplaceMachines.agentFiles).as("agent_files"),
     }).from(everyplaceMachines)
       .where(eq(everyplaceMachines.workspaceId, workspaceId))
       .orderBy(asc(everyplaceMachines.createdAt)),

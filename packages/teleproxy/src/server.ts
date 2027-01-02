@@ -289,7 +289,7 @@ export function createTeleproxy(
           onLimit: resetAt => { limitedUntil = pool.usageLimit(headers, account, resetAt) },
           finish(status) {
             if (status === 401) rejected(account, credentials, pool.env)
-            if (status === 429) account.blockedUntil = Math.max(account.blockedUntil, Date.now() + 60_000)
+            if (status === 429 && limitedUntil === undefined) account.blockedUntil = Math.max(account.blockedUntil, Date.now() + 60_000)
             const until = status === 429 ? limitedUntil : undefined
             finish(status, until, until ? pool.pinnedUsageError(until) : undefined)
           },
@@ -1289,10 +1289,25 @@ function readBody(req: IncomingMessage): Promise<Buffer> {
   })
 }
 
+/** Decodes at most `limit` characters as `text()` would, then drops the rest of the body. */
+async function readPrefix(response: Response, limit: number): Promise<string> {
+  if (!response.body) return ""
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let text = ""
+  while (text.length < limit) {
+    const { done, value } = await reader.read()
+    if (done) return (text + decoder.decode()).slice(0, limit)
+    text += decoder.decode(value, { stream: true })
+  }
+  void reader.cancel().catch(() => {})
+  return text.slice(0, limit)
+}
+
 async function upstreamErrorMessage(upstream: Response): Promise<string> {
   const fallback = `upstream returned HTTP ${upstream.status}`
   try {
-    const parsed = JSON.parse((await upstream.text()).slice(0, 65_536)) as { error?: { message?: unknown } }
+    const parsed = JSON.parse(await readPrefix(upstream, 65_536)) as { error?: { message?: unknown } }
     const message = parsed.error?.message
     return typeof message === "string" && message ? message.slice(0, 500) : fallback
   } catch {

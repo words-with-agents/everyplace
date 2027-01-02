@@ -503,6 +503,104 @@ test("translated() handles early client disconnect, upstream error, split UTF-8/
   assert.equal(respLastType, "response.completed")
 })
 
+test("translated upstream errors read only the first 65,536 characters", async t => {
+  const limit = 65_536
+  let pieces: Array<Uint8Array | Error> = []
+  let read = 0
+  let cancelled = false
+  const http: typeof fetch = async () => {
+    let next = 0
+    read = 0
+    cancelled = false
+    return new Response(new ReadableStream<Uint8Array>({
+      pull(controller) {
+        const piece = pieces[next++]
+        if (!piece) return controller.close()
+        if (piece instanceof Error) return controller.error(piece)
+        read += piece.byteLength
+        controller.enqueue(piece)
+      },
+      cancel() { cancelled = true },
+    }, { highWaterMark: 0 }), { status: 503, headers: { "retry-after": "7" } })
+  }
+  const port = await listen(t, createTeleproxy({
+    host: "127.0.0.1", port: 0, clientToken, maxTokens: 4096, timeoutMs: 10_000,
+    route: "messages-via-responses", upstream: new URL("http://127.0.0.1:1"), upstreamKey, upstreamAuth: "bearer",
+  }, () => {}, undefined, undefined, http))
+  const message = async (body: string | Uint8Array, size = 16_384, failure?: Error) => {
+    const bytes = Buffer.from(body as string)
+    pieces = Array.from({ length: Math.ceil(bytes.length / size) }, (_, i) => bytes.subarray(i * size, (i + 1) * size))
+    if (failure) pieces.push(failure)
+    const reply = await fetch(`http://127.0.0.1:${port}/v1/messages`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${clientToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ model: "gpt-5", max_tokens: 100, messages: [{ role: "user", content: "hi" }] }),
+    })
+    assert.equal(reply.status, 503)
+    assert.equal(reply.headers.get("retry-after"), "7")
+    const { error } = await reply.json() as { error: { type: string, message: string } }
+    assert.equal(error.type, "api_error")
+    return error.message
+  }
+  const fallback = "upstream returned HTTP 503"
+  const json = (text: string) => JSON.stringify({ error: { message: text } })
+
+  assert.equal(await message(""), fallback)
+  assert.equal(await message("not json"), fallback)
+  // One byte at a time splits every character, surrogate pair and the byte order mark.
+  assert.equal(await message(json("Café 🌸 日本語"), 1), "Café 🌸 日本語")
+  assert.equal(await message("\ufeff" + json("marked"), 1), "marked")
+  assert.equal(await message(json("💡".repeat(400)), 7), "💡".repeat(250))
+  // Malformed bytes become replacement characters, and a character cut off by the end of the body spoils the JSON.
+  const malformed = Buffer.concat([Buffer.from('{"error":{"message":"a'), Buffer.from([0xff, 0xe2, 0x82]), Buffer.from('b"}}')])
+  assert.equal(await message(malformed, 1), "a\ufffd\ufffdb")
+  assert.equal(await message(Buffer.concat([Buffer.from(json("cut")), Buffer.from([0xf0, 0x9f])]), 1), fallback)
+
+  // The limit counts characters, not bytes: JSON ending on it is read whole, and one more character cuts it.
+  for (const filler of ["x", "é", "日"]) {
+    const exact = json(filler.repeat(limit - json("").length))
+    assert.equal(exact.length, limit)
+    assert.equal(await message(exact), filler.repeat(500))
+    assert.equal(await message(json(filler.repeat(limit - json("").length + 1))), fallback)
+  }
+  // A surrogate pair across the limit is cut in half, as slicing the whole text does.
+  const padded = json("kept").padEnd(limit - 1)
+  assert.equal(await message(padded + "🌸"), fallback)
+  assert.equal(await message(padded + " 🌸"), "kept")
+
+  const oversized = json("kept").padEnd(8 * 1024 * 1024)
+  assert.equal(await message(oversized), "kept")
+  assert.equal(read, limit)
+  assert.equal(cancelled, true)
+
+  // A connection that drops before the limit loses the message. After it, the rest is never read, so the message stays.
+  assert.equal(await message(json("lost"), 16_384, new Error("socket hang up")), fallback)
+  assert.equal(await message(json("kept").padEnd(limit - 1), 16_384, new Error("socket hang up")), fallback)
+  assert.equal(await message(json("kept").padEnd(limit), 16_384, new Error("socket hang up")), "kept")
+})
+
+test("a translated upstream error that never ends closes its socket at the limit", async t => {
+  let closed!: () => void
+  const closing = new Promise<void>(resolve => { closed = resolve })
+  const upstream = createServer((req, res) => {
+    req.resume()
+    res.on("close", closed)
+    res.writeHead(503).write(JSON.stringify({ error: { message: "kept" } }).padEnd(100_000))
+  })
+  const upstreamPort = await listen(t, upstream)
+  const port = await listen(t, createTeleproxy({
+    host: "127.0.0.1", port: 0, clientToken, maxTokens: 4096, timeoutMs: 10_000,
+    route: "messages-via-responses", upstream: new URL(`http://127.0.0.1:${upstreamPort}`), upstreamKey, upstreamAuth: "bearer",
+  }, () => {}))
+  const reply = await fetch(`http://127.0.0.1:${port}/v1/messages`, {
+    method: "POST", signal: AbortSignal.timeout(5000),
+    headers: { authorization: `Bearer ${clientToken}`, "content-type": "application/json" },
+    body: JSON.stringify({ model: "gpt-5", max_tokens: 100, messages: [{ role: "user", content: "hi" }] }),
+  })
+  assert.equal((await reply.json() as { error: { message: string } }).error.message, "kept")
+  await closing
+})
+
 test("chatReply() Node stream fast path releases busy slot on early disconnect/upstream error, handles split UTF-8, and preserves Web ReadableStream fallback", async t => {
   const dir = mkdtempSync(join(tmpdir(), "teleproxy-chat-node-"))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
