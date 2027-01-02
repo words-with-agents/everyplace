@@ -115,8 +115,11 @@ function mountEditor(t, { path, kind = "script", id = "", body = "", save = requ
     nextSibling: node => node?.parent?.children[node.parent.children.indexOf(node) + 1] ?? null,
   })
   const button = { props: ["label", "disabled"], render() { return vue.h("button", { label: this.label, disabled: this.disabled }) } }
-  const skill = { ...item, managed: true, files: { [path]: "original" } }
-  const app = renderer.createApp(module.exports.default, path ? { skill, path, workspace } : { item, workspace })
+  const skill = vue.reactive({ ...item, managed: true, files: { [path]: "original" } })
+  const file = vue.ref()
+  const app = path
+    ? renderer.createApp({ render: () => vue.h(module.exports.default, { ref: file, skill, path, workspace, loading: skill.bodyDeferred }) })
+    : renderer.createApp(module.exports.default, { item, workspace })
   const textarea = {
     props: ["id", "modelValue", "disabled"],
     emits: ["update:modelValue", "focus"],
@@ -155,7 +158,7 @@ function mountEditor(t, { path, kind = "script", id = "", body = "", save = requ
     input.parent.parent.props.onInput?.(event)
     await vue.nextTick()
   }
-  return { guard, requests, toasts, field, type, find, finishEditing: instance.finishEditing, button: label => find(props => props.label === label) }
+  return { skill, guard, requests, toasts, field, type, find, finishEditing: path ? file.value.finishEditing : instance.finishEditing, button: label => find(props => props.label === label) }
 }
 
 test("clicking Publish directly rejects a duplicate draft and saves a corrected name", async t => {
@@ -338,4 +341,32 @@ test("description autosave retries a failed writer import without another edit",
   t.mock.timers.tick(500)
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(editor.requests.map(request => request.body), [skillFieldsWrite.withField(body, "description", "Updated")])
+})
+
+test("undoing file edits adopts the latest hydrated version", async t => {
+  const path = "references/example.md"
+  const editor = mountEditor(t, { kind: "skill", id: "skill", path })
+  const edit = value => editor.find(props => props["onUpdate:modelValue"]).props["onUpdate:modelValue"](value)
+  edit("local")
+  editor.skill.version = 2
+  editor.skill.bodyDeferred = true
+  editor.skill.files = undefined
+  await vue.nextTick()
+  const reload = editor.button("Load latest version")
+  assert.equal(reload.props.disabled, true)
+  reload.props.onClick()
+  assert.equal(editor.finishEditing(), false)
+  editor.skill.bodyDeferred = false
+  editor.skill.files = { [path]: "remote" }
+  await vue.nextTick()
+  assert.equal(editor.button("Load latest version").props.disabled, false)
+  edit("original")
+  await vue.nextTick()
+  edit("remote")
+  await vue.nextTick()
+  assert.equal(editor.finishEditing(), true)
+  edit("new edit")
+  await vue.nextTick()
+  await editor.button("Publish changes").props.onClick()
+  assert.equal(editor.requests[0].version, 2)
 })

@@ -22,11 +22,13 @@ const dirty = computed(() => draft.value !== base.value)
 const mode = ref<"rich" | "source">("rich")
 const version = ref(props.skill.version)
 const outdated = computed(() => dirty.value && version.value < props.skill.version)
-watch(() => props.skill.version, value => { if (!dirty.value) version.value = value })
-watch(text, value => {
-  if (dirty.value) return
-  draft.value = value
-  base.value = value
+watch([dirty, text, () => props.skill.version, () => props.loading], () => {
+  // A successful publish can precede the matching workspace refresh.
+  if (dirty.value || props.loading || props.skill.version < version.value) return
+  version.value = props.skill.version
+  draft.value = text.value
+  base.value = text.value
+  if (props.skill.files?.[props.path] === undefined) emit("back")
 })
 useEventListener(window, "beforeunload", event => {
   if (dirty.value) event.preventDefault()
@@ -75,6 +77,7 @@ async function publish() {
   }
 }
 function discard() {
+  if (props.loading || publishing.value) return
   base.value = text.value
   draft.value = text.value
   version.value = props.skill.version
@@ -86,12 +89,12 @@ function discard() {
   <section class="mx-auto flex w-full min-w-0 max-w-4xl flex-col">
     <div v-if="outdated" role="alert" class="flex flex-wrap items-center gap-3 py-3 text-sm text-warning">
       <span>A newer version is available. Copy your edits before reloading.</span>
-      <UiButton label="Load latest version" variant="outline" class="rounded-full" @click="discard" />
+      <UiButton label="Load latest version" :disabled="loading || publishing" variant="outline" class="rounded-full" @click="discard" />
     </div>
-    <LoadError v-if="loading && error && !dirty" :description="error" title="File unavailable" label="Retry" @retry="emit('retry')" />
-    <p v-else-if="loading && !dirty" role="status" class="mt-4 text-sm text-muted">Loading file…</p>
+    <LoadError v-if="loading && error" :description="error" title="File unavailable" label="Retry" @retry="emit('retry')" />
+    <p v-if="loading && !error && !dirty" role="status" class="mt-4 text-sm text-muted">Loading file…</p>
     <DocumentEditor
-      v-else
+      v-if="!loading || dirty"
       v-model="draft"
       v-model:mode="mode"
       :source-toggle="editable"
@@ -106,7 +109,7 @@ function discard() {
         <h1 class="font-mono text-lg font-semibold break-all">{{ name }}</h1>
       </template>
       <template v-if="editable" #actions>
-        <UiButton v-if="dirty" :disabled="publishing" class="rounded-full" variant="ghost" size="sm" label="Discard" @click="discard" />
+        <UiButton v-if="dirty" :disabled="loading || publishing" class="rounded-full" variant="ghost" size="sm" label="Discard" @click="discard" />
         <UiButton class="rounded-full" size="sm" label="Publish changes" :disabled="loading || !dirty || outdated" :loading="publishing" @click="publish" />
       </template>
       <template v-if="!editable" #body>
