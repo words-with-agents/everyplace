@@ -970,6 +970,35 @@ for (const timing of ["during", "after"]) test(`a predecessor declines ${timing}
   assert.deepEqual((await store.find("ada", {}))[0]!.declined, ["one", "two"])
 })
 
+test("an aborted claim after a decline finishes the notice when the remaining listener leaves", async () => {
+  const controller = new AbortController()
+  const store = memoryStore()
+  const app = createConnectApp({
+    authenticate: () => "ada",
+    store: {
+      ...store,
+      async update(owner, match, patch) {
+        const updated = await store.update(owner, match, patch)
+        if (patch.takenBy === "two" && updated.length) {
+          await post(app, "bye", { id: "two" })
+          controller.abort()
+        }
+        return updated
+      },
+    },
+  })
+  assert.equal((await read(app, { id: "two" })).status, 204)
+  const notice = await app.add(decision())
+  assert.ok(notice)
+  assert.equal((await read(app, { id: "one" })).status, 200)
+  assert.equal((await ack(app, { id: notice.id, status: "elsewhere", listener: "one" })).body.status, "sent")
+  const request = new Request(`${ORIGIN}/api/agent/feed?id=two&after=0`, { signal: controller.signal })
+  assert.equal((await app.feed(request)).status, 204)
+  const [released] = await store.find("ada", {})
+  assert.equal(released!.status, "gone")
+  assert.equal(released!.takenAt, null)
+})
+
 for (const timing of ["before", "before with goodbye", "after", "after with goodbye", "stalled"]) test(`an aborted retry preserves a decline (timing: ${timing})`, async () => {
   const controller = new AbortController()
   const store = memoryStore()

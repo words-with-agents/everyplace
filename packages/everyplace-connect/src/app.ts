@@ -191,9 +191,13 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
       batches.set(JSON.stringify(first), { ids: [], patch: first })
       for (const notice of taken) {
         const prior = previous.get(notice.id)
-        const patch = prior && prior.takenAt != null && prior.takenAt > RELEASED_FIRST
-          ? { takenAt: prior.takenAt, takenBy: prior.takenBy ?? null, claimId: prior.claimId ?? null, restoreAt: now, restorePrevious: prior.previousHolder }
-          : first
+        let patch: NoticePatch = first
+        if (prior && prior.takenAt != null && prior.takenAt > RELEASED_FIRST) {
+          patch = { takenAt: prior.takenAt, takenBy: prior.takenBy ?? null, claimId: prior.claimId ?? null, restoreAt: now, restorePrevious: prior.previousHolder }
+        } else if (prior?.declined.length) {
+          // A released decline still needs the last-listener check after rollback.
+          patch = { ...first, takenAt: null, restoreAt: now, restorePrevious: prior.previousHolder }
+        }
         const key = JSON.stringify(patch)
         const batch = batches.get(key)
         if (batch) batch.ids.push(notice.id)
