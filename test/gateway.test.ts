@@ -2837,8 +2837,22 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
 `, { mode: 0o700 })
     const input = new PassThrough()
     const output = new PassThrough()
-    const serving = serveGateway({ env: { PATH: home }, home, allowed: ["fast.get-page", "slow.get-page"], connectionWaitMs: 1500, input, output })
+    // Once "slow" has timed out, no clock ends the wait of a later question: its timer is held, so only an answer
+    // from Codex can end it, however slow this computer is.
+    const wait = 2000
+    const timers = { set: globalThis.setTimeout, clear: globalThis.clearTimeout }
+    const held = new Set<object>()
+    let holding = false
+    globalThis.setTimeout = ((run: () => void, ms?: number, ...rest: unknown[]) => {
+      if (!holding || !(ms! > wait - 100 && ms! <= wait)) return timers.set(run, ms, ...rest)
+      const timer = { unref() {} }
+      held.add(timer)
+      return timer
+    }) as typeof setTimeout
+    globalThis.clearTimeout = (timer => { if (!held.delete(timer as object)) timers.clear(timer) }) as typeof clearTimeout
+    const serving = serveGateway({ env: { PATH: home }, home, allowed: ["fast.get-page", "slow.get-page"], connectionWaitMs: wait, input, output })
     t.after(async () => {
+      Object.assign(globalThis, { setTimeout: timers.set, clearTimeout: timers.clear })
       input.end()
       await serving
       rmSync(home, { recursive: true, force: true })
@@ -2858,8 +2872,12 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     assert.doesNotMatch(first.line, /did not answer/)
     // Nothing matches, so this search waits until "slow" times out.
     assert.match((await search("absent")).line, /slow \(did not answer/)
+    holding = true
+    const questions = asked()
     const retrying = await search("fast")
     waited(retrying)
+    // The retry's question may still be on its way to Codex.
+    while (asked() === questions) await new Promise(resolve => timers.set(resolve, 5))
     const before = asked()
 
     const repeats = []
