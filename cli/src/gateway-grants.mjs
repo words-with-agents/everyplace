@@ -5,7 +5,7 @@ import { dirname, join } from "node:path"
 import { isRecord, writeFile } from "./files.mjs"
 import { containsSecret } from "./redaction.mjs"
 
-export const GRANTS_VERSION = 1
+export const GRANTS_VERSION = 2
 const PATH = /^(?!executor\.)[a-z0-9_-]+\.[a-z0-9_-]+$/i
 
 export const grantsFile = data => join(data, "gateway", "grants.json")
@@ -19,7 +19,7 @@ export function declaredKind({ annotations }) {
   return readOnlyHint === true && !destructiveHint ? "read" : "write"
 }
 
-export const emptyGrants = () => ({ version: GRANTS_VERSION, reads: [], prompts: [], writes: {}, undeclared: [] })
+export const emptyGrants = () => ({ version: 1, reads: [], prompts: [], writes: {}, undeclared: [] })
 
 /**
  * Throws unless `grant` is an HTTPS endpoint with the fields the input must match, or "any" for every input.
@@ -65,7 +65,7 @@ function parseGrants(text) {
   } catch {
     throw new Error("The gateway grants are not JSON.")
   }
-  if (!isRecord(grants) || grants.version !== GRANTS_VERSION)
+  if (!isRecord(grants) || (grants.version !== 1 && grants.version !== GRANTS_VERSION))
     throw new Error("The gateway grants use a version this release does not know. Install the current Everyplace CLI.")
   const { reads = [], prompts = [], writes = {}, undeclared } = grants
   if (![reads, prompts].every(list => Array.isArray(list) && list.every(isToolPath)) || !isRecord(writes))
@@ -74,9 +74,9 @@ function parseGrants(text) {
     if (!isToolPath(path)) throw new Error("The gateway grants are malformed.")
     checkWriteGrant(grant)
   }
-  // The reads the owner granted by name although the server declares nothing about them. Releases up to 0.3.9 skip this
-  // list and keep it when they save, so a path whose read grant is gone no longer counts.
-  return { ...grants, reads, prompts, writes, undeclared: reads.filter(path => Array.isArray(undeclared) && undeclared.includes(path)) }
+  // Version 1 writers preserve unknown fields across revoke and re-grant. Never trust an approval they could retain.
+  const approved = grants.version === GRANTS_VERSION && Array.isArray(undeclared) ? new Set(undeclared) : new Set()
+  return { ...grants, reads, prompts, writes, undeclared: reads.filter(path => approved.has(path)) }
 }
 
 /** Reads the grants, applies `change` and saves them under one lock, so two commands never drop each other's change. */
@@ -103,7 +103,7 @@ export function checkSeparate(grants) {
 function saveGrants(file, grants) {
   const sorted = list => [...new Set(list)].sort()
   const undeclared = sorted(grants.undeclared.filter(path => grants.reads.includes(path)))
-  writeFile(file, JSON.stringify({ ...grants, reads: sorted(grants.reads), prompts: sorted(grants.prompts), undeclared: undeclared.length ? undeclared : undefined }, null, 2) + "\n")
+  writeFile(file, JSON.stringify({ ...grants, version: undeclared.length ? GRANTS_VERSION : 1, reads: sorted(grants.reads), prompts: sorted(grants.prompts), undeclared: undeclared.length ? undeclared : undefined }, null, 2) + "\n")
 }
 
 /** Every granted path, for listing: [kind, path, match?, destructive?]. */

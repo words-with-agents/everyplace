@@ -129,6 +129,7 @@ test("a tool the server declares nothing about is served as a read only while it
     ...["plain", "empty", "titled"].map(tool => `The server does not say whether google_calendar.${tool} only reads.`),
   ])
 
+  assert.equal(box.grants().version, 2, "older writers must refuse files with approvals")
   assert.deepEqual(box.grants().undeclared, ["empty", "plain", "titled"].map(tool => `google_calendar.${tool}`))
 
   const served = async (flags = ["--grants-from", box.grantsFile]) => {
@@ -171,6 +172,14 @@ test("a tool the server declares nothing about is served as a read only while it
   assert.equal((await revoke("--reads")).code, 0)
   assert.deepEqual(box.grants().reads, [])
   assert.equal("undeclared" in box.grants(), false)
+
+  assert.equal(box.grants().version, 1)
+  // A legacy writer preserved the unknown approval through revoke and then added the read again.
+  writeFileSync(box.grantsFile, JSON.stringify({ ...box.grants(), reads: ["google_calendar.plain"], undeclared: ["google_calendar.plain"] }))
+  const legacy = box.gateway(["--grants-from", box.grantsFile])
+  const denied = await legacy.script('return await call("google_calendar.plain", {})')
+  assert.match(denied.result.content[0].text, /Granted but not served:/)
+  await legacy.close()
 
   // A server that cannot be asked leaves nothing approved, and the command says what to do.
   box.status({ google_calendar: { runtimeStatus: "failed" } })

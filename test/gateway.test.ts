@@ -208,6 +208,15 @@ const script = (code: string, endpoints?: object) => request("execute", { code, 
 const page = (name: string) => `(await call("my-docs.get-page", { page: "${name}" })).structuredContent.page`
 
 describe("gateway", { concurrency: 6 }, () => {
+test("prepared searches isolate approvals for reads without hints", t => {
+  const { env, home } = publicProfile(t)
+  const open = (prepare: boolean, approvals: string[]) => preparedSearch(env.EVERYPLACE_HOME, home, [read.path], ["my-docs"], prepare, approvals)
+  const entries = [{ label: read.path, keywords: "Read a document", inputSchema: { type: "object" } }]
+  open(true, [read.path]).save(entries)
+  assert.equal(open(false, []), undefined)
+  assert.deepEqual(open(false, [read.path]).entries, entries)
+})
+
 test("write grants pin the endpoint and input and never run as reads or prompts", async t => {
   const { home, env, run, calls, setEndpoint } = fixture(t)
   Object.assign(env, { DOCS_AUTH: "oAuth" })
@@ -1804,7 +1813,7 @@ test("a gateway reads grants from a private file, applies changes before the nex
   await refused(/regular file you own with mode 0600/)
   save("{ not json")
   await refused(/not JSON/)
-  save(JSON.stringify({ version: 2, reads: [read.path] }))
+  save(JSON.stringify({ version: 3, reads: [read.path] }))
   await refused(/version this release does not know/)
   writeFileSync(join(home, "elsewhere.json"), grants([read.path]), { mode: 0o600 })
   rmSync(file)

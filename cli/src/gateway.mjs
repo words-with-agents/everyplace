@@ -793,7 +793,7 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
     return named.map(path => ({ path, expectedEndpoint: endpoints[path] }))
   }
   const openIndex = () => data && docsAliases && !writes.size && !promptListPaths.length
-    ? preparedSearch(data, home, [...allowedSet], allowedAliases, prepare) : undefined
+    ? preparedSearch(data, home, [...allowedSet], allowedAliases, prepare, undeclared) : undefined
   let prepared
   function saveSearch(available, publicSearch, entries) {
     const complete = publicSearch && available.size === allowedSet.size && [...available.values()].every(target =>
