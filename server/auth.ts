@@ -11,7 +11,7 @@ import { useRuntimeConfig } from "nuxt/server"
 import { db, schema } from "vite-hub/database"
 import { user as users } from "./databases/default/auth"
 import { authProviders, createAuthDatabase, isAllowedMember, memberPolicy, parseMembers } from "./utils/access"
-import { afterPasskeyChange, guardPasskeys, keepPasskeyCheck, refuseOtherPasskeys } from "./utils/recent-passkey"
+import { afterPasskeyChange, guardPasskeys, keepPasskeyCheck, refuseOtherPasskeys, showsPage } from "./utils/recent-passkey"
 import { sweepExpiredSessions } from "./utils/sessions"
 import { serverOnlyOAuthOptions } from "./utils/oauth-options"
 import { organizationPaths, organizationPlugin } from "./utils/organization-plugin"
@@ -72,7 +72,7 @@ function buildAuthParts(origin: string, membersList: string, services: boolean) 
     hooks: services ? { before: guardPasskeys(db), after: afterPasskeyChange(db) } : {},
     policy: memberPolicy(allowed),
     plugins: [
-      ...mcpOAuth({ resource: `${origin}/mcp`, loginPage: "/oauth", scopes: services ? [ASK_SCOPE] : [] }),
+      ...mcpOAuth({ resource: `${origin}/mcp`, loginPage: "/oauth", scopes: services ? [ASK_SCOPE] : [], provider: services ? { signup: { shouldRedirect: showsPage(db) } } : {} }),
       apiKeys(),
       // `everyplace pair` asks for a code here and a person approves it at /device. The CLI never takes the plugin's
       // session token: /device/token is off, and POST /api/device/pair trades an approved code for a computer token.
