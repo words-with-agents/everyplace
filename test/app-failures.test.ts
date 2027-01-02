@@ -261,6 +261,7 @@ const refusals: [what: string, file: string, props: object, modules: object, act
   ["computer scope", "ComputerSettings.vue", { workspace: profile, machine, links: new Map() }, {}, page => page.changeScope!(true as never)],
   ["computer edit", "ComputerEdit.vue", { workspace: profile, machine }, { "../../../shared/computer-activity": { computerIcons: {}, isComputerIconUrl: () => false } }, page => page.save!()],
   ["session sharing change", "WorkspaceSettings.vue", { workspace: profile }, {}, page => page.toggleSessions!()],
+  ["agent memory change", "WorkspaceSettings.vue", { workspace: profile }, {}, page => page.setMemory!(false)],
   ["profile edit", "WorkspaceSettings.vue", { workspace: profile }, {}, page => page.save!(), page => page.error!.value],
   ["access change", "AgentAccessSelect.vue", { workspaceId: "ws", access: "read" }, { "~/utils/consent-access": consentAccess }, page => page.change!({ target: {} } as never)],
   ["sync request", "SyncButton.vue", { workspaceId: "ws" }, {}, page => page.sync!()],

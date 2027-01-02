@@ -102,8 +102,8 @@ export async function measuredD1() {
   return { db, sqlite, track, account, prepare }
 }
 
-/** A database with the migrations before `migration` applied; `migrate()` applies the rest, as a deploy does. */
-export function seededDb(migration = "") {
+/** A database with the migrations before `migration` applied; `migrate()` applies the rest, as a deploy does. `early` names later ones whose columns the current code reads. */
+export function seededDb(migration = "", early: string[] = []) {
   const sqlite = new DatabaseSync(":memory:")
   sqlite.exec("PRAGMA foreign_keys = ON")
   const root = new URL("../server/databases/default/migrations/", import.meta.url)
@@ -111,8 +111,9 @@ export function seededDb(migration = "") {
   const apply = (names: string[]) => {
     for (const dir of names) sqlite.exec(readFileSync(new URL(dir + "/migration.sql", root), "utf8"))
   }
-  apply(dirs.filter(dir => dir < migration))
-  return { db: drizzle({ client: sqlite }), migrate: () => apply(dirs.filter(dir => dir >= migration)) }
+  const before = (dir: string) => dir < migration || early.includes(dir)
+  apply(dirs.filter(before))
+  return { db: drizzle({ client: sqlite }), migrate: () => apply(dirs.filter(dir => !before(dir))) }
 }
 
 /** Better Auth with the organization and api-key plugins on `db`. `as(userId)` signs that user in with a session cookie. */

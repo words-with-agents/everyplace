@@ -284,7 +284,7 @@ export type MachineBlobField = "icon" | "doctor" | "modelReport" | "agentFiles"
 export type MachineUpdate = Omit<Machine, "exclusions" | "overrides" | MachineBlobField>
   & Partial<Pick<Machine, "exclusions" | "overrides" | MachineBlobField>>
 export type WorkspaceUpdate = Pick<typeof everyplaceWorkspaces.$inferSelect,
-  "id" | "name" | "importProfile" | "revision" | "agentAccess" | "agentUsageAccess" | "shareSessions" | "primaryMachineId" | "modelRules"
+  "id" | "name" | "importProfile" | "revision" | "agentAccess" | "agentUsageAccess" | "shareSessions" | "agentMemory" | "primaryMachineId" | "modelRules"
 > & {
   items: Item[] | null
   machines: Machine[]
@@ -488,6 +488,7 @@ const workspaceColumns = {
   agentAccess: everyplaceWorkspaces.agentAccess,
   agentUsageAccess: everyplaceWorkspaces.agentUsageAccess,
   shareSessions: everyplaceWorkspaces.shareSessions,
+  agentMemory: everyplaceWorkspaces.agentMemory,
   createdAt: everyplaceWorkspaces.createdAt,
 }
 
@@ -834,6 +835,7 @@ function workspaceHeader(workspace: Awaited<ReturnType<typeof ownWorkspaceWithRu
     agentAccess: workspace.agentAccess,
     agentUsageAccess: workspace.agentUsageAccess,
     shareSessions: workspace.shareSessions,
+    agentMemory: workspace.agentMemory,
     primaryMachineId: workspace.primaryMachineId,
     modelRules: workspace.modelRules?.filter(rule => !rule.machineId || machineIds.has(rule.machineId)) ?? null,
   }
@@ -2187,6 +2189,15 @@ export async function setShareSessions(db: Db, userId: string, enabled: boolean,
   return { enabled }
 }
 
+/** One profile's agent memory switch. Its computers follow it on their next sync. */
+export async function setAgentMemory(db: Db, userId: string, id: string, enabled: boolean) {
+  const [updated] = await withHistory(db, () => db.update(everyplaceWorkspaces).set({ agentMemory: enabled })
+    .where(and(eq(everyplaceWorkspaces.id, id), eq(everyplaceWorkspaces.userId, userId), ne(everyplaceWorkspaces.agentMemory, enabled)))
+    .returning({ id: everyplaceWorkspaces.id }), { workspaceId: id, type: "access.memory.changed", data: { enabled } }, OWNER)
+  if (!updated) await ownWorkspace(db, userId, id)
+  return { enabled }
+}
+
 /** `everyplace link on|off`: the computer token stands for its owner. */
 export async function deviceShareSessions(db: Db, authorization: string | null | undefined, enabled?: boolean) {
   const [row] = await db.select({ machineId: everyplaceMachines.id, userId: everyplaceWorkspaces.userId, skillsOnly: everyplaceMachines.skillsOnly, enabled: everyplaceWorkspaces.shareSessions }).from(everyplaceMachines)
@@ -2236,6 +2247,7 @@ type SyncState = {
   importProfile: string
   skillsOnly: boolean
   shareSessions: boolean
+  agentMemory: boolean
   modelRules?: typeof everyplaceWorkspaces.$inferSelect.modelRules
   primaryId?: string | null
   primaryClaudeFallback?: typeof everyplaceMachines.$inferSelect.claudeFallback
@@ -2295,7 +2307,7 @@ function buildSyncResponse(
 ) {
   const { revision, skillsOnly } = workspace
   const response = {
-    revision, items, ...(recorded.hooks && { hooks: true }), ...(!workspace.shareSessions && { shareSessions: false }), ...(skillsOnly && { skillsOnly }),
+    revision, items, ...(recorded.hooks && { hooks: true }), ...(!workspace.shareSessions && { shareSessions: false }), ...(!workspace.agentMemory && !skillsOnly && { agentMemory: false }), ...(skillsOnly && { skillsOnly }),
     ...(Boolean(recorded.cua) && { cua: true }),
     ...(machine.discoveryId && { discoveryId: machine.discoveryId }),
     ...(report.modelSettings && { modelRules: skillsOnly ? {} : deviceRules(workspace.modelRules ?? [], machine.id) }),
@@ -2335,6 +2347,7 @@ export async function deviceSyncFromToken(db: Db, authorization: string | null |
       revision: everyplaceWorkspaces.revision,
       importProfile: everyplaceWorkspaces.importProfile,
       shareSessions: everyplaceWorkspaces.shareSessions,
+      agentMemory: everyplaceWorkspaces.agentMemory,
       ...(report.modelSettings && { modelRules: everyplaceWorkspaces.modelRules }),
       ...(report.claudeFallback && {
         primaryId: sql<string | null>`${primaryMachine.id}`.as("primary_id"),
@@ -2469,6 +2482,7 @@ async function readDeviceSync(db: Db, machine: SyncMachine, report: DeviceReport
       importProfile: everyplaceWorkspaces.importProfile,
       skillsOnly: everyplaceMachines.skillsOnly,
       shareSessions: everyplaceWorkspaces.shareSessions,
+      agentMemory: everyplaceWorkspaces.agentMemory,
       ...(report.modelSettings && { modelRules: everyplaceWorkspaces.modelRules }),
       ...(report.claudeFallback && { primaryId: primaryMachine.id, primaryClaudeFallback: primaryMachine.claudeFallback }),
     }).from(everyplaceWorkspaces)

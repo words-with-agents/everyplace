@@ -103,13 +103,15 @@ Sync also writes your published instructions into the global instruction file of
 
 Everyplace writes between `<!-- everyplace:begin … -->` and `<!-- everyplace:end -->` and leaves the rest of the file as it is. Edit your own text above or below the block. If you change the block itself, or the file is a link, Everyplace leaves the file alone and says why in the sync log and under **Instructions**. If you delete the block, Everyplace takes that as a no for that agent and doesn't add it back. To stop one agent getting the block, uncheck **Profile instructions** for it under **Instructions → On your computers**; check it again to bring the block back. Remove all instructions, or unpair the computer, to remove the block.
 
-**Instructions → On your computers** lists each agent's instruction file and memory folder for each computer, with their sizes. Everyplace never changes an agent's memory. Text stays on the computer until you share it from there:
+**Instructions → On your computers** lists each agent's instruction file and memory folder for each computer, with their sizes. Everyplace never edits those memories. Text stays on the computer until you share it from there:
 
 ```sh
 npx --yes --allow-remote=root --package=https://everyplace.dev/everyplace.tgz everyplace sync --watch --share-agent-files
 ```
 
 With the flag, each sync sends the instruction files and each memory folder's index file, such as Claude Code's `MEMORY.md`, up to 25 KB each and 100 KB in all. A file that looks like it holds a token or private key stays on the computer. Memory folders are named after project paths, so project names are sent only with the flag. Run sync without the flag to clear the shared text.
+
+To stop agents from using memory, turn off **Agent memory** in **Library settings**. From the next sync, new Claude Code and Codex sessions on this profile's computers neither read nor save memories. This includes the Claude accounts that `everyplace accounts` launches. Saved memories stay on the computer. Turn it on again, or unpair the computer, and each computer returns to the setting it had before. It is on by default, which changes nothing. Computers set to **Skills only**, Gemini CLI and Antigravity are not affected, and an older CLI ignores the switch.
 
 To apply instructions and MCP settings to one trusted project, run the watcher there with the optional flag below, in place of the ordinary watcher.
 

@@ -267,6 +267,7 @@ async function post(server, path, body, token, redirect, signal, answerWithin) {
     || ((data.revision !== body.since || data.items != null) && !Array.isArray(data.items))
     || (data.items != null && !data.items.every(item => validSyncItem(item, body.holdsItems)))
     || (data.shareSessions !== undefined && typeof data.shareSessions !== "boolean")
+    || (data.agentMemory !== undefined && typeof data.agentMemory !== "boolean")
   )) throw new UnreadableAnswer()
   if (path === "/api/device/sync" && data.items?.some(item => item.kind === "skill" && item.files != null)) {
     const { releaseFiles } = await import("./skill-files.mjs")
@@ -511,6 +512,7 @@ export async function syncOnce({ config, where, since, applied, log, requireSkil
   let result
   try {
     saveSessionPolicy(where, config, res)
+    await followMemory(where, config, res.agentMemory ?? true, log)
     saveMarkers(res)
     before.sent?.()
     if (setup.claudeAccounts) (await import("./teleproxy.mjs")).saveFallback(pool, res.claudeFallback)
@@ -561,6 +563,8 @@ export async function syncOnce({ config, where, since, applied, log, requireSkil
     return -1
   }
   const { revision, conflict, conflictPaths, settings, historyDays, modelReport, digest, quiet, applyMutated, settingsMutated } = result
+  // Installing skills can create the Claude home. Enforce memory before confirmation can fail.
+  if (res.items && res.agentMemory === false) await followMemory(where, config, false, log)
   if (quiet) return revision
   if (watchCache) {
     if (conflict && conflictPaths) {
@@ -594,10 +598,24 @@ export async function syncOnce({ config, where, since, applied, log, requireSkil
   checkSyncPairing(file, config)
   checkScope(confirmed)
   saveSessionPolicy(where, config, confirmed)
+  if (confirmed.agentMemory !== res.agentMemory)
+    await followMemory(where, config, confirmed.agentMemory ?? true, log)
   saveMarkers(confirmed)
   where.lastModelReport = digest
   after.sent?.()
   return revision
+}
+
+// The server sends agentMemory only while the profile has memory off.
+async function followMemory(where, config, on, log) {
+  if (on && !existsSync(join(where.data, "agent-memory.json"))) return
+  const [{ syncMemory }, { withStoreLock }] = await Promise.all([import("./memory.mjs"), import("./sync-revision.mjs")])
+  const problems = await withStoreLock(where.data, () => {
+    checkSyncPairing(where.config, config)
+    return syncMemory(where, on).join("\n")
+  })
+  if (problems && problems !== where.lastMemoryProblems) log(`Couldn't change agent memory. The next sync tries again.\n${problems}`)
+  where.lastMemoryProblems = problems
 }
 
 async function applySyncResponse({ config, where, res, log, adopt, prefetched, pairingKey, manifestFile, sidecarWatch }) {
@@ -1199,6 +1217,9 @@ export async function main(argv, { env = process.env, log = console.log, input =
       }
       restoreAdopted(where.adopted, log)
       syncSettings(where, config, "disable")
+      // Without the pairing no later sync could give memory back, so a file that refuses keeps it.
+      const stillOff = (await import("./memory.mjs")).syncMemory(where, true)
+      if (stillOff.length) throw new Error(`Couldn't give agent memory back. Fix this, then run unpair again.\n${stillOff.join("\n")}`)
       forgetLimitations(where, config, () => {
         preserveUnpairedPolicy(where)
         unlinkSync(where.config)

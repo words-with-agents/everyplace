@@ -34,6 +34,8 @@ export const everyplaceWorkspaces = sqliteTable(
     agentUsageAccess: integer("agent_usage_access", { mode: "boolean" }).notNull().default(false),
     // Paired browsers read sessions live from computers over link. The owner keeps one value on every profile.
     shareSessions: integer("share_sessions", { mode: "boolean" }).notNull().default(true),
+    // Off turns agent memory off on the profile's computers. On leaves each computer's own setting.
+    agentMemory: integer("agent_memory", { mode: "boolean" }).notNull().default(true),
     createdAt: integer("created_at").notNull(),
   },
   (table) => [

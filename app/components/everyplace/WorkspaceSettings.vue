@@ -2,13 +2,14 @@
 import AgentAccessSelect from "./AgentAccessSelect.vue"
 import type { WorkspaceDetail } from "../../../shared/workspace"
 
-const props = defineProps<{ workspace: { id: string; name: string; logo: string | null }; agentAccess?: WorkspaceDetail["agentAccess"]; shareSessions?: boolean }>()
+const props = defineProps<{ workspace: { id: string; name: string; logo: string | null }; agentAccess?: WorkspaceDetail["agentAccess"]; shareSessions?: boolean; agentMemory?: boolean }>()
 const emit = defineEmits<{ saved: []; close: []; access: [] }>()
 const name = ref(props.workspace.name)
 const logo = ref(props.workspace.logo)
 const { choose, busy, error } = useImageUpload(image => { logo.value = image })
 const toast = useToast()
 const savingSessions = ref(false)
+const savingMemory = ref(false)
 
 async function toggleSessions() {
   savingSessions.value = true
@@ -19,6 +20,18 @@ async function toggleSessions() {
     toast.add({ title: "Couldn't change session sharing", description: problemText(e), color: "error" })
   } finally {
     savingSessions.value = false
+  }
+}
+
+async function setMemory(enabled: boolean) {
+  savingMemory.value = true
+  try {
+    await $fetch(`/api/workspaces/${props.workspace.id}/agent-memory`, { method: "POST", body: { enabled } })
+    emit("access")
+  } catch (e) {
+    toast.add({ title: "Couldn't change agent memory", description: problemText(e), color: "error" })
+  } finally {
+    savingMemory.value = false
   }
 }
 
@@ -66,6 +79,13 @@ async function save() {
           <p class="text-xs text-muted">Paired browsers read sessions live from your computers. Sessions are never uploaded. This applies to every computer on your account, on its next sync.</p>
         </div>
         <UiButton variant="outline" :label="shareSessions ? 'Turn off' : 'Turn on'" :loading="savingSessions" :disabled="savingSessions" @click="toggleSessions" />
+      </section>
+      <section v-if="agentMemory !== undefined" class="mt-4 flex items-center justify-between gap-3 border-t border-default pt-4 text-sm">
+        <div class="space-y-1">
+          <h3 id="agent-memory" class="font-medium">Agent memory</h3>
+          <p id="agent-memory-help" class="text-xs text-muted">On keeps the memory setting each computer already has. Off stops Claude Code and Codex from using or saving memories on every computer in this library. Saved memories are kept. Applies to new agent sessions after the next sync, on computers with the current CLI.</p>
+        </div>
+        <UiSwitch :model-value="agentMemory" aria-labelledby="agent-memory" aria-describedby="agent-memory-help" :disabled="savingMemory" @update:model-value="setMemory($event === true)" />
       </section>
     </template>
     <template #footer>

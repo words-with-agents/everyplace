@@ -54,7 +54,7 @@ test("an idle poll reads and sends no items or targets, and the dashboard keeps 
   const { id } = await createWorkspace(db, "owner", "Work")
   const laptop = await pairComputer(db, "owner", id, "laptop")
   await pairComputer(db, "owner", id, "desktop")
-  for (let i = 0; i < 20; i++) await saveItem(db, "owner", id, { kind: "skill", name: `skill-${i}`, body: "Body ".repeat(200), machineId: laptop.machineId })
+  for (let i = 0; i < 24; i++) await saveItem(db, "owner", id, { kind: "skill", name: `skill-${i}`, body: "Body ".repeat(200), machineId: laptop.machineId })
   const full = await getWorkspaceWithInventory(db, "owner", id) as WorkspaceDetail
   assert.ok(full.machines[1]!.exclusions.length)
 

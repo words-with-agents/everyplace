@@ -3,7 +3,7 @@ import { test } from "node:test"
 import { parse, safeParse } from "valibot"
 import { MachineBody } from "../server/utils/everyplace-schemas.ts"
 import { eq, sql } from "drizzle-orm"
-import { createWorkspace, deleteItem, deviceShareSessions, deviceSync, deviceSyncFromToken, getWorkspace, setPrimary, setSkillTarget, setTargetDefault, initializeWorkspaces, machineFromToken, removeMachine, requestDoctor, requestSync, saveItem, setShareSessions, updateMachine } from "../server/utils/everyplace.ts"
+import { createWorkspace, deleteItem, deviceShareSessions, deviceSync, deviceSyncFromToken, getWorkspace, setPrimary, setSkillTarget, setTargetDefault, initializeWorkspaces, machineFromToken, removeMachine, requestDoctor, requestSync, saveItem, setShareSessions, setAgentMemory, updateMachine } from "../server/utils/everyplace.ts"
 import { createWebhook, receiveWebhook, WebhookBody } from "../server/utils/webhooks.ts"
 import { privateWorkspaces, testDb, pairComputer } from "./helpers.ts"
 import { history } from "../server/databases/default/history.ts"
@@ -81,6 +81,25 @@ test("session sharing is one switch for the account that every computer reads on
   await updateMachine(db, "owner", other!.id, second.machine.id, { skillsOnly: true })
   await assert.rejects(deviceShareSessions(db, second.token, false), { status: 403 })
   assert.deepEqual(await deviceShareSessions(db, second.token), { enabled: true })
+})
+
+test("the agent memory switch reaches one profile's full computers and starts on", async () => {
+  const db = testDb()
+  const [ws, other] = await privateWorkspaces(db, "owner")
+  const pair = async (id: string) => machineFromToken(db, "Bearer " + (await pairComputer(db, "owner", id, "Laptop")).token)
+  const [first, second] = [await pair(ws!.id), await pair(other!.id)]
+  const memory = async (machine: typeof first) => (await deviceSync(db, machine, { since: -1, applied: -1 })).agentMemory
+  assert.equal((await getWorkspace(db, "owner", ws!.id)).agentMemory, true)
+  assert.equal(await memory(first), undefined)
+  await assert.rejects(setAgentMemory(db, "stranger", ws!.id, false), { status: 404 })
+  // Saving the same value again changes nothing, so the history keeps one event.
+  for (let times = 0; times < 2; times++) assert.deepEqual(await setAgentMemory(db, "owner", ws!.id, false), { enabled: false })
+  assert.deepEqual(await db.select({ data: history.data }).from(history).where(eq(history.type, "access.memory.changed")), [{ data: { enabled: false } }])
+  assert.equal(await memory(first), false)
+  assert.equal(await memory(second), undefined)
+  await updateMachine(db, "owner", ws!.id, first.id, { skillsOnly: true })
+  assert.equal(await memory(await machineFromToken(db, "Bearer " + (await pairComputer(db, "owner", ws!.id, "Desk")).token)), false)
+  assert.equal(await memory(first), undefined)
 })
 
 test("skill destinations are scoped to one workspace, computer and agent", async () => {

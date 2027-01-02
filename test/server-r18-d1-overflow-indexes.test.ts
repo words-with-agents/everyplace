@@ -144,7 +144,7 @@ test("r18 migration manifest, upgrade path, index schemas, and idempotency hold 
   }
 
   // Upgrade from a pre-R18 DB with existing rows across all affected tables.
-  const { db, migrate } = seededDb(migrationDir)
+  const { db, migrate } = seededDb(migrationDir, ["20270102103722_agent_memory"])
   const sqlite = db.$client
   const now = Date.parse("2026-12-20T12:00:00Z")
   await db.insert(user).values({ id: "owner", name: "Owner", email: "owner@example.org", emailVerified: true })
