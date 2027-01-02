@@ -712,11 +712,10 @@ pnpm plugins:pack
 pnpm dev --host 127.0.0.1
 ```
 
-The libraries under `packages/` share the root pnpm lockfile. The desktop app has its own install.
+The libraries under `packages/` share the root pnpm lockfile. The desktop app has its own install. The library that runs coding agent sessions, [ai-harnesses](https://github.com/onmax/ai-harnesses), has its own repository.
 
 | Library | Test from the repository root |
 | --- | --- |
-| [ai-harnesses](../packages/ai-harnesses/README.md) runs coding agent sessions. | `pnpm --filter ai-harnesses test` |
 | [ai-protocols](../packages/ai-protocols/README.md) translates model requests and replies. | `pnpm --filter ai-protocols test` |
 | [Teleproxy](../packages/teleproxy/README.md) builds ai-protocols before testing the proxy. | `pnpm --filter @everyplace/teleproxy test` |
 
