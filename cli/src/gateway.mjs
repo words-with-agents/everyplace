@@ -99,12 +99,14 @@ function d1Document(target, input, document) {
   return { ...document, database }
 }
 
+const D1_SECRET_COLUMN = /\b(?:api[_-]?key|secret|token|password|passwd)\b|cookie$/i
+
 function d1OutcomeContainsSecret(outcome) {
   if (!Array.isArray(outcome?.columns) || !Array.isArray(outcome.rows)) return false
   const indices = []
   for (let index = 0; index < outcome.columns.length; index++) {
     const column = outcome.columns[index]
-    if (typeof column === "string" && namesCredential(column)) indices.push(index)
+    if (typeof column === "string" && (D1_SECRET_COLUMN.test(column) || namesCredential(column))) indices.push(index)
   }
   if (!indices.length) return false
   return outcome.rows.some(row => Array.isArray(row) && indices.some(index => {

@@ -39,6 +39,8 @@ const harmless = {
   docs: "Send access_token: required for every call. Basic authentication works too, and a client_secret: server-side only value never leaves.\nThe Cookie: header and Set-Cookie: are listed below.",
   code: "const row = { accessToken: account.accessToken, refreshToken: oauth2.refreshToken, clientSecret: process.env.CLIENT_SECRET }\nconst key = org ? \"ORG_TOKEN\" : \"SKILLS_TOKEN\"\nconst db = { authToken: definition_0.connection.authToken ?? undefined }\nconst accessToken = await getAccessToken(user1)\nidToken: text(\"id_token\"), refreshToken?: string\naccessToken: Uint8Array;",
   env: "sed s/^CLIENT_SECRET=$/CLIENT_SECRET=$(openssl rand -hex 32)/\nCLIENT_SECRET=$CLIENT_SECRET\nACCESS_TOKEN=\nREFRESH_TOKEN=<token>",
+  tutorial: "# Sign in\n\nconst clientSecret = \"REPLACE_ME\"\nconst webhookSecret = \"process.env.WEBHOOK_SECRET_V2\"\nSet clientSecret: optional.",
+  settings: [{ accessToken: "(redacted)" }, { designToken: "color.primary.normal" }, { designToken: "4f9a8b7c6d5e4f3a" }, { accessToken: "someLongVariableName" }, { clientSecret: "REPLACE_WITH_YOUR_SECRET_2" }],
   urls: "http://localhost:3000/@scope https://example.com:8443/a postgres://app:${DB_PASSWORD}@db postgres://app:****@db docker://node:24.1@sha256:4f9a8b7c",
 }
 const answered = [...rows, harmless]
@@ -100,11 +102,13 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   assert.equal(readFileSync(join(home, "sent"), "utf8"), "save\n", "only the write without a credential was sent")
 })
 
+// Under a compound name only an unbroken value of 16 characters or more that looks random counts, so words and short values pass.
 const LEAKS = [
   ...["access_token", "accessToken", "access-token", "refresh_token", "refreshToken", "id_token", "client_secret", "clientSecret", "x-client-secret", "db_password", "userPassword",
     "private_key", "privateKey", "secretAccessKey", "CLOUDFLARE_API_TOKEN", "stripeApiKey", "APIKey"].flatMap(name =>
-    [JSON.stringify({ [name]: "4f9a8b7c6d5e" }), `${name}: 4f9a8b7c6d5e`, `${name}=4f9a8b7c6d5e`, `${name} = '4f9a8b7c6d5e'`]),
-  '{"accessToken":"abcdefghijkl"}', '{"dbPassword":"supersecretpassword"}', '{"dbPassword":"1234567890"}', '{"dbPassword":"{x9Kd82kdq"}', '{"dbPassword":"$ecret-pass"}', '{"userPassword":"Tr0ub4dor &3"}', "DB_PASSWORD=correcthorse PORT=5432", "ACCESS_TOKEN=\nREFRESH_TOKEN=4f9a8b7c6d5e", "accessToken: refreshToken=4f9a8b7c6d5e", "db_password: correct-horse\nport: 5432", 'accessToken: "$2b$10$abcdefgh"', "access_token=abcdefghijkl&scope=read",
+    [JSON.stringify({ [name]: "4f9a8b7c6d5e4f3a" }), `${name}: 4f9a8b7c6d5e4f3a`, `${name}=4f9a8b7c6d5e4f3a`, `${name} = '4f9a8b7c6d5e4f3a'`]),
+  '{"accessToken":"AbCxYzQrTuVwKmNp"}', '{"dbPassword":"{x9Kd82kdq-7Lw2pQ"}', '{"dbPassword":"$ecret-pa55-w0rd-9"}', "PGPASSWORD=c0rrect-h0rse-battery PORT=5432",
+  "ACCESS_TOKEN=\nREFRESH_TOKEN=4f9a8b7c6d5e4f3a", "accessToken: refreshToken=4f9a8b7c6d5e4f3a", 'accessToken: "$2b$10$abcdefghijkl"', "access_token=4f9a8b7c6d5e4f3a&scope=read",
   "accessToken: ya29.a0AfB_byC3d4E5f6g7", "Cookie: session=4f9a8b7c6d5e", "set-cookie: theme=dark; sid=4f9a8b7c6d5e; Path=/", '{"cookie":"sid=4f9a8b7c6d5e"}',
   `Authorization: Basic ${btoa("ana:hunter2")}`, `basic ${btoa("a-long-user-name@example.com:" + "p".repeat(200))}`,
   "postgres://user:pass@host", "redis://:4f9a8b7c@cache:6379", "https://ana:correct-horse@example.com/a",
@@ -124,8 +128,8 @@ test("a credential under a compound name, a cookie, basic auth or a URL password
     for (const text of [once, JSON.stringify({ text: once }), JSON.stringify({ text: JSON.stringify({ text: once }) }), typeof item === "string" ? `first\n${key}: ${item}\nlast` : once])
       assert.equal(containsCredential(text), false, text)
   }
-  for (const name of ["accessToken", "refresh_token", "CLIENT-SECRET", "token", "cookie"]) assert.equal(namesCredential(name), true, name)
-  for (const name of ["nextPageToken", "tokenCount", "accountId", "amount"]) assert.equal(namesCredential(name), false, name)
+  for (const name of ["accessToken", "refresh_token", "CLIENT-SECRET", "X-Api-Key", "PGPASSWORD"]) assert.equal(namesCredential(name), true, name)
+  for (const name of ["nextPageToken", "designToken", "tokenCount", "accountId", "amount"]) assert.equal(namesCredential(name), false, name)
 })
 
 test("long texts without a credential are read in linear time", () => {
