@@ -970,13 +970,23 @@ for (const timing of ["during", "after"]) test(`a predecessor declines ${timing}
   assert.deepEqual((await store.find("ada", {}))[0]!.declined, ["one", "two"])
 })
 
-for (const timing of ["before", "after"]) test(`an aborted last listener finishes a notice declined ${timing} selection`, async () => {
+for (const timing of ["before", "after", "initial lookup"]) test(`an aborted last listener finishes a declined notice (timing: ${timing})`, async () => {
   const controller = new AbortController()
   const store = memoryStore()
+  let abortOnFind = false
   const app = createConnectApp({
     authenticate: () => "ada",
     store: {
       ...store,
+      async find(...args) {
+        const found = await store.find(...args)
+        if (abortOnFind) {
+          abortOnFind = false
+          await post(app, "bye", { id: "two" })
+          controller.abort()
+        }
+        return found
+      },
       async update(owner, match, patch) {
         if (timing === "after" && patch.takenBy === "two") await decline(match.ids![0]!)
         const updated = await store.update(owner, match, patch)
@@ -995,7 +1005,8 @@ for (const timing of ["before", "after"]) test(`an aborted last listener finishe
   assert.equal((await read(app, { id: "two" })).status, 204)
   const notice = await app.add(decision())
   assert.ok(notice)
-  if (timing === "before") await decline(notice.id)
+  if (timing !== "after") await decline(notice.id)
+  abortOnFind = timing === "initial lookup"
   const request = new Request(`${ORIGIN}/api/agent/feed?id=two&after=0`, { signal: controller.signal })
   assert.equal((await app.feed(request)).status, 204)
   const [released] = await store.find("ada", {})

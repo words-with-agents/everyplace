@@ -172,7 +172,16 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
       .filter((notice) => !notice.declined.includes(listener))
       .filter((notice) => notice.takenAt != null || notice.seq > after || notice.kind === "start" || notice.declined.length)
       .slice(0, FEED_PAGE)
-    if (!page.length || signal.aborted) return []
+    if (!page.length) return []
+    if (signal.aborted) {
+      // The departing listener may have been the last one willing to take a released notice.
+      let count: Promise<number> | undefined
+      const socketCount = () => count ??= rollbackConnections(owner)
+      for (const notice of page) {
+        if (notice.takenBy == null && notice.declined.length) await finishDecline(notice, socketCount)
+      }
+      return []
+    }
     const ids = page.map((notice) => notice.id)
     const claimId = randomId()
     // Only restore snapshots that still matched when this claim replaced them.
