@@ -128,7 +128,7 @@ const gitSha = (value) => typeof value === "string" && /^[a-f0-9]{40}$/.test(val
 function githubReader(target, run, objectCache, account) {
   // A used-up quota fails every REST read while the sign-in is fine. The status comes first, so a gateway can tell it from a sign-in problem.
   // Search has a quota of its own, so its reset time is read from there and never from the one for other reads.
-  const probes = new Map()
+  const probes = account?.probes ?? new Map()
   const inspectQuota = async (search) => {
     let left
     try {
@@ -527,7 +527,7 @@ export async function serveGithub({ login, repo, files = [], input = process.std
   async function handlersFor(repo) {
     const token = (await run(["auth", "token", "--hostname", "github.com"]).catch(() => "")).trim()
     if (!token) throw new Refusal("GitHub CLI is unavailable, not signed in to github.com, or could not read this.")
-    if (token !== account?.token) account = { token, until: 0, handlers: new Map() }
+    if (token !== account?.token) account = { token, until: 0, handlers: new Map(), probes: new Map() }
     const cached = account.handlers.get(repo)
     if (cached) return cached
     const handlers = githubHandlers({ login, repo }, allowed, run, account)

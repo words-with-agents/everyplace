@@ -55,20 +55,20 @@ test("daily pages match the full range across gaps and cursors partway through a
 })
 
 const repo = "acme/widgets"
-async function github(names: string[], run: (args: string[]) => Promise<string>) {
+async function github(names: string[], run: (args: string[]) => Promise<string>, configured = repo) {
   const input = Readable.from(names.map((name, id) => JSON.stringify({
-    jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: name === "github_pull" ? { number: 1 } : {} },
+    jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: name === "github_pull" ? { number: 1 } : { repo } },
   }) + "\n"))
   const output = new PassThrough()
   let raw = ""
   output.on("data", chunk => { raw += chunk })
-  await serveGithub({ login: "octo", repo, input, output, run: async (args: string[]) => (args[0] === "auth" ? "token-octo" : run(args)) })
+  await serveGithub({ login: "octo", repo: configured, input, output, run: async (args: string[]) => (args[0] === "auth" ? "token-octo" : run(args)) })
   const replies = raw.trim().split("\n").map(line => JSON.parse(line))
   assert.equal(replies.length, names.length)
   return replies.sort((a, b) => a.id - b.id).map(reply => reply.result.content[0].text)
 }
 
-test("overlapping quota probes share each resource and retry after a failed probe", async () => {
+for (const configured of [repo, "acme/*"]) test(`overlapping quota probes share each resource and retry after a failed probe for ${configured}`, async () => {
   let logins = 0
   const probes = { core: 0, search: 0 }
   const replies = await github(["github_repo", "github_repo", "github_open_issues", "github_open_issues", "github_repo"], async args => {
@@ -82,7 +82,7 @@ test("overlapping quota probes share each resource and retry after a failed prob
     await setImmediate()
     if (resource === "core" && attempt === 1) throw new Error("offline")
     return JSON.stringify({ remaining: 0, reset: 3600 })
-  })
+  }, configured)
   assert.ok(logins >= 1 && logins <= 4)
   assert.deepEqual(probes, { core: 2, search: 1 })
   assert.equal(replies[0], replies[1])
