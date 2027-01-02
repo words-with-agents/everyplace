@@ -1167,6 +1167,9 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
         if (!calls) return invalid
         if (!calls.length && quoted(args.code, path => writes.has(path)).length) return wrongTool
         if (!calls.length) return failure("No allowed read path is written as a quoted string in the script. Find paths with search. No reads were made.")
+        // Named reads are certain before the listing. Followed paths are checked against it below.
+        const named = calls.filter(call => allowedSet.has(call.path))
+        if (named.length > 1 && named.some(call => watchAllowedSet.has(call.path))) return watchAlone
       }
 
       firstRequest = false
