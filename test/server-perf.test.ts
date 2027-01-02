@@ -9,24 +9,20 @@ import { doctorReport } from "../shared/doctor.ts"
 import { readPreference, readPreferenceName } from "../shared/read-preference.ts"
 import { apikey, user } from "../server/databases/default/auth.ts"
 import { everyplaceItems, everyplaceMachines, publicSkills, skillActivity } from "../server/databases/default/everyplace.ts"
-import {
-  batchQueries, bindDevice, createWorkspace, deviceSyncFromToken,
-  getDoctorWorkspace, getItem, getWorkspace, getWorkspaceSummary, getWorkspaceWithInventory, listConnections,
-  machineFromToken, removeMachine, requestDoctor, restrictToSkills, saveItem, setPrimary, setSkillTarget, setTargetDefault, teleproxyPrimary, teleproxyServer, updateMachine, type Db,
-} from "../server/utils/everyplace.ts"
+import { batchQueries, bindDevice, createWorkspace, deviceSyncFromToken, getDoctorWorkspace, getItem, getWorkspace, getWorkspaceSummary, getWorkspaceWithInventory, listConnections, machineFromToken, removeMachine, requestDoctor, restrictToSkillsFromToken, saveItem, setPrimary, setSkillTarget, setTargetDefault, teleproxyPrimary, teleproxyServer, updateMachine, type Db } from "../server/utils/everyplace.ts"
 import { claudeFallback } from "../server/utils/claude-fallback.ts"
 import { proxyEndpoint } from "../server/utils/teleproxy-endpoint.ts"
-import { saveActions, saveActionsFromToken, workspaceActions } from "../server/utils/actions.ts"
+import { saveActionsFromToken, workspaceActions } from "../server/utils/actions.ts"
 import { cuaMachinesFromToken, issueBundleTicketFromToken, reportTailscaleFromToken, validateForDevice, verifyBundlePeerFromToken } from "../server/utils/device-inline.ts"
-import { saveJobs, saveJobsFromToken, workspaceJobs } from "../server/utils/jobs.ts"
-import { saveUsage, saveUsageFromToken, setAgentUsageAccess, usagePage, workspaceUsage, workspaceUsageResponse } from "../server/utils/usage.ts"
-import { saveWorkflows, saveWorkflowsFromToken, workspaceWorkflows } from "../server/utils/workflows.ts"
-import { clearLimitations, contributeLimitations, deviceLimitations, fleetLimitations, fleetLimitationsResponse, reportLimitation, saveLimitations, saveLimitationsFromToken, workspaceLimitations } from "../server/utils/limitations.ts"
+import { saveJobsFromToken, workspaceJobs } from "../server/utils/jobs.ts"
+import { saveUsageFromToken, setAgentUsageAccess, usagePage, workspaceUsage, workspaceUsageResponse } from "../server/utils/usage.ts"
+import { saveWorkflowsFromToken, workspaceWorkflows } from "../server/utils/workflows.ts"
+import { clearLimitations, contributeLimitations, deviceLimitations, fleetLimitations, fleetLimitationsResponse, reportLimitation, saveLimitationsFromToken, workspaceLimitations } from "../server/utils/limitations.ts"
 import { deviceQuota, deviceQuotaFromToken, queueReset, readTeleproxy, readTeleproxyWithReader } from "../server/utils/teleproxy.ts"
 import { actionsAccess } from "../server/utils/teleproxy-actions.ts"
 import { manageReader, teleproxySummaryResponse } from "../server/utils/teleproxy-reader.ts"
 import { HistoryQuery, workspaceHistoryPage } from "../server/utils/history.ts"
-import { claimDeliveries, claimDeliveriesFromToken, createWebhook, listWebhooks, receiveWebhook, reportDeliveryFromToken, waitingDeliveries } from "../server/utils/webhooks.ts"
+import { claimDeliveriesFromToken, createWebhook, listWebhooks, receiveWebhook, reportDeliveryFromToken, waitingDeliveries } from "../server/utils/webhooks.ts"
 import { createTask, listTasks, listTasksResponse } from "../server/utils/tasks.ts"
 import { agentLibrary, setAgentAccess } from "../server/utils/agent-library.ts"
 import { agentMcp, type BuiltInSkill } from "../server/utils/agent-mcp.ts"
@@ -38,7 +34,7 @@ import { skillLibrary, skillLog, skillTokenRequest } from "../server/utils/skill
 import { organizationCliUser, readAgentRelease, readRelease, releaseForToken, releaseResponse, skillToken } from "../server/utils/skill-access.ts"
 import { serveCatalog } from "../server/utils/skill-catalog.ts"
 import { saveInventory } from "../server/utils/connection-inventory.ts"
-import { pairComputer, testAuth, testDb, testKeys } from "./helpers.ts"
+import { pairComputer, testAuth, testDb, testKeys, byId } from "./helpers.ts"
 
 function sqliteClient(db: Db) {
   return (db as Db & { $client: DatabaseSync }).$client
@@ -109,12 +105,13 @@ test("a computer's poll reads only the deliveries that wait, not a webhook's who
   const log: [string, (string | number)[]][] = []
   const db = testDb({ logQuery: (query, params) => log.push([query, params as (string | number)[]]) })
   const workspace = await createWorkspace(db, "owner", "Personal")
-  const machine = { id: "mc_1", workspaceId: workspace.id, skillsOnly: false }
+  const { token } = await pairComputer(db, "owner", workspace.id, "Laptop")
+  const machine = await machineFromToken(db, `Bearer ${token}`)
   log.length = 0
   const now = Date.now()
   await db.select({ waiting: waitingDeliveries(db, machine, now) }).from(user)
   await createWebhook(db, "owner", { id: workspace.id, name: "Hook", prompt: "x", provider: "claude", model: "claude-sonnet", options: {}, project: "/r", filters: [], maxPerHour: 20, maxAgeSeconds: 3600 })
-  await claimDeliveries(db, machine, { t3: true, claude: true, codex: true }, now)
+  await claimDeliveriesFromToken(db, byId(machine), { t3: true, claude: true, codex: true }, now)
   const queries = log.filter(([query]) => /^(select|update)/.test(query) && query.includes('"webhook_deliveries"'))
   assert.equal(queries.length, 4)
   for (const [query, params] of queries) {
@@ -188,14 +185,14 @@ test("batchQueries dispatches one db.batch call on D1-compatible databases", asy
   const now = Date.parse("2026-12-15T12:00:00Z")
 
   batchSizes.length = 0
-  await saveUsage(d1Like, machineId, { day: "2026-12-15", updatedAt: now, rows: [] }, now)
+  await saveUsageFromToken(d1Like, byId(machineId), { day: "2026-12-15", updatedAt: now, rows: [] }, now)
   assert.equal(batchSizes.length, 1)
-  assert.equal(batchSizes[0], 2)
+  assert.equal(batchSizes[0], 3)
 
   batchSizes.length = 0
-  await saveWorkflows(d1Like, machineId, { day: "2026-12-15", updatedAt: now, workflows: { version: 1, rows: [] } }, now)
+  await saveWorkflowsFromToken(d1Like, byId(machineId), { day: "2026-12-15", updatedAt: now, workflows: { version: 1, rows: [] } }, now)
   assert.equal(batchSizes.length, 1)
-  assert.equal(batchSizes[0], 2)
+  assert.equal(batchSizes[0], 3)
 
   batchSizes.length = 0
   await reportLimitation(d1Like, "owner", ws.id, {
@@ -278,7 +275,7 @@ test("getWorkspaceSummary never reads or returns icons, model reports and agent 
     }).where(eq(everyplaceMachines.id, machineId))
   }
   await setSkillTarget(db, "owner", ws.id, ids[1]!, { itemId: skill.id, agent: "codex", enabled: false })
-  await saveJobs(db, ids[2]!, { epoch: true })
+  await saveJobsFromToken(db, byId(ids[2]!), { epoch: true })
   await setPrimary(db, "owner", ws.id, ids[0]!, null)
 
   const full = await getWorkspace(db, "owner", ws.id)
@@ -349,10 +346,10 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
   await setPrimary(d1Like, "owner", ws.id, machineId, null)
   await saveInventory(d1Like, "owner", ws.id, { profile: "Personal", version: 0, apps: [] })
   const now = Date.parse("2026-12-15T12:00:00Z")
-  await saveJobs(d1Like, machineId, { epoch: true }, now)
-  await saveJobs(d1Like, machineId, { epoch: 0, report: { reportedAt: now, jobs: [] } }, now)
-  await saveActions(d1Like, machineId, { epoch: true }, now)
-  await saveActions(d1Like, machineId, { epoch: 0, actions: [{ id: "00000000-0000-4000-8000-000000000001", at: now, kind: "revive", actor: "recovery", subjectKind: "thread", subject: "0".repeat(64), outcome: "ok" }] }, now)
+  await saveJobsFromToken(d1Like, byId(machineId), { epoch: true }, now)
+  await saveJobsFromToken(d1Like, byId(machineId), { epoch: 0, report: { reportedAt: now, jobs: [] } }, now)
+  await saveActionsFromToken(d1Like, byId(machineId), { epoch: true }, now)
+  await saveActionsFromToken(d1Like, byId(machineId), { epoch: 0, actions: [{ id: "00000000-0000-4000-8000-000000000001", at: now, kind: "revive", actor: "recovery", subjectKind: "thread", subject: "0".repeat(64), outcome: "ok" }] }, now)
   await deviceQuota(d1Like, machineId, {
     action: "report", snapshot: "snap-1",
     accounts: [{ id: "acc-1", provider: "codex", state: "ready", eligible: true, credits: true, checkedAt: now, activity: [] }],
@@ -622,7 +619,7 @@ test("workspaceUsageResponse ETag 304 skips reading rows blobs and usage queries
   for (const m of [m1, m2]) {
     for (let d = 0; d < 10; d++) {
       const day = new Date(now - d * 86_400_000).toISOString().slice(0, 10)
-      await saveUsage(d1Like, m.machineId, { day, updatedAt: now - d * 1000, rows: sampleRows }, now)
+      await saveUsageFromToken(d1Like, byId(m.machineId), { day, updatedAt: now - d * 1000, rows: sampleRows }, now)
     }
   }
 
@@ -813,7 +810,7 @@ test("hot routes eliminate redundant D1 round-trips and N+1 history/task loops",
   }
   const machineRef = { id: laptop.machineId, workspaceId: ws.id, skillsOnly: false }
   resetCounts()
-  const claimed = await claimDeliveries(d1Like, machineRef, { t3: true, claude: true, codex: true }, now, 2)
+  const claimed = await claimDeliveriesFromToken(d1Like, byId(machineRef), { t3: true, claude: true, codex: true }, now, 2)
   assert.equal(claimed.deliveries.length, 2)
   for (const delivery of claimed.deliveries) {
     const row = sqlite.prepare("SELECT webhook_id FROM webhook_deliveries WHERE id = ? AND state = 'claimed'").get(delivery.id)
@@ -826,7 +823,7 @@ test("hot routes eliminate redundant D1 round-trips and N+1 history/task loops",
 
   // No runnable hooks short-circuits in 1 RPC (down from 5)
   resetCounts()
-  const unrunnable = await claimDeliveries(d1Like, machineRef, { t3: false, claude: false, codex: true }, now, 2)
+  const unrunnable = await claimDeliveriesFromToken(d1Like, byId(machineRef), { t3: false, claude: false, codex: true }, now, 2)
   assert.equal(unrunnable.deliveries.length, 0)
   assert.equal(batchCalls, 1)
   assert.equal(rpcs(), 1)
@@ -890,7 +887,7 @@ test("hot routes eliminate redundant D1 round-trips and N+1 history/task loops",
   assert.equal(sqlite.prepare("SELECT enabled FROM skill_exclusions WHERE machine_id = ? AND item_id = ? AND agent = 'codex'").get(laptop.machineId, skill.id)?.enabled, 1)
 
   // Also verify restrictToSkills primary omits claudeFallback on sync
-  await restrictToSkills(d1Like, primary.machineId)
+  await restrictToSkillsFromToken(d1Like, byId(primary.machineId))
   const syncSkillsOnlyPrimary = await deviceSyncFromToken(d1Like, laptopAuth, { applied: 0, since: 0, claudeFallback: true })
   assert.equal("claudeFallback" in syncSkillsOnlyPrimary, false)
 })
@@ -925,7 +922,7 @@ test("workspaceActions uses correlated per-machine top-K index seeks with exact 
     allExpected.push({ machineId: machine.machineId, id, at, kind })
   }
   for (const [machineId, rows] of batchByMachine) {
-    await saveActions(d1Like, machineId, { epoch: 0, actions: rows }, now)
+    await saveActionsFromToken(d1Like, byId(machineId), { epoch: 0, actions: rows }, now)
   }
   sqlite.exec("ANALYZE")
   allExpected.sort((a, b) => b.at - a.at || (b.id > a.id ? 1 : b.id < a.id ? -1 : 0))
@@ -1215,7 +1212,7 @@ test("fleetLimitationsResponse ETag 304 skips rows blobs and invalidates on snap
   const m1 = await pairComputer(d1Like, "owner", ws.id, "Laptop")
   const m2 = await pairComputer(d1Like, "owner", ws.id, "Desktop")
   const row = { server: "drop", tool: "publish", feedback_type: "issue" as const, reports: 2, completed: 1, blocked: 1 }
-  await saveLimitations(d1Like, m1.machineId, { day, updatedAt: now, limitations: { version: 1, rows: [row] } }, now)
+  await saveLimitationsFromToken(d1Like, byId(m1.machineId), { day, updatedAt: now, limitations: { version: 1, rows: [row] } }, now)
 
   // Cold 200: 1 batch RPC
   logged.length = 0
@@ -1243,7 +1240,7 @@ test("fleetLimitationsResponse ETag 304 skips rows blobs and invalidates on snap
   assert.notEqual(diffQuery.etag, first.etag)
 
   // Snapshot update invalidates ETag
-  await saveLimitations(d1Like, m1.machineId, { day, updatedAt: now + 1000, limitations: { version: 1, rows: [{ ...row, reports: 4 }] } }, now + 1000)
+  await saveLimitationsFromToken(d1Like, byId(m1.machineId), { day, updatedAt: now + 1000, limitations: { version: 1, rows: [{ ...row, reports: 4 }] } }, now + 1000)
   const afterUpload = await fleetLimitationsResponse(d1Like, "owner", ws.id, { days: 7, page: 1 }, "console", first.etag, now + 1000)
   assert.equal(afterUpload.status, 200)
   assert.equal(afterUpload.body.rows[0].reports, 4)
@@ -1259,7 +1256,7 @@ test("fleetLimitationsResponse ETag 304 skips rows blobs and invalidates on snap
   // Machine restricted to skillsOnly invalidates ETag and returns 400 when filtered on that machine
   const scoped = await fleetLimitationsResponse(d1Like, "owner", ws.id, { days: 7, page: 1, machineId: m2.machineId }, "console", null, now + 1000)
   assert.equal(scoped.status, 200)
-  await restrictToSkills(d1Like, m2.machineId)
+  await restrictToSkillsFromToken(d1Like, byId(m2.machineId))
   const afterRestrict = await fleetLimitationsResponse(d1Like, "owner", ws.id, { days: 7, page: 1 }, "console", afterRename.etag, now + 1000)
   assert.equal(afterRestrict.status, 200)
   assert.equal(afterRestrict.body.machines.length, 1)
@@ -1386,7 +1383,7 @@ test("saveItem skips preferenceSelection on non-preference updates while still p
 
   // workspaceLimitations skips parsing workflow_days JSON when no limitations match the filter
   const day = new Date(now).toISOString().slice(0, 10)
-  await saveWorkflows(d1Like, primary.machineId, {
+  await saveWorkflowsFromToken(d1Like, byId(primary.machineId), {
     day, updatedAt: now,
     workflows: {
       version: 1,
@@ -1521,7 +1518,7 @@ test("30d usage skills/plugin summaries skip json_each and usageMetaQuery while 
   const now = Date.parse("2026-12-20T12:00:00Z")
   const ws = await createWorkspace(d1Like, "owner", "Work")
   const m = await pairComputer(d1Like, "owner", ws.id, "Laptop")
-  await saveUsage(d1Like, m.machineId, {
+  await saveUsageFromToken(d1Like, byId(m.machineId), {
     day: "2026-12-20",
     updatedAt: now,
     rows: [
@@ -1611,7 +1608,7 @@ test("device endpoints authenticate inline via machineWhere in 1 D1 trip with ze
   const m1 = await pairComputer(authDb, "owner", ws.id, "Laptop")
   const m2 = await pairComputer(authDb, "owner", ws.id, "Desktop")
   const skillsOnly = await pairComputer(authDb, "owner", ws.id, "SkillsOnly")
-  await restrictToSkills(authDb, skillsOnly.machineId)
+  await restrictToSkillsFromToken(authDb, byId(skillsOnly.machineId))
   const disabled = await pairComputer(authDb, "owner", ws.id, "Disabled")
   const expired = await pairComputer(authDb, "owner", ws.id, "Expired")
   const removed = await pairComputer(authDb, "owner", ws.id, "Removed")
@@ -2206,7 +2203,7 @@ test("claudeFallback and proxyEndpoint reads take 1 D1 query with PK seeks and e
   }
 
   // 4. skillsOnly primary: claudeFallback rejects with 409 in 1 query; proxyEndpoint still returns endpoint in 1 query
-  await restrictToSkills(db, primary.machineId)
+  await restrictToSkillsFromToken(db, byId(primary.machineId))
   logged.length = 0
   await assert.rejects(claudeFallback(db, "owner", ws.id, "owner"), { status: 409 })
   assert.equal(logged.length, 1)

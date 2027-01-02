@@ -5,13 +5,13 @@ import { defineHandler } from "h3"
 import * as schema from "../server/databases/default/everyplace.ts"
 import { user } from "../server/databases/default/auth.ts"
 import { setAgentAccess } from "../server/utils/agent-library.ts"
-import { saveUsage, setAgentUsageAccess } from "../server/utils/usage.ts"
-import { saveWorkflows } from "../server/utils/workflows.ts"
-import { saveLimitations, workspaceLimitations } from "../server/utils/limitations.ts"
+import { saveUsageFromToken, setAgentUsageAccess } from "../server/utils/usage.ts"
+import { saveWorkflowsFromToken } from "../server/utils/workflows.ts"
+import { saveLimitationsFromToken, workspaceLimitations } from "../server/utils/limitations.ts"
 import { agentMcp, type BuiltInSkill } from "../server/utils/agent-mcp.ts"
 import { getWorkspace, listWorkspaces, createWorkspace, deviceSync, machineFromToken, saveItem, setPrimary, updateMachine } from "../server/utils/everyplace.ts"
 import { skillLibrary, skillLog } from "../server/utils/skill-library.ts"
-import { testDb, pairComputer } from "./helpers.ts"
+import { testDb, pairComputer, byId } from "./helpers.ts"
 
 function client(db = testDb(), id = "owner", productAdmins = "", builtInSkills: BuiltInSkill[] = []) {
   const handler = defineHandler(agentMcp(db, { user: { id }, scopes: [], clientId: "test", clientName: "test" }, productAdmins, builtInSkills))
@@ -155,7 +155,7 @@ test("usage pagination stays with the workspace selected on the first page", asy
   const { machineId } = await pairComputer(db, "owner", id, "Laptop")
   const now = Date.now()
   for (const updatedAt of [now - 86_400_000, now])
-    await saveUsage(db, machineId, { day: new Date(updatedAt).toISOString().slice(0, 10), updatedAt, rows: [] }, now)
+    await saveUsageFromToken(db, byId(machineId), { day: new Date(updatedAt).toISOString().slice(0, 10), updatedAt, rows: [] }, now)
   const rpc = client(db)
   const usage = (args = {}) => rpc("tools/call", { name: "get_usage", arguments: args })
   const first = JSON.parse((await usage()).content[0].text)
@@ -179,7 +179,7 @@ test("workflow tools paginate a granted workspace without exposing machines or a
     runs: 1, attempts: 2, failures: 1, failedRuns: 1, recoveredRuns: 1, unknown: 0, skipped: 0, repeatedRuns: 1,
     confirmed: 0, pending: 0, unattributed: 0, emptySearches: 0, toolErrors: 1, transportErrors: 0, durationMs: 200,
   }))
-  await saveWorkflows(db, machineId, { day: new Date(now).toISOString().slice(0, 10), updatedAt: now, workflows: { version: 1, rows } })
+  await saveWorkflowsFromToken(db, byId(machineId), { day: new Date(now).toISOString().slice(0, 10), updatedAt: now, workflows: { version: 1, rows } })
   const rpc = client(db)
   const call = (name: string, args = {}) => rpc("tools/call", { name, arguments: args })
   await setAgentAccess(db, "owner", id, "read")
@@ -874,7 +874,7 @@ test("fleet limitations need workspace usage access on discovery and on every pa
   const rows = Array.from({ length: 21 }, (_, i) => ({
     server: "docs", tool: "read_" + i, feedback_type: "issue" as const, reports: i + 1, completed: i, blocked: 0,
   }))
-  await saveLimitations(db, machineId, { day: new Date(updatedAt).toISOString().slice(0, 10), updatedAt, limitations: { version: 1, rows } })
+  await saveLimitationsFromToken(db, byId(machineId), { day: new Date(updatedAt).toISOString().slice(0, 10), updatedAt, limitations: { version: 1, rows } })
   const first = JSON.parse((await call()).content[0].text)
   assert.equal(first.id, id)
   assert.equal(first.nextPage, 2)

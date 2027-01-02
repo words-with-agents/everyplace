@@ -6,9 +6,9 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
 import operations from "../server/operations/everyplace.ts"
-import { createWorkspace, deviceSync, machineFromToken, restrictToSkills, setPrimary, teleproxyServer } from "../server/utils/everyplace.ts"
+import { createWorkspace, deviceSync, machineFromToken, restrictToSkillsFromToken, setPrimary, teleproxyServer } from "../server/utils/everyplace.ts"
 import { fallbackRules, maxFallbackRules, type ClaudeFallbackRule } from "../packages/teleproxy/src/claude-fallback.ts"
-import { testDb, pairComputer } from "./helpers.ts"
+import { testDb, pairComputer, byId } from "./helpers.ts"
 // @ts-expect-error plain JavaScript package
 import { shareQuotas } from "../cli/src/teleproxy.mjs"
 
@@ -77,7 +77,7 @@ test("only a full primary can receive its own revision-checked rule", async () =
   await claudeFallback(db, "owner", id, "owner", { ...initial, revision: 1 })
   assert.deepEqual(await read(), { ...initial, revision: 2 })
   await claudeFallback(db, "owner", id, "owner", { ...save, revision: 2 })
-  await restrictToSkills(db, first.machineId)
+  await restrictToSkillsFromToken(db, byId(first.machineId))
   assert.equal((await delivered()).claudeFallback, undefined)
   await assert.rejects(claudeFallback(db, "owner", id, "owner", { ...save, revision: 3 }), { status: 409 })
 })
@@ -96,7 +96,7 @@ test("every full computer with a Claude pool follows the primary's rule through 
   await claudeFallback(db, "owner", id, "owner", { machineId: primary.machineId, revision: 0, rule, allowDeviceEdits: false })
   assert.deepEqual((await poll()).claudeFallback, rule)
   assert.equal("claudeFallback" in await poll(false), false)
-  await restrictToSkills(db, other.machineId)
+  await restrictToSkillsFromToken(db, byId(other.machineId))
   assert.equal("claudeFallback" in await poll(), false)
 })
 
@@ -159,6 +159,6 @@ test("only an authorized full primary can change its rule, never its edit grant"
   await deviceClaudeFallback(db, auth, "owner", { ...edit, revision: 3, rule: null })
   await owner(false, 4)
   await assert.rejects(deviceClaudeFallback(db, auth, "owner", { ...edit, revision: 5 }), { status: 403 })
-  await restrictToSkills(db, first.machineId)
+  await restrictToSkillsFromToken(db, byId(first.machineId))
   await assert.rejects(deviceClaudeFallback(db, auth, "owner", {}), { status: 403 })
 })

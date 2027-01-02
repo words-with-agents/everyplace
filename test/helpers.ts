@@ -15,8 +15,12 @@ import { authSchema, deviceCode, user } from "../server/databases/default/auth.t
 import { apiKeys, type MachineKeys } from "../server/utils/machine-keys.ts"
 import { BundlePeer, BundleTicket, PairBody, SyncBody } from "../server/utils/everyplace-schemas.ts"
 import { skillLibrary } from "../server/utils/skill-library.ts"
-import { claimDeliveries, DeviceHooksBody, reportDelivery } from "../server/utils/webhooks.ts"
-import { restrictToSkills, issueBundleTicket, verifyBundlePeer, bindDevice, claimDevice, createWorkspace, initializeWorkspaces, deleteMachine, deviceSync, machineFromToken, type Db } from "../server/utils/everyplace.ts"
+import { claimDeliveriesFromToken, DeviceHooksBody, reportDeliveryFromToken } from "../server/utils/webhooks.ts"
+import { restrictToSkillsFromToken, bindDevice, claimDevice, createWorkspace, initializeWorkspaces, unpairMachineFromToken, deviceSync, machineFromToken, type Db } from "../server/utils/everyplace.ts"
+import { issueBundleTicketFromToken, verifyBundlePeerFromToken } from "../server/utils/device-inline.ts"
+
+/** Names a computer by its id where an endpoint passes the computer's own token. */
+export const byId = (machine: string | { id: string }) => eq(everyplaceMachines.id, typeof machine === "string" ? machine : machine.id)
 
 /** A fresh SQLite database with all application migrations applied, using the same Drizzle schema as D1. */
 export function testDb(logger?: { logQuery(query: string, params: unknown[]): void }): Db {
@@ -224,29 +228,29 @@ export async function deviceServer(db: Db) {
       const input = parsed.output as any
       if (req.url === "/api/device/skills-only") {
         const machine = await machineFromToken(db, req.headers.authorization)
-        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(await restrictToSkills(db, machine.id)))
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(await restrictToSkillsFromToken(db, byId(machine.id))))
         return
       }
       if (req.url === "/api/device/unpair") {
         const machine = await machineFromToken(db, req.headers.authorization)
-        await deleteMachine(db, eq(everyplaceMachines.id, machine.id), `machine:${machine.id}`)
-        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true }))
+        const result = await unpairMachineFromToken(db, byId(machine))
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(result))
         return
       }
       if (req.url === "/api/device/hooks") {
         const machine = await machineFromToken(db, req.headers.authorization)
-        const result = input.action === "claim" ? await claimDeliveries(db, machine, input.runners, Date.now(), input.limit) : await reportDelivery(db, machine, input)
+        const result = input.action === "claim" ? await claimDeliveriesFromToken(db, byId(machine), input.runners, Date.now(), input.limit) : await reportDeliveryFromToken(db, byId(machine), input)
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(result))
         return
       }
       if (req.url === "/api/device/bundle-peer") {
         const source = await machineFromToken(db, req.headers.authorization)
-        const verified = await verifyBundlePeer(db, source, input, TEST_SECRET)
+        const verified = await verifyBundlePeerFromToken(db, byId(source), input, TEST_SECRET)
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(verified))
         return
       }
       if (req.url === "/api/device/bundle-ticket") {
-        const ticket = await issueBundleTicket(db, await machineFromToken(db, req.headers.authorization), input, TEST_SECRET)
+        const ticket = await issueBundleTicketFromToken(db, byId(await machineFromToken(db, req.headers.authorization)), input, TEST_SECRET)
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(ticket))
         return
       }
