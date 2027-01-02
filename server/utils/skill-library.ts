@@ -647,11 +647,15 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
         if (role !== "owner" || !person.emailVerified) throw forbidden()
         if (input.version !== original.version) throw stale()
         await manage(access)
-        await writeWithAction(
+        const [created] = await writeWithAction(
           () => db.insert(skillLinks).values({ itemId: item.id, id: crypto.randomUUID(), version: input.version })
-            .onConflictDoNothing({ target: skillLinks.itemId }),
+            .onConflictDoNothing({ target: skillLinks.itemId }).returning({ id: skillLinks.id }),
           input, item.id, recordAction,
         )
+        if (!created) {
+          const [existing] = await db.select({ version: skillLinks.version }).from(skillLinks).where(eq(skillLinks.itemId, item.id))
+          if (existing?.version !== input.version) throw stale()
+        }
         break
       }
       case "revoke-link":

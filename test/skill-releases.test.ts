@@ -147,6 +147,8 @@ test("a link shares one release without listing it and revocation survives creat
   await library.run({ action: "publish", itemId, version: 1, ...folder("two") })
   assert.deepEqual((await show()).link, link)
   assert.deepEqual(await read(link.token), { ...folder("one"), version: 1 })
+  await assert.rejects(library.request({ action: "create-link", itemId, version: 2 }), { status: 409 })
+  assert.deepEqual((await show()).link, link)
   await library.request({ action: "revoke-link", itemId, linkId: link.id })
   assert.equal((await show()).link, undefined)
   await assert.rejects(read(link.token), { status: 404 })
