@@ -287,7 +287,8 @@ function promptMessages(target, input, content, structuredContent) {
     if (!read.screened && containsCredential(blocks[0].text)) return
   } else {
     const text = blocks.map(block => block.text)
-    if (text.some(containsCredential) || containsCredential(text.join("")) || containsCredential(text.join("\n"))) return
+    const check = target.name === "d1_studio" && !read.screened ? containsSecret : containsCredential
+    if (text.some(check) || check(text.join("")) || check(text.join("\n"))) return
   }
   return blocks.map(({ text }) => ({ role: "user", content: { type: "text", text } }))
 }
