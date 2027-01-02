@@ -461,18 +461,31 @@ test("a browser keeps one check, however often the person uses their passkey", a
   assert.equal(kept(), 1)
 })
 
-test("while connected services are off, passkeys work as before and nothing more is kept", async context => {
+test("while connected services are off, passkeys keep their checks and assistants connect without one", async context => {
+  const eva = await person("eva"), key = device(), later = device()
+  await eva.add(key)
+  await connect(eva, "eva.example")
   everyplace.services = undefined
   context.after(() => { everyplace.services = "on" })
-  const eva = await person("eva"), key = device()
+  context.mock.timers.enable({ apis: ["Date"], now: Date.now() + 6 * 60_000 })
   const chat = await assistant(eva, "openid")
   assert.deepEqual([await chat.consent(), await chat.again()], ["done", "in"])
-  const kept = () => sqlite.prepare("SELECT count(*) AS checks FROM verification WHERE identifier LIKE 'passkey-check:%'").get()!.checks
-  const before = kept()
-  assert.deepEqual([(await eva.add(key)).status, (await eva.use(key)).status], [200, 200])
-  context.mock.timers.enable({ apis: ["Date"], now: Date.now() + 6 * 60_000 })
-  assert.equal((await eva.add(device())).status, 200)
-  assert.equal(kept(), before)
+
+  const list = () => eva.ask("/api/auth/passkey/list-user-passkeys"), { 0: { id } } = await list()
+  const remove = () => eva.ask("/api/auth/passkey/delete-passkey", { id }), rename = () => eva.ask("/api/auth/passkey/update-passkey", { id, name: "Old laptop" })
+  const changes = [() => eva.add(later), rename, remove]
+  for (const change of changes) assert.equal((await change()).code, "PASSKEY_CHECK_NEEDED")
+  await eva.signIn()
+  for (const change of changes) assert.equal((await change()).code, "PASSKEY_CHECK_NEEDED", "GitHub is not a passkey")
+
+  const fay = await person("fay"), theirs = device()
+  assert.equal((await fay.add(theirs)).status, 200, "the first one needs only the session")
+  assert.equal((await eva.use(theirs)).code, "PASSKEY_OF_ANOTHER_ACCOUNT")
+
+  await eva.use(key)
+  for (const change of changes) assert.equal((await change()).code, undefined)
+  const { 0: left, 1: more } = await list()
+  assert.ok(left.id !== id && !more)
 })
 
 test("a failed first registration counts as no passkey", async context => {
@@ -484,17 +497,20 @@ test("a failed first registration counts as no passkey", async context => {
   assert.deepEqual(requests, [])
 })
 
-test("removing the last passkey signs other browsers out before they can replace it", async () => {
-  const sam = await person("sam"), key = device()
-  await sam.add(key)
-  const phone = await person("sam")
-  await phone.use(key)
-  const { 0: { id } } = await sam.ask("/api/auth/passkey/list-user-passkeys")
-  assert.equal((await sam.ask("/api/auth/passkey/delete-passkey", { id })).status, true)
-  assert.equal((await phone.ask("/api/services")).status, 401)
-  assert.notEqual((await phone.add(device())).status, 200)
-  assert.equal((await sam.add(device())).status, 200)
-})
+for (const services of ["on", undefined])
+  test(`removing the last passkey signs other browsers out before they can replace it, with connected services ${services ?? "off"}`, async context => {
+    everyplace.services = services
+    context.after(() => { everyplace.services = "on" })
+    const name = `sam-${services ?? "off"}`, sam = await person(name), key = device()
+    await sam.add(key)
+    const phone = await person(name), list = (browser: typeof sam) => browser.ask("/api/auth/passkey/list-user-passkeys")
+    await phone.use(key)
+    const { 0: { id } } = await list(sam)
+    assert.equal((await sam.ask("/api/auth/passkey/delete-passkey", { id })).status, true)
+    assert.equal((await list(phone)).code, "UNAUTHORIZED")
+    assert.notEqual((await phone.add(device())).status, 200)
+    assert.equal((await sam.add(device())).status, 200)
+  })
 
 test("overlapping checks keep one verification per session", async () => {
   const { keepPasskeyCheck } = await import("../server/utils/recent-passkey.ts")

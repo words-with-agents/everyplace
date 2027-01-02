@@ -75,14 +75,14 @@ async function letsIn(db: Db, userId: string, path: string, body?: Answer) {
 }
 
 /**
- * A person uses a passkey before they let an assistant use their online services, and somebody who has one before they add,
- * rename or remove one. The first one needs only the session, because the account has nothing yet that proves more.
+ * Somebody who has a passkey uses one before they add, rename or remove one. While connected services are on, a person also uses
+ * one before they let an assistant use them. The first one needs only the session, because the account has nothing yet that proves more.
  */
-export const guardPasskeys = (db: Db) => createAuthMiddleware(async ctx => {
+export const guardPasskeys = (db: Db, services: boolean) => createAuthMiddleware(async ctx => {
   if (!["/oauth2/consent", "/oauth2/update-consent", "/passkey/generate-register-options", "/passkey/verify-registration", "/passkey/update-passkey", "/passkey/delete-passkey"].includes(ctx.path)) return
   const session = await getSessionFromCtx(ctx)
   if (ctx.path.startsWith("/oauth2/")) {
-    const passkey = session && await letsIn(db, session.user.id, ctx.path, ctx.body) && await passkeyStep(db, session.session)
+    const passkey = services && session && await letsIn(db, session.user.id, ctx.path, ctx.body) && await passkeyStep(db, session.session)
     if (passkey) throw new APIError("FORBIDDEN", { code: PASSKEY_CHECK_NEEDED, message: steps[passkey], passkey })
     return
   }

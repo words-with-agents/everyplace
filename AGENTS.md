@@ -69,7 +69,7 @@ These hold for D1 and local SQLite alike. The profile's event history follows it
 | `webhook_deliveries` | 14 days, payload cleared once a computer reports on it |
 | `skill_links` | one active link per skill until revoked or the skill is deleted |
 | `pairings`, `session` | used or expired rows swept 100 at a time when a new one is created |
-| `verification` | one row per passkey check while connected services are on; it counts for 5 minutes. A session has one at a time, so a new check replaces it. Better Auth deletes all expired rows when somebody comes back from GitHub or Google, or when an assistant trades its code for a token, at most once a minute per Worker instance. With neither, they stay |
+| `verification` | one row per passkey check; it counts for 5 minutes. A session has one at a time, so a new check replaces it. Better Auth deletes all expired rows when somebody comes back from GitHub or Google, or when an assistant trades its code for a token, at most once a minute per Worker instance. With neither, they stay |
 | `services` | one row per service a person connected, at most 50 per person, removed when they disconnect it or their account is deleted |
 | `vitehub_owned_connection_*`, `vitehub_env_*` | the sealed key and state of each connected service, activity for 14 days and about 10,000 entries per person; each request to change something, sealed: one that nobody approved goes after 15 minutes, a finished one after 14 days or 10,000 per person, both when the next request is made |
 | `teleproxy_reports`, `computer_jobs`, `connection_inventory` | one row per computer or profile |
