@@ -164,7 +164,7 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
   const connections = async (owner: string) => (channel ? await channel.connections(owner) : 0)
 
   /** First reader wins: the claim only holds a notice that is still due. */
-  async function take(owner: string, listener: string, after: number, starts: boolean, signal: AbortSignal) {
+  async function take(owner: string, listener: string, after: number, starts: boolean, signal: AbortSignal, retry = true): Promise<Notice[]> {
     const now = Date.now()
     const due = { status: ["sent"], takenBefore: now - RESEND_MS } satisfies Match
     const candidates = await store.find(owner, { ...due, kinds: starts ? EVENT_KINDS : KINDS_BUT_START })
@@ -175,8 +175,13 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
     if (!page.length || signal.aborted) return []
     const ids = page.map((notice) => notice.id)
     const claimId = randomId()
-    const taken = await store.update(owner, { ...due, ids, notDeclinedBy: listener }, { takenAt: now, takenBy: listener, claimId })
-    if (signal.aborted && taken.length) {
+    // Only restore snapshots that still matched when this claim replaced them.
+    const expectedClaims = new Map(page.map((notice) => [notice.id, notice.claimId ?? null]))
+    const taken = await store.update(owner, { ...due, ids, expectedClaims, notDeclinedBy: listener }, { takenAt: now, takenBy: listener, claimId })
+    if (!taken.length && retry && !signal.aborted && page.some((notice) => notice.claimId)) {
+      return take(owner, listener, after, starts, signal, false)
+    }
+    if (signal.aborted) {
       // The store checks for intervening declines atomically when restoring a claim.
       const previous = new Map(page.map((notice) => [notice.id, notice]))
       // Notices claimed together can restore the same holder and timestamp in one write.
@@ -195,7 +200,18 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
         else batches.set(key, { ids: [notice.id], patch })
       }
       let releasedId: string | undefined
+      // A holder may have declined before the conditional claim, then the
+      // replacement disconnected. Recheck whether that decline was the last.
+      const claimed = new Set(taken.map((notice) => notice.id))
+      const missed = page.filter((notice) => notice.takenBy && !claimed.has(notice.id))
       const deferred: Notice[] = []
+      if (missed.length) {
+        const released = await store.find(owner, { ids: missed.map((notice) => notice.id), status: ["sent"], untaken: true })
+        for (const notice of released) {
+          const holder = previous.get(notice.id)?.takenBy
+          if (holder && notice.declined.includes(holder)) deferred.push(notice)
+        }
+      }
       for (const batch of batches.values()) {
         if (!batch.ids.length) continue
         // Guard against a newer claim by the same listener.
@@ -212,7 +228,7 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
       let count: Promise<number> | undefined
       const socketCount = () => count ??= rollbackConnections(owner)
       for (const notice of deferred) {
-        if (!(await finishDecline(notice, socketCount))) releasedId ??= notice.id
+        if (!(await finishDecline(notice, socketCount)) && claimed.has(notice.id)) releasedId ??= notice.id
       }
       if (releasedId !== undefined) {
         wake(owner)

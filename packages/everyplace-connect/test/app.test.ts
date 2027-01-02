@@ -1282,3 +1282,44 @@ test("sweep runs answered checks for stale starts with bounded concurrency 6 and
   await assert.rejects(failingApp.sweep(Date.now()), /lookup failed/)
   assert.ok(checked <= 6, `expected failure to stop wave 2, checked ${checked}`)
 })
+
+test("the predecessor can finish declining after the replacement releases", async () => {
+  const { app, store } = setup()
+  const notice = await app.add(decision())
+  assert.ok(notice)
+  assert.equal((await read(app, { id: "one" })).status, 200)
+  await advance(RESEND_MS, 10_000)
+  assert.equal((await read(app, { id: "two" })).status, 200)
+  const decline = (listener: string) => ack(app, { id: notice.id, status: "elsewhere", listener })
+  assert.equal((await decline("two")).body.status, "sent")
+  assert.equal((await decline("one")).body.status, "gone")
+  assert.deepEqual((await store.find("ada", {}))[0]!.declined, ["two", "one"])
+})
+
+test("an aborted retry cannot restore a claim released after selection", async () => {
+  const controller = new AbortController()
+  const store = memoryStore()
+  let released = false
+  const app = createConnectApp({
+    authenticate: () => "ada",
+    store: {
+      ...store,
+      async update(owner, match, patch) {
+        if (patch.takenBy === "two" && !released) {
+          released = true
+          await store.update(owner, { ids: match.ids! }, { takenAt: null, takenBy: null, claimId: null })
+        }
+        const updated = await store.update(owner, match, patch)
+        if (patch.takenBy === "two" && updated.length) controller.abort()
+        return updated
+      },
+    },
+  })
+  await app.add(decision())
+  assert.equal((await read(app, { id: "one" })).status, 200)
+  await advance(RESEND_MS, 10_000)
+  const request = new Request(`${ORIGIN}/api/agent/feed?id=two&after=0`, { signal: controller.signal })
+  assert.equal((await app.feed(request)).status, 204)
+  assert.ok(controller.signal.aborted)
+  assert.equal((await store.find("ada", {}))[0]!.takenBy, null)
+})

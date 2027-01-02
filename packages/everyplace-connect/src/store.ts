@@ -29,7 +29,7 @@ export interface Notice extends NewNotice {
   takenBy?: string | null
   /** One identifier per current claim, replaced on retry and cleared on release. */
   claimId?: string | null
-  /** One predecessor per live claim, replaced on retry and cleared on release. */
+  /** One outstanding predecessor per notice, replaced on retry or cleared on decline. */
   previousHolder?: string
   /** Listeners that answered `elsewhere`. */
   declined: string[]
@@ -72,6 +72,8 @@ export interface Match {
   takenBefore?: number
   takenBy?: string
   claimId?: string
+  /** Match each selected notice to its claim at selection, including an absent claim. */
+  expectedClaims?: ReadonlyMap<string, string | null>
   /** Exclude notices already returned by this listener. */
   notDeclinedBy?: string
   createdSince?: number
@@ -123,6 +125,7 @@ export function matches(notice: Notice, match: Match): boolean {
     equal(match.session, notice.session) &&
     equal(match.takenBy, notice.takenBy ?? undefined) &&
     equal(match.claimId, notice.claimId ?? undefined) &&
+    (!match.expectedClaims || match.expectedClaims.get(notice.id) === (notice.claimId ?? null)) &&
     (match.notDeclinedBy === undefined || !notice.declined.includes(match.notDeclinedBy)) &&
     (!match.untaken || taken === null) &&
     (match.takenBefore === undefined || taken === null || taken <= match.takenBefore) &&
@@ -268,8 +271,12 @@ export function memoryStore(): ConnectStore {
         let change = patch
         if (patch.declineBy !== undefined) {
           if (notice.takenBy !== patch.declineBy) {
-            if (prior === patch.declineBy && !notice.declined.includes(prior)) notice.declined.push(prior)
-            continue
+            if (prior !== patch.declineBy || notice.declined.includes(prior)) continue
+            if (notice.takenBy != null) {
+              notice.declined.push(prior)
+              delete notice.previousHolder
+              continue
+            }
           }
           change = {
             takenAt: null, takenBy: null, claimId: null,
@@ -282,8 +289,10 @@ export function memoryStore(): ConnectStore {
           }
         }
         if (change.takenBy !== undefined) {
-          const holder = change.restoreAt === undefined ? notice.takenBy : change.restorePrevious
-          if (change.takenBy && holder) notice.previousHolder = holder
+          let predecessor = prior
+          if (change.restoreAt !== undefined) predecessor = change.restorePrevious
+          else if (change.takenBy && notice.takenBy && change.takenBy !== notice.takenBy) predecessor = notice.takenBy
+          if (predecessor && !(change.declined ?? notice.declined).includes(predecessor)) notice.previousHolder = predecessor
           else delete notice.previousHolder
         }
         changed.push(notice)
