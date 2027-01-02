@@ -2614,6 +2614,10 @@ test("a computer with no connections of its own reads online services", async t 
   const [init, tools] = await run([{ method: "initialize", params: {} }, { method: "tools/list" }], ["--codex-home", home], "https:// address")
   assert.match(init.result.instructions, /call search_services/)
   assert.deepEqual(tools.result.tools.map((tool: { name: string }) => tool.name).filter((name: string) => name.includes("service")), ["search_services", "read_service"])
+  assert.match(tools.result.tools.find((tool: { name: string }) => tool.name === "search_services").description, /^Start here/)
+  const [both, offered] = await run([{ method: "initialize", params: {} }, { method: "tools/list" }], ["--codex-home", home, "--allow", "drop.read_drop"], "https:// address")
+  assert.match(both.result.instructions, /call search first/)
+  assert.match(offered.result.tools.find((tool: { name: string }) => tool.name === "search_services").description, /^Call search first/)
   assert.match((await ask("search", { query: "drop read" })).content.at(-1).text, /Call search_services/)
   assert.equal(asked.length, 0, "a local search stays on this computer")
 

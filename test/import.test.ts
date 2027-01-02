@@ -122,6 +122,21 @@ test("an npm download that stops answering fails as unreachable, before or insid
   assert.deepEqual([...new Set(short.mock.calls.map(call => call.arguments[0]))], [15_000, 30_000])
 })
 
+test("a GitHub download that stops answering fails as unreachable, before or inside its body", { timeout: 10_000 }, async t => {
+  const archive = largeArchive()
+  const half = archive.subarray(0, archive.byteLength / 2)
+  const timeout = AbortSignal.timeout
+  const short = t.mock.method(AbortSignal, "timeout", () => timeout.call(AbortSignal, 200))
+  await downloadServer(t, ({ url }, res) => {
+    if (url?.startsWith("/o/silent/")) return
+    if (url?.startsWith("/o/dropped/")) return void res.write(half, () => res.destroy())
+    res.write(half)
+  })
+  for (const repo of ["silent", "half-tarball", "dropped"])
+    await assert.rejects(importGithub({ kind: "github", owner: "o", repo, path: "" }), { status: 502, message: `Couldn't reach GitHub repository o/${repo}. Try again in a minute.` }, repo)
+  assert.deepEqual([...new Set(short.mock.calls.map(call => call.arguments[0]))], [30_000])
+})
+
 // The timeouts stay real here, so only a cancelled body can close the connection in time.
 for (const [answered, status, message] of [[404, 404, "doesn't exist or isn't public."], [500, 502, "answered 500."], [302, 502, "answered 302."]] as const) {
   test(`an npm download refused with ${answered} closes its connection without reading the answer`, { timeout: 5_000 }, async t => {
