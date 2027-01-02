@@ -8,7 +8,7 @@ import PageHeader from "./PageHeader.vue"
 import WorkflowsView from "./WorkflowsView.vue"
 import type { Workflow } from "../../utils/workflows"
 import { providers, quotaColor, quotaForecast, quotaOutlook, weeklyQuota } from "../../utils/quota-window"
-import { remainingTime, type ProxyAccount } from "../../../shared/teleproxy"
+import { remainingTime, type ProxyAccount } from "../../../shared/teleproxy-quota"
 import type { View, WorkspaceDetail } from "../../../shared/workspace"
 
 const ExecutorImport = defineAsyncComponent(() => import("./ExecutorImport.vue"))
@@ -79,7 +79,7 @@ function refreshTeleproxy() {
 }
 const teleproxyPoll = useIntervalFn(refreshTeleproxy, TELEPROXY_POLL_MS, { immediate: false })
 watch(canPollTeleproxy, (active) => {
-  if (active) teleproxyPoll?.resume()
+  if (active && !import.meta.server) teleproxyPoll?.resume()
   else teleproxyPoll?.pause()
 }, { immediate: true })
 if (visibility) {

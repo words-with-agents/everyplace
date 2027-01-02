@@ -1,4 +1,7 @@
 import assert from "node:assert/strict"
+import { once } from "node:events"
+import { createServer } from "node:http"
+import type { AddressInfo } from "node:net"
 import { test } from "node:test"
 import { createWorkspace, saveItem } from "../server/utils/everyplace.ts"
 import { githubSkill } from "../server/utils/github-skill.ts"
@@ -23,7 +26,7 @@ test("the editor publishes the reviewed skill directly or on a separate pull req
   const updates: unknown[] = []
   const branches: string[] = []
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
-    assert.equal(init.redirect, "error")
+    assert.equal(init.redirect, "manual")
     assert.equal(new Headers(init.headers).get("authorization"), "Bearer example")
     if (url === root) return Response.json({ default_branch: "main", private: false, permissions }, { headers: { "x-oauth-scopes": scope } })
     if (url === root + "/branches/dev%2Fnotes") return Response.json({ name: branch, commit: { sha } })
@@ -111,3 +114,42 @@ test("the editor publishes the reviewed skill directly or on a separate pull req
   assert.deepEqual(await publish(rootSkill.version, direct), { state: "pushed", url: commitUrl })
   assert.deepEqual(updates, [commit(branch, "SKILL.md")])
 })
+
+const branchReply = { name: "main", commit: { sha: "a".repeat(40) } }
+const { fetch } = globalThis
+/** What the real `fetch` does with the 301 that a renamed repository answers. */
+async function renamed() {
+  const server = createServer((_, res) => res.writeHead(301, { location: "/repositories/1" }).end()).listen(0, "127.0.0.1")
+  await once(server, "listening")
+  try {
+    return await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, { redirect: "manual" })
+  } finally {
+    server.close()
+  }
+}
+const limited = { status: 403, headers: { "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "0", "x-ratelimit-reset": "4102444800" } }
+for (const [cause, reply, status, message] of [
+  ["a rate limit", () => Response.json({ message: "API rate limit exceeded" }, limited), 429, /limiting requests/],
+  ["an outage", () => new Response("<html>Unicorn</html>", { status: 502 }), 502, /no usable answer.*check the repository name/],
+  ["a lost connection", () => { throw new TypeError("fetch failed") }, 502, /no usable answer.*check the repository name/],
+  ["a renamed repository", renamed, 502, /no usable answer.*check the repository name/],
+  ["a refusal", () => Response.json({ message: "Resource not accessible" }, { status: 403 }), 502, /repository permissions and branch rules/],
+  ["a refused commit", () => Response.json({ data: null, errors: [{ type: "FORBIDDEN", message: "Protected branch" }] }), 502, /repository permissions and branch rules/],
+] as const) {
+  test(`${cause} from GitHub is reported as such when comparing and publishing`, async t => {
+    const db = testDb()
+    const { id } = await createWorkspace(db, "owner", "Personal")
+    const item = await saveItem(db, "owner", id, { kind: "skill", name: "notes", body: "---\nname: notes\ndescription: Notes\n---\nText", source: "github:team/tools/skills/notes#main" })
+    const run = (push?: { mode: "direct"; branch: string; sha: string }) => githubSkill(db, "owner", id, item.id, { version: 1, push }, "example")
+    t.mock.method(globalThis, "fetch", async (url: string) => {
+      if (url.endsWith("/graphql")) return reply()
+      if (url.endsWith("/branches/main")) return Response.json(branchReply)
+      if (url.includes("/contents/")) return Response.json({ type: "file", size: 3, encoding: "base64", content: "b2xk" })
+      return Response.json({ default_branch: "main", private: false, permissions: { push: true } }, { headers: { "x-oauth-scopes": "repo" } })
+    })
+    await assert.rejects(run({ mode: "direct", branch: "main", sha: branchReply.commit.sha }), { status, message })
+    if (cause === "a refused commit") return
+    t.mock.method(globalThis, "fetch", async () => reply())
+    await assert.rejects(run(), { status, message })
+  })
+}

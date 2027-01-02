@@ -1,4 +1,5 @@
 import { containsSecret, SENSITIVE_FILE } from "./redaction.ts"
+import { trimEndChars } from "./trim-end.ts"
 
 export const MAX_BODY = 256 * 1024
 export const MAX_FOLDER = 512 * 1024
@@ -7,7 +8,7 @@ const MAX_SEGMENT_BYTES = 255
 const RESERVED_DEVICE_NAME = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\..*)?$/i
 const encoder = new TextEncoder()
 const byteLength = (text: string) => encoder.encode(text).byteLength
-export const nameKey = (name: string) => name.normalize("NFC").toLowerCase().replace(/[. ]+$/, "")
+export const nameKey = (name: string) => trimEndChars(name.normalize("NFC").toLowerCase(), ". ")
 
 export function segmentProblem(name: string) {
   if (name === "") return "is empty"

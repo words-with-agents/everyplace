@@ -20,10 +20,17 @@ const SEEKABLE = `
     AND (SELECT name FROM pragma_index_info(i.name) WHERE seqno = 0) = 'project_id'
     AND (SELECT name FROM pragma_index_info(i.name) WHERE seqno = 1) = 'updated_at'`
 
-/** The query for the latest runs. It scans the threads only when this T3 has no index to seek. */
+// How a run ends when it dies, as in `DEAD` of @everyplace/ai-recovery.
+const ENDED_DEAD = " AND r.status IN ('failed', 'interrupted', 'cancelled')"
+
+/**
+ * The query for the latest runs. It scans the threads only when this T3 has no index to seek.
+ * With no thread tracked, only a dead run matters, so the others stay in the database.
+ */
 export function latestRunsQuery(db, tracked) {
   const marks = tracked.map(() => "?").join(",")
-  if (!db.prepare(SEEKABLE).get()) return LATEST + "(t.updated_at >= ?" + (tracked.length ? ` OR t.thread_id IN (${marks})` : "") + ")"
+  const dead = tracked.length ? "" : ENDED_DEAD
+  if (!db.prepare(SEEKABLE).get()) return LATEST + "(t.updated_at >= ?" + (tracked.length ? ` OR t.thread_id IN (${marks})` : "") + ")" + dead
   return `
   WITH RECURSIVE project(id) AS (
     SELECT min(project_id) FROM orchestration_v2_projection_threads
@@ -34,7 +41,7 @@ export function latestRunsQuery(db, tracked) {
     SELECT t.rowid FROM project JOIN orchestration_v2_projection_threads t ON t.project_id = project.id AND t.updated_at >= ?1
     UNION SELECT rowid FROM orchestration_v2_projection_threads WHERE project_id IS NULL AND updated_at >= ?1
     ${tracked.length ? `UNION SELECT rowid FROM orchestration_v2_projection_threads WHERE thread_id IN (${marks})` : ""})
-  ${LATEST} t.rowid IN (SELECT id FROM hit) ORDER BY t.rowid`
+  ${LATEST} t.rowid IN (SELECT id FROM hit)${dead} ORDER BY t.rowid`
 }
 
 // The expression of T3's native id index, word for word: SQLite uses an index only for the expression it was built on.

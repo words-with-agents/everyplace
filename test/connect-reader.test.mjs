@@ -30,7 +30,7 @@ async function until(check, ms = 3000) {
  * A Drop on loopback. `feed` holds the answers to the next feed reads as `[status, body]`; once it is
  * empty a read waits 20 ms and answers 204. `token` answers the token endpoint, `ack` each acknowledgement.
  */
-async function fakeDrop(t, { token = () => [400, { error: "invalid_grant" }], ack = () => [200, { recorded: true }], bye = () => [200, { offline: true }] } = {}) {
+async function fakeDrop(t, { token = () => [400, { error: "invalid_grant" }], ack = () => [200, { recorded: true }] } = {}) {
   const seen = []
   const feed = []
   const server = createServer((req, res) => {
@@ -46,7 +46,7 @@ async function fakeDrop(t, { token = () => [400, { error: "invalid_grant" }], ac
       } else if (call.path === "/api/agent/feed/ack") {
         answer = ack(call.body, call)
       } else if (call.path === "/api/agent/feed/bye") {
-        answer = await bye()
+        answer = [200, { offline: true }]
       } else if (call.path === "/token") {
         answer = token(new URLSearchParams(text))
       }
@@ -109,6 +109,35 @@ function reader(t, where, { handle = () => ({ status: "delivered", via: "t3", se
 
 const event = (seq, id, extra = {}) => ({ seq, id, kind: "comment", dropId: "drop-1", version: 2, messageId: "m1", session: "t3:thr", createdAt: new Date().toISOString(), ...extra })
 
+// Keep fetch mocks outside the concurrent suite. A real loopback request can time out
+// before the server sees it on a busy runner.
+for (const [name, hangs] of [["a 404 from an older Drop", false], ["a Drop that never answers", true]]) {
+  test(`${name} doesn't hold stop past the goodbye's time limit`, { timeout: 3000 }, async t => {
+    const where = place(t)
+    connected(where, "https://drop.example")
+    await enable(where)
+    let polled = false
+    const byes = []
+    const timeout = t.mock.method(AbortSignal, "timeout")
+    t.mock.method(globalThis, "fetch", async (url, { signal }) => {
+      if (url.pathname === "/api/agent/feed") {
+        polled = true
+        return new Response(null, { status: 204 })
+      }
+      if (url.pathname !== "/api/agent/feed/bye") throw new Error("Unexpected request")
+      byes.push(signal)
+      if (hangs) await sleep(5000, undefined, { signal })
+      return new Response(null, { status: 404 })
+    })
+    const { feed } = reader(t, where, { byeMs: 200 })
+    await until(() => polled)
+    await feed.stop()
+    assert.equal(byes.length, 1)
+    assert.ok(timeout.mock.calls.some(call => call.arguments[0] === 200 && call.result === byes[0]))
+    if (hangs) assert.equal(byes[0].reason.name, "TimeoutError")
+  })
+}
+
 describe("connect reader (isolated)", { concurrency: 8 }, () => {
 test("nothing reads the feed until the computer is connected and the reader enabled", async t => {
   const site = await fakeDrop(t)
@@ -166,21 +195,6 @@ test("the goodbye uses the refreshed token, and is skipped once the sign-in was 
     assert.deepEqual(site.byes().map(call => call.auth), expected)
   }
 })
-
-for (const [name, answer] of [["a 404 from an older Drop", () => [404, {}]], ["a Drop that never answers", () => new Promise(() => {})]]) {
-  test(`${name} doesn't hold stop past the goodbye's time limit`, async t => {
-    const site = await fakeDrop(t, { bye: answer })
-    const where = place(t)
-    connected(where, site.origin)
-    await enable(where)
-    const { feed } = reader(t, where, { byeMs: 200 })
-    await until(() => site.reads().length > 0)
-    const started = Date.now()
-    await feed.stop()
-    assert.ok(Date.now() - started < 600, "stop waited too long")
-    assert.equal(site.byes().length, 1)
-  })
-}
 
 test("an event is delivered once and acknowledged with the status deliver returned", async t => {
   const site = await fakeDrop(t)
@@ -593,6 +607,12 @@ test("a wake for a busy session is queued, delivered when the running turn ends,
   assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { queue: [], turns: [] })
 })
 
+async function stopAfterFirstPage(site, feed) {
+  // The server sees the ack before the reader clears its persisted retry. Wait for the next poll.
+  await until(() => site.reads().some(call => call.query.get("after") === "1"))
+  await feed.stop()
+}
+
 test("a queued wake survives a restart and is delivered once, even when Drop sends it again", async t => {
   const site = await fakeDrop(t)
   const where = place(t)
@@ -604,13 +624,12 @@ test("a queued wake survives a restart and is delivered once, even when Drop sen
     return { status: "queued", via: "claude", session: "claude:abc" }
   }
   const first = reader(t, where, { handle: busy })
-  await until(() => site.acks().length === 1)
-  await first.feed.stop()
+  await stopAfterFirstPage(site, first.feed)
 
   const session = busySession()
   site.feed.push([200, { events: [event(2, "ev-1", { session: "claude:abc" })], cursor: 2 }])
   reader(t, where, { handle: session.handle })
-  await until(() => site.reads().length > 3)
+  await until(() => site.reads().some(call => call.query.get("after") === "2"))
   assert.deepEqual(session.woken, ["ev-1"])
   assert.deepEqual(statuses(site, "ev-1"), ["queued", "delivered", "delivered"])
 })
@@ -713,13 +732,11 @@ test("a turn that was running when the reader stopped is reported ended after th
   await enable(where)
   site.feed.push([200, { events: [event(1, "ev-1", { session: "claude:abc" })], cursor: 1 }])
   const first = reader(t, where, { handle: busySession().handle })
-  await until(() => site.acks().length === 1)
-  await first.feed.stop()
+  await stopAfterFirstPage(site, first.feed)
   assert.deepEqual(JSON.parse(readFileSync(appFiles(where, site.origin).queue, "utf8")).turns, [{ id: "ev-1", session: "claude:abc" }])
 
   reader(t, where)
-  await until(() => site.acks().length === 2)
-  await sleep(100)
+  await until(() => JSON.parse(readFileSync(appFiles(where, site.origin).queue, "utf8")).turns.length === 0)
   assert.deepEqual(statuses(site, "ev-1"), ["delivered", "ended"])
   assert.deepEqual(JSON.parse(readFileSync(appFiles(where, site.origin).queue, "utf8")).turns, [])
 })
@@ -731,8 +748,7 @@ test("after a restart, a session whose turn process still runs stays busy until 
   await enable(where)
   site.feed.push([200, { events: [event(1, "ev-1", { session: "claude:abc" })], cursor: 1 }])
   const first = reader(t, where, { handle: busySession(4242).handle })
-  await until(() => site.acks().length === 1)
-  await first.feed.stop()
+  await stopAfterFirstPage(site, first.feed)
 
   const alive = Promise.withResolvers()
   const watched = []

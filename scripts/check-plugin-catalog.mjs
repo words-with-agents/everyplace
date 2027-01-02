@@ -15,9 +15,7 @@ try {
     rows.push(row)
   }, { previous })
   if (process.argv[2]) await writeFile(process.argv[2], JSON.stringify(catalog, null, 2) + "\n")
-  if (complete && process.env.GITHUB_OUTPUT) {
-    await appendFile(process.env.GITHUB_OUTPUT, "research=" + unresolvedApps(catalog).join(",") + "\n")
-  }
+  if (complete) console.log("Unresolved OpenAI apps: " + unresolvedApps(catalog).join(","))
   if (problems) process.exitCode = 1
 } finally {
   if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, rows.join("\n") + "\n")

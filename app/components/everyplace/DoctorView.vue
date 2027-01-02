@@ -138,8 +138,8 @@ async function run(machineId?: string) {
   try {
     await $fetch(`/api/workspaces/${props.workspace.id}/doctor`, { method: "POST", query: { machineId: machineId ?? (scope.value || undefined) } })
     await props.refresh()
-  } catch {
-    toast.add({ title: "Couldn't start the check", description: "Check your connection and try again.", color: "error" })
+  } catch (error) {
+    toast.add({ title: "Couldn't start the check", description: problemText(error), color: "error" })
   } finally {
     sending.value = null
   }

@@ -3,7 +3,7 @@ import type { ComputerSession } from "../../../shared/computer-activity"
 import type { ComputerLink } from "../../utils/link-sessions"
 import { shortDay, utcDay, type UsageRange } from "../../../shared/usage-view"
 import type { Machine, WorkspaceDetail } from "../../../shared/workspace"
-import { agentName, sessionDay, sessionStates as states, sessionTitle as title, sessionTrack } from "../../utils/computer-sessions"
+import { agentName, sessionDay, sessionStates as states, sessionTitle as title, sessionTrack, startsSessionDay } from "../../utils/computer-sessions"
 import ComputerLinkNote from "./ComputerLinkNote.vue"
 import ComputerCapacity from "./ComputerCapacity.vue"
 import ComputerDevice from "./ComputerDevice.vue"
@@ -255,7 +255,7 @@ async function reply(row: ComputerSession, answer: string) {
       </template>
 
       <template v-for="(row, index) in visible" :key="key(row)">
-        <h3 v-if="tab === 'sessions' && (!index || sessionDay(visible[index - 1]!) !== sessionDay(row))" class="pt-6 pb-1 text-xs font-medium text-muted">
+        <h3 v-if="tab === 'sessions' && startsSessionDay(visible, index)" class="pt-6 pb-1 text-xs font-medium text-muted">
           {{ sessionDay(row) === todayDay ? 'Today' : shortDay(sessionDay(row)) }} · UTC
         </h3>
         <button type="button" class="session w-full text-left hover:bg-muted" @click="selected = key(row)">

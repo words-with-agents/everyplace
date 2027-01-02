@@ -6,7 +6,7 @@ import type { InferOutput } from "valibot"
 import { limitationReport } from "../../cli/src/usage/limitations.mjs"
 import { workflowWindow } from "../../cli/src/usage/workflow-report.mjs"
 import type { Contribution, FleetFilters, LimitationBody, LimitationQuery, ProductQuery } from "./everyplace-schemas.ts"
-import { directLimitations as reports, everyplaceMachines, everyplaceWorkspaces as spaces, everyplaceLimitations } from "../databases/default/everyplace.ts"
+import { directLimitations as reports, everyplaceMachines, everyplaceWorkspaces as spaces, everyplaceLimitations, everyplaceWorkflows } from "../databases/default/everyplace.ts"
 import { REMOVED_COMPUTER_MESSAGE, SKILLS_ONLY_MESSAGE, resolveMachineWhere, type MachineAuth } from "./device-inline.ts"
 import { batchQueries, etagMatches, ownWorkspaceQuery, type Db } from "./everyplace.ts"
 import { sha256 } from "./tokens.ts"
@@ -316,14 +316,24 @@ function dayQuery(db: Db, table: typeof everyplaceLimitations, id: string, from:
 export async function workspaceLimitations(db: Db, userId: string, query: InferOutput<typeof LimitationQuery>, now = Date.now()) {
   const { id, includeDetails } = query
   const { from, to } = workflowWindow(query.days, now)
+  const directFilter = and(eq(reports.workspaceId, id), between(reports.at, Date.parse(from), now))
+  // Without a reported tool, observed workflows only need the day and machine metadata for coverage.
+  const hasReports = exists(db.select({ one: sql`1` }).from(everyplaceMachines)
+    .innerJoin(everyplaceLimitations, eq(everyplaceLimitations.machineId, everyplaceMachines.id))
+    .where(and(
+      eq(everyplaceMachines.workspaceId, id), eq(everyplaceMachines.skillsOnly, false),
+      between(everyplaceLimitations.day, from, to), sql`length(cast(${everyplaceLimitations.rows} as blob)) > 2`,
+    )))
+  const hasDirect = exists(db.select({ one: sql`1` }).from(reports).where(directFilter))
+  const rows = sql<string | null>`CASE WHEN ${hasReports} OR ${hasDirect} THEN ${everyplaceWorkflows.rows} ELSE '[]' END`
   const [owned, rawSnapshots, rawWorkflows, direct] = await batchQueries(db, [
     () => ownWorkspaceQuery(db, userId, id),
     () => dayQuery(db, everyplaceLimitations, id, from, to),
-    () => rawWorkflowDaysQuery(db, id, from, to),
+    () => rawWorkflowDaysQuery(db, id, from, to, rows),
     () => db.select({
       at: reports.at,
       report: includeDetails ? reports.report : sql`json_remove(${reports.report}, '$.summary', '$.details')`.mapWith(reports.report),
-    }).from(reports).where(and(eq(reports.workspaceId, id), between(reports.at, Date.parse(from), now))),
+    }).from(reports).where(directFilter),
   ] as const)
   if (!owned[0]) throw new HTTPError({ status: 404, message: "No profile with that id." })
   const snapshots = rawSnapshots.map(s => ({ ...s, complete: s.day !== null }))

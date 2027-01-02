@@ -18,6 +18,7 @@ import { hash } from "../cli/src/files.mjs"
 // @ts-expect-error plain JavaScript package
 import { pairingOrigin } from "../cli/src/origin.mjs"
 import { PassThrough } from "node:stream"
+import { diskFull } from "./disk-full.ts"
 
 const BODY = "---\nname: pdf\ndescription: PDFs\n---\nRun scripts/fill.sh"
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xfe, 0x00])
@@ -578,7 +579,7 @@ test("the first sync reports a required import to Doctor and sidecars check", as
     const report = JSON.parse(String(init?.body))
     if (!report.doctorFiles) return Response.json({ items, revision: 1, doctorId: "doctor" })
     doctorSkills = report.doctorFiles.skills
-    return Response.json({})
+    return Response.json({ revision: 1 })
   })
   const logs: string[] = []
   const run = (...args: string[]) => main(args, { env, log: (line: string) => logs.push(line), diskCheck: async () => undefined })
@@ -637,6 +638,10 @@ test("protected local skill files recover missing bytes and modes, never local e
   assert.equal(existsSync(logo), false)
   writeFileSync(join(where.data, "config.json"), JSON.stringify(config))
   rmSync(join(store, "skills/pdf"), { recursive: true })
+  const restore = diskFull(t, { matching: PNG })
+  assert.equal(await sync(), 2)
+  assert.equal(existsSync(logo), false)
+  restore()
   assert.equal(await sync(), 0)
   assert.deepEqual(readFileSync(logo), PNG)
   assert.equal(statSync(run).mode & 0o777, 0o755)

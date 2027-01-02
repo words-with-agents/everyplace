@@ -395,8 +395,11 @@ const text = (value: unknown) => value === undefined || value === null ? ""
 export function passesFilters(filters: WebhookFilter[], source: Source) {
   return filters.every(({ path, equals, not }) => {
     const found = readPath(source, path)
-    const matched = equals === undefined ? found !== undefined && found !== null
-      : (Array.isArray(equals) ? equals : [equals]).some(option => text(option) === text(found))
+    let matched = found !== undefined && found !== null
+    if (equals !== undefined) {
+      const foundText = text(found)
+      matched = (Array.isArray(equals) ? equals : [equals]).some(option => text(option) === foundText)
+    }
     return not ? !matched : matched
   })
 }
@@ -429,7 +432,10 @@ export async function receiveWebhook(db: Db, params: unknown, request: Request, 
   const parsed = v.safeParse(HookParams, params)
   if (!parsed.success) throw missing()
   const { id, token } = parsed.output
-  const [hook] = await db.select().from(webhooks).where(eq(webhooks.id, id))
+  const [hook] = await db.select({
+    tokenHash: webhooks.tokenHash, schedule: webhooks.schedule, enabled: webhooks.enabled, signature: webhooks.signature,
+    filters: webhooks.filters, fields: webhooks.fields, replayKey: webhooks.replayKey, maxPerHour: webhooks.maxPerHour,
+  }).from(webhooks).where(eq(webhooks.id, id))
   const hash = await sha256(token)
   // A wrong token looks like a missing webhook, and so does a scheduled task. 
   if (!hook || hook.schedule || !timingEqual(hook.tokenHash, hash)) throw missing()
@@ -546,6 +552,14 @@ function dueTaskStatements(db: Db, due: { id: string; rowVersion: number; schedu
   if (!due.length) return []
   const cutoff = now - KEEP_DELIVERIES_MS
   const statements: (() => unknown)[] = []
+  const slots = new Map<string, number>()
+  // Many tasks share a schedule, and finding its next slot formats several dates in its time zone.
+  const nextSlot = (schedule: TaskSchedule) => {
+    const key = JSON.stringify(schedule)
+    let slot = slots.get(key)
+    if (slot === undefined) slots.set(key, slot = nextRun(schedule, now))
+    return slot
+  }
   for (let i = 0; i < due.length; i += DUE_TASK_BATCH_SIZE) {
     const chunk = due.slice(i, i + DUE_TASK_BATCH_SIZE)
     // An edit since eligibility was checked must neither queue a run nor consume its slot.
@@ -562,7 +576,7 @@ function dueTaskStatements(db: Db, due: { id: string; rowVersion: number; schedu
       () => db.run(sql`INSERT INTO ${deliveries} (id, webhook_id, at, outcome, state, replay_key)
         ${sql.join(rows, sql` UNION ALL `)} ON CONFLICT DO NOTHING`),
     )
-    const cases = chunk.map(({ id, schedule }) => sql`WHEN ${id} THEN ${nextRun(schedule!, now)}`)
+    const cases = chunk.map(({ id, schedule }) => sql`WHEN ${id} THEN ${nextSlot(schedule!)}`)
     statements.push(
       () => db.update(webhooks)
         .set({ nextRunAt: sql`CASE ${webhooks.id} ${sql.join(cases, sql` `)} END` })
@@ -592,7 +606,8 @@ export const DeliveryReport = v.strictObject({
   status: v.picklist(["started", "finished", "failed"]),
   runner: v.optional(v.picklist(["t3", "claude", "codex"])),
   sessionId: v.optional(v.pipe(v.string(), v.maxLength(200))),
-  detail: v.optional(v.pipe(v.string(), v.maxLength(500))),
+  // Cut, never refused: a CLI's reason can quote a long project path, and a refused report loses the outcome.
+  detail: v.optional(v.pipe(v.string(), v.transform(text => text.slice(0, 500)))),
 })
 export const DeviceHooksBody = v.variant("action", [DeliveryClaim, DeliveryReport])
 
@@ -654,10 +669,10 @@ async function claimRunnableDeliveries(
   // one, so a slot nobody could take stays due and runs once when someone can.
   const due = runnable.filter(hook => hook.nextRunAt !== null && hook.nextRunAt <= now)
   const queuedQuery = () => db.select({
-    delivery: { id: deliveries.id.as("delivery_id"), at: deliveries.at, replayKey: deliveries.replayKey, payload: deliveries.payload },
+    delivery: { id: deliveries.id.as("delivery_id"), at: deliveries.at, replayKey: deliveries.replayKey },
     hook: {
-      id: webhooks.id, name: webhooks.name, machineId: webhooks.machineId, signature: webhooks.signature, fields: webhooks.fields,
-      schedule: webhooks.schedule, prompt: webhooks.prompt, provider: webhooks.provider, model: webhooks.model,
+      id: webhooks.id, rowVersion: webhooks.rowVersion, name: webhooks.name, machineId: webhooks.machineId, signature: webhooks.signature, fields: webhooks.fields,
+      schedule: webhooks.schedule, provider: webhooks.provider, model: webhooks.model,
       options: webhooks.options, project: webhooks.project, worktreeBase: webhooks.worktreeBase,
     },
   }).from(deliveries).innerJoin(webhooks, eq(webhooks.id, deliveries.webhookId))
@@ -683,16 +698,24 @@ async function claimRunnableDeliveries(
           .orderBy(asc(deliveries.at))
           .limit(limit),
       )
+  // The prompt is read here and the other settings above. A webhook edited in between stays queued for the next poll.
+  const versions = JSON.stringify(Object.fromEntries(rows.map(({ hook }) => [hook.id, hook.rowVersion])))
+  const unedited = sql`(webhook_id, (SELECT w.row_version FROM ${webhooks} w WHERE w.id = webhook_id)) IN (SELECT key, value FROM json_each(${versions}))`
   const won = await db.update(deliveries).set({ state: "claimed", machineId, claimedAt: now })
-    .where(and(targetIds, eq(deliveries.state, "queued"))).returning({ id: deliveries.id })
-  const wonIds = new Set(won.map(row => row.id))
+    .where(and(targetIds, eq(deliveries.state, "queued"), unedited))
+    .returning({
+      id: deliveries.id, payload: deliveries.payload,
+      prompt: sql<string>`(SELECT w.prompt FROM ${webhooks} w WHERE w.id = webhook_id)`.as("prompt"),
+    })
+  const contents = new Map(won.map(row => [row.id, row]))
   const claimed = []
   for (const { delivery, hook } of rows) {
-    if (!wonIds.has(delivery.id)) continue
-    const subject = pullRequest(hook, delivery)
+    const content = contents.get(delivery.id)
+    if (!content) continue
+    const subject = pullRequest(hook, { replayKey: delivery.replayKey, payload: content.payload })
     claimed.push({
       id: delivery.id, receivedAt: delivery.at, webhook: { id: hook.id, name: hook.name, ...(subject && { pullRequest: subject }) }, task: hook.schedule !== null,
-      prompt: hook.prompt, payload: delivery.payload ?? "", provider: hook.provider, model: hook.model, options: hook.options,
+      prompt: content.prompt, payload: content.payload ?? "", provider: hook.provider, model: hook.model, options: hook.options,
       project: hook.project, worktreeBase: hook.worktreeBase,
     })
   }

@@ -6,7 +6,7 @@ import { decodeJwt } from "jose"
 import * as v from "valibot"
 import { type ServiceTool, services } from "../databases/default/everyplace.ts"
 import type { Db } from "./everyplace.ts"
-import { openService } from "./service-mcp.ts"
+import { type LiveTool, openService } from "./service-mcp.ts"
 
 export interface Service {
   id: string
@@ -27,6 +27,11 @@ function readKeys(value: string) {
   if (!keys.length || keys.some(key => key.length !== 32))
     throw new Error("EVERYPLACE_SERVICES_KEYS needs one or more keys from `openssl rand -base64 32`, the current one first")
   return keys
+}
+
+/** The fields that the service needs and this input does not have. */
+export function missingFields({ inputSchema: { required } }: Pick<LiveTool, "inputSchema">, input: Record<string, unknown>) {
+  return Array.isArray(required) ? required.map(String).filter(field => !Object.hasOwn(input, field)) : []
 }
 
 const isUnchanged = async (session: Awaited<ReturnType<typeof openService>>, tool: KnownTool) =>
@@ -50,6 +55,13 @@ function account({ id_token }: { id_token?: string }) {
 export function serviceVault(db: Db, keys: string, userId: string) {
   const store = createDatabaseConnectionStore({ db, encryptionKeys: readKeys(keys), owner: userId })
   const actor = `user:${userId}`
+  /** The approvals this vault created, by the call that asked for them. The error of Connections names the id only in its text. */
+  const created = new Map<string, string>()
+  const create = store.approvals.create
+  store.approvals.create = async (approval, ...rest) => {
+    await create(approval, ...rest)
+    if (approval.invocationId) created.set(approval.invocationId, approval.id)
+  }
   const definition = ({ id, url }: Service, mcpTools: Permissions = {}) => defineConnection({
     provider: { id, mcp: url, clientName: "Everyplace", account },
     scopes: [],
@@ -108,19 +120,22 @@ export function serviceVault(db: Db, keys: string, userId: string) {
         await isUnchanged(session, tool) ? { changed: false as const, result: await session.run(tool.name, input) } : { changed: true as const })
     },
 
-    /** Keeps a request to run a tool until the person approves it, and answers its id. Nothing is sent. */
-    async askToWrite(service: Service, tool: KnownTool, input: Record<string, unknown>) {
+    /** Keeps a request to run a tool until the person approves it, and answers its id. Nothing is sent. With `complete`, it answers the fields that are missing instead of keeping a request without them. */
+    async askToWrite(service: Service, tool: KnownTool, input: Record<string, unknown>, complete = false): Promise<{ changed: true } | { changed: false; missing: string[] } | { changed: false; approval: string }> {
       const request = crypto.randomUUID()
       try {
-        await withService(service, { [tool.name]: { approve: tool.hash } }, async session => {
-          if (await isUnchanged(session, tool)) await session.run(tool.name, input)
+        const missing = await withService(service, { [tool.name]: { approve: tool.hash } }, async session => {
+          const now = (await session.tools()).find(({ name }) => name === tool.name)
+          const missing = now && complete ? missingFields(now, input) : []
+          if (now?.hash === tool.hash && !missing.length) await session.run(tool.name, input)
+          return missing
         }, request)
-        return { changed: true as const }
+        return missing.length ? { changed: false, missing } : { changed: true }
       } catch (error) {
-        if (!isConnectionError(error)) throw error
+        const approval = created.get(request)
+        if (!approval || !isConnectionError(error)) throw error
+        return { changed: false, approval }
       }
-      const { approvals } = await store.approvals.list({ name: service.id, status: "pending" })
-      return { changed: false as const, approval: approvals.find(approval => approval.invocationId === request)!.id }
     },
 
     /** A request that waits for the person, or what became of it. One that nobody approved in 15 minutes is gone. */

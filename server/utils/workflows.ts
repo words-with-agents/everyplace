@@ -73,10 +73,10 @@ function workspaceDaysQuery(db: Db, table: Days, id: string, from: string, to: s
     .where(and(eq(machines.workspaceId, id), eq(machines.skillsOnly, false)))
 }
 
-export function rawWorkflowDaysQuery(db: Db, id: string, from: string, to: string) {
+export function rawWorkflowDaysQuery(db: Db, id: string, from: string, to: string, rows = sql<string | null>`${workflows.rows}`) {
   return db.select({
     machineId: machines.id, machineName: machines.name, day: workflows.day,
-    rows: sql<string | null>`${workflows.rows}`, updatedAt: workflows.updatedAt,
+    rows: rows.as("rows"), updatedAt: workflows.updatedAt,
   }).from(machines)
     .leftJoin(workflows, and(eq(workflows.machineId, machines.id), between(workflows.day, from, to)))
     .where(and(eq(machines.workspaceId, id), eq(machines.skillsOnly, false)))

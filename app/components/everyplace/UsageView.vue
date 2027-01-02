@@ -28,6 +28,7 @@ const canSeeLimits = computed(() => session.value?.user?.views.includes("telepro
 const now = useClock(60_000)
 const todayMs = computed(() => Date.parse(utcDay(now.value.getTime())))
 const usage = shallowRef<UsageSource>()
+const hasTools = ref(false)
 const failed = ref(false)
 const loading = ref(false)
 const scope = useComputerScope()
@@ -44,21 +45,31 @@ const priceFocus = ref<string>()
 const selected = ref<string>()
 const limitsKey = ref(0)
 
+// Tool rows are most of the data and only Tools shows them, so the other tabs load without them.
+let latest = 0
+let shown = 0
+let loadingTools = false
 async function load() {
+  const request = ++latest
+  const tools = tab.value === "tools"
+  loadingTools = tools
   loading.value = true
   failed.value = false
   limitsKey.value++
   try {
     const data = await $fetch<{ rows?: UsageRow[]; snapshots?: UsageSnapshot[] }>(`/api/workspaces/${props.workspace.id}/usage`, {
-      query: { format: "snapshots" },
+      query: { format: tools ? "snapshots" : "agents" },
     })
+    if (request < shown) return
+    shown = request
     const loaded: UsageSource = data.snapshots ?? data.rows ?? []
     usage.value = loaded
+    hasTools.value = tools || !hasUsageRows(loaded)
     if (removedId.value && !machineIds(loaded).includes(removedId.value)) removedId.value = ""
   } catch {
-    failed.value = true
+    if (request === latest) failed.value = true
   } finally {
-    loading.value = false
+    if (request === latest) loading.value = false
   }
 }
 onMounted(load)
@@ -71,6 +82,9 @@ const hasJobs = computed(() => jobs.reports.value.length > 0)
 type Tab = "agents" | "tools" | "jobs" | "limitations"
 const tab = ref<Tab>("agents")
 const showsUsage = computed(() => tab.value === "agents" || tab.value === "tools")
+const needsTools = computed(() => tab.value === "tools" && !hasTools.value)
+const ready = computed(() => !!usage.value && !needsTools.value)
+watch(needsTools, needed => { if (needed && !(loading.value && loadingTools)) load() })
 watch(hasJobs, enabled => { if (!enabled && tab.value === "jobs") tab.value = "agents" })
 const tabs = computed<{ value: Tab; label: string }[]>(() => [
   { value: "agents", label: "Agents" }, { value: "tools", label: "Tools" },
@@ -130,6 +144,18 @@ const computerItems = computed(() => [
   [{ label: "All computers", type: "checkbox" as const, checked: !machineId.value, onUpdateChecked: () => selectComputer("") }],
   machines.value.map(m => ({ label: m.name, type: "checkbox" as const, checked: machineId.value === m.id, onUpdateChecked: () => selectComputer(m.id) })),
 ])
+const MENU_BUTTON = "inline-flex min-h-9 min-w-0 items-center gap-1.5 rounded-full px-3 text-sm text-muted hover:bg-elevated hover:text-highlighted"
+// The menu loads on first use and takes the place of a plain button.
+const menuMounted = ref(false)
+const menuOpen = ref(false)
+const menuOpenedByKeys = ref(false)
+const loadMenu = () => import("../ui/DropdownMenu.vue").catch(() => undefined)
+async function openMenu(keys = false) {
+  menuOpenedByKeys.value = keys
+  if (!await loadMenu()) return
+  menuOpen.value = true
+  menuMounted.value = true
+}
 // Shared tool counts combine providers.
 const filterItems = computed(() => tab.value === "tools" ? computerItems.value : [
   ...computerItems.value,
@@ -236,11 +262,17 @@ const setPrice = (model: string) => { selected.value = undefined; priceFocus.val
         <button v-for="t in tabs" :key="t.value" type="button" :aria-pressed="tab === t.value" @click="tab = t.value">{{ t.label }}</button>
       </div>
       <div v-if="showsUsage && (hasRows || (!usage && !failed))" :inert="!usage" class="flex flex-wrap items-center gap-2">
-        <UiDropdownMenu v-slot="{ trigger }" :items="filterItems" :content="{ align: 'end' }">
-          <button v-bind="trigger" type="button" class="inline-flex min-h-9 min-w-0 items-center gap-1.5 rounded-full px-3 text-sm text-muted hover:bg-elevated hover:text-highlighted">
+        <LazyUiDropdownMenu v-if="menuMounted" v-slot="{ trigger }" :default-open="menuOpen" :take-focus="menuOpenedByKeys" :items="filterItems" :content="{ align: 'end' }" @update:open="menuOpen = $event">
+          <button v-bind="trigger" type="button" :class="MENU_BUTTON">
             <UiIcon name="i-lucide-list-filter" class="shrink-0" /><span class="truncate">{{ filterLabel }}</span>
           </button>
-        </UiDropdownMenu>
+        </LazyUiDropdownMenu>
+        <button
+          v-else type="button" aria-haspopup="menu" aria-expanded="false" :class="MENU_BUTTON"
+          @pointerenter="loadMenu" @focus="loadMenu" @click="openMenu()" @keydown.enter.space.down.prevent="openMenu(true)"
+        >
+          <UiIcon name="i-lucide-list-filter" class="shrink-0" /><span class="truncate">{{ filterLabel }}</span>
+        </button>
         <div class="everyplace-segment" role="group" aria-label="Usage period">
           <button v-for="{ days, key } in periodsWithKeys" :key="days" :title="`${days} days (Ctrl + Shift + ${key})`" :aria-keyshortcuts="`Control+Shift+${key}`" type="button" :aria-pressed="range === days" @click="range = days">{{ days }} days</button>
         </div>
@@ -251,9 +283,9 @@ const setPrice = (model: string) => { selected.value = undefined; priceFocus.val
     <FleetJobs v-else-if="tab === 'jobs'" :workspace="workspace" analytics />
 
     <template v-else>
-      <LoadError v-if="failed" title="Usage unavailable" label="Retry usage" :description="usage ? 'Showing the last loaded data.' : undefined" :loading="loading" @retry="load" />
+      <LoadError v-if="failed" title="Usage unavailable" label="Retry usage" :description="ready ? 'Showing the last loaded data.' : undefined" :loading="loading" @retry="load" />
 
-      <div v-if="!usage && !failed" class="flex flex-col gap-8" aria-busy="true" aria-label="Loading usage">
+      <div v-if="!ready && !failed" class="flex flex-col gap-8" aria-busy="true" aria-label="Loading usage">
         <div class="grid grid-cols-3 gap-4">
           <div v-for="i in 3" :key="i" class="flex flex-col gap-1"><UiSkeleton class="h-5 w-20" /><UiSkeleton class="h-9 w-28" /></div>
         </div>
@@ -261,14 +293,14 @@ const setPrice = (model: string) => { selected.value = undefined; priceFocus.val
         <UiSkeleton class="h-32 w-full" />
       </div>
 
-      <p v-else-if="usage && !hasRows" class="max-w-[60ch] text-sm text-muted">No usage shared yet. Share it with the commands below. Only daily totals leave your computer.</p>
+      <p v-else-if="ready && !hasRows" class="max-w-[60ch] text-sm text-muted">No usage shared yet. Share it with the commands below. Only daily totals leave your computer.</p>
 
-      <template v-else-if="hasRows && tab === 'tools'">
+      <template v-else-if="ready && tab === 'tools'">
         <UsageActivity v-if="!activity.empty" :summary="activity" />
         <p v-else role="status" class="text-sm text-muted">No tool activity in this period{{ machineId ? " on this computer" : "" }}.</p>
       </template>
 
-      <template v-else-if="hasRows">
+      <template v-else-if="ready">
         <p v-if="merged.empty" role="status" class="text-sm text-muted">No agent usage in this period{{ machineId ? " on this computer" : "" }}.</p>
         <template v-else>
           <dl class="grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-3">

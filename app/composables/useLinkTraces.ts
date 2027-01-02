@@ -21,7 +21,11 @@ interface TraceEntry {
 const LIMIT = 50
 const items = shallowRef<TraceItem[]>([])
 const byId = new Map<string, TraceEntry>()
-const machineSpans = shallowRef(new Map<string, { spans: Span[], error?: { code: string, traceId?: string } }>())
+interface MachineSpans { spans: Span[], error?: { code: string, traceId?: string } }
+// One shared token per trace with outstanding requests, removed on eviction or the last reply.
+const loads = new Map<string, { pending: number, completed: number }>()
+let asked = 0
+const machineSpans = shallowRef(new Map<string, MachineSpans & { turn: number }>())
 const selectedId = ref<string | null>(null)
 
 function label(root: Span | undefined) {
@@ -91,7 +95,11 @@ function record(span: Span, machineId: string | null) {
   }
   if (!inserted) next.push(item)
   if (next.length > LIMIT) {
-    for (let i = LIMIT; i < next.length; i++) byId.delete(next[i]!.id)
+    for (let i = LIMIT; i < next.length; i++) {
+      loads.delete(next[i]!.id)
+      byId.delete(next[i]!.id)
+      machineSpans.value.delete(next[i]!.id)
+    }
     next.length = LIMIT
   }
   items.value = next
@@ -113,15 +121,38 @@ export function useLinkTraces() {
 
   async function load(traceId: string, connection: Connection | undefined) {
     if (!connection) return
-    const next = new Map(machineSpans.value)
+    const turn = ++asked
+    const asking = loads.get(traceId) ?? { pending: 0, completed: 0 }
+    asking.pending++
+    loads.set(traceId, asking)
+    function save(entry: MachineSpans) {
+      // The trace left the list while the computer was answering, even if a later span brought it back.
+      if (loads.get(traceId) !== asking) return
+      const current = machineSpans.value
+      if (asking.completed > turn) return
+      // Even if another pending trace takes the cache slot, this reply supersedes older requests.
+      asking.completed = turn
+      // A send in progress can be opened before its first span is recorded, so keep the latest such answer.
+      const next = new Map(current)
+      if (!byId.has(traceId)) {
+        for (const [id, answer] of current) {
+          if (byId.has(id)) continue
+          if (answer.turn > turn) return
+          next.delete(id)
+        }
+      }
+      machineSpans.value = next.set(traceId, { ...entry, turn })
+    }
     try {
       const { spans } = await connection.request<{ spans: Span[] }>(TRACE_GET_METHOD, { traceId })
-      next.set(traceId, { spans })
+      save({ spans })
     } catch (error) {
       const failure = error as { code?: string, traceId?: string }
-      next.set(traceId, { spans: machineSpans.value.get(traceId)?.spans ?? [], error: { code: failure.code ?? "internal_error", traceId: failure.traceId } })
+      save({ spans: machineSpans.value.get(traceId)?.spans ?? [], error: { code: failure.code ?? "internal_error", traceId: failure.traceId } })
+    } finally {
+      asking.pending--
+      if (!asking.pending && loads.get(traceId) === asking) loads.delete(traceId)
     }
-    machineSpans.value = next
   }
 
   const selected = computed(() => {

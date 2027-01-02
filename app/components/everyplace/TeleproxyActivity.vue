@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { ProxyAccount } from "../../../shared/teleproxy"
+import type { ProxyAccount } from "../../../shared/teleproxy-quota"
 
 const props = defineProps<{ accounts: ProxyAccount[] }>()
 defineEmits<{ select: [id: string] }>()

@@ -20,3 +20,31 @@ export const reportTool = {
   },
   inputSchema: feedbackInput["~standard"].jsonSchema.input({ target: "draft-2020-12" }) as JsonSchema,
 }
+
+/**
+ * Built-in tools the hosted connector lists, by who may see them and in the order it lists them.
+ * The connector names each group it shows a caller, so a new group stays hidden until it does.
+ */
+export const hostedToolGroups = {
+  everyone: [
+    "list_workspaces", "search_skills", "get_skill", "list_connections", "list_computers", "get_doctor", "list_history", "get_usage", "get_actions",
+    ...workflowTools.map(item => item.name),
+  ],
+  usage: ["get_my_limitations"],
+  productAdmin: ["get_limitations"],
+  report: [reportTool.name],
+  publish: [
+    "set_workspace_logo", "set_computer_icon", "set_computer_use", "run_doctor", "get_skill_proposal_base", "propose_skill",
+    "create_skill", "update_instruction", "get_agent_settings", "set_history_retention", "set_agent_setting", "update_skill",
+  ],
+} as const
+
+export const hostedTools = Object.values(hostedToolGroups).flat()
+
+/** The connector adds these separately when connected services are enabled. */
+export const serviceToolNames = {
+  search: "search_services",
+  read: "read_service",
+  write: "write_service",
+  approval: "check_approval",
+} as const

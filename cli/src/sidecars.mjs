@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto"
-import { chmodSync, copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 import { linkOnPath, skillBudget } from "skillrc/io"
-import { adoptableTarget, agentSkillDirs, fileStamp, hash, inspectPath, lexists, manifestFile, pairingKey, readCachedManifest, readLink, rememberVerifiedFile, safeLstat, SKILL_NAME, stampOf, verifiedFileMatch, writeFile } from "./files.mjs"
+import { adoptableTarget, agentSkillDirs, createFile, fileStamp, hash, inspectPath, lexists, manifestFile, pairingKey, readCachedManifest, readLink, rememberVerifiedFile, safeLstat, SKILL_NAME, stampOf, verifiedFileMatch, writeFile } from "./files.mjs"
 
 const INDEX = ".everyplace-sidecars.json"
 const MAX_INDEX_CACHE = 4096
@@ -450,8 +450,7 @@ function restoreMissing(dir, name, body, files) {
     add(INDEX, Buffer.from(indexText(body, files)), 0o600)
   for (const { path, bytes, mode } of missing) {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-    writeFileSync(path, bytes, { flag: "wx", mode })
-    chmodSync(path, mode)
+    createFile(path, bytes, mode)
   }
   if (missing.length) intactSidecarCache.clear()
 }

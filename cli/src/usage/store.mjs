@@ -205,6 +205,8 @@ export function open(data, { create = true } = {}) {
 }
 
 function maintainUsage(db, now) {
+  const changes = db.prepare("SELECT total_changes() AS n")
+  const before = changes.get().n
   // Older versions could commit event deletion before removing its children.
   if (!db.prepare("SELECT 1 FROM meta WHERE key = 'usage_orphans_cleaned'").get()) {
     db.exec(`
@@ -235,6 +237,7 @@ function maintainUsage(db, now) {
   } else if (!isDailyCacheOk(db)) {
     rebuildDailyCache(db)
   }
+  return changes.get().n !== before
 }
 
 export function hasher(db) {
@@ -436,6 +439,21 @@ export const dailyModelCostsQuery = (column) => `
   FROM daily_model_costs
   WHERE day >= ? AND day < ?
   GROUP BY ${column}, name`
+
+// daily_tokens has the source but no measured cost and no call without a model name. It answers for
+// the range only when daily_model_costs, which counts every call, has neither.
+export const dailyTokensCoverCostsQuery = `
+  SELECT coalesce(sum(measured_calls), 0) = 0 AND coalesce(sum(calls), 0) =
+    (SELECT coalesce(sum(calls), 0) FROM daily_tokens WHERE day >= ?1 AND day < ?2) AS covered
+  FROM daily_model_costs WHERE day >= ?1 AND day < ?2`
+
+export const dailySourceCostsQuery = `
+  SELECT source AS dim, name AS model, sum(calls) AS calls,
+    coalesce(sum(input), 0) AS input, coalesce(sum(cache_read), 0) AS cacheRead,
+    coalesce(sum(cache_write), 0) AS cacheWrite, coalesce(sum(output), 0) AS output
+  FROM daily_tokens
+  WHERE day >= ? AND day < ?
+  GROUP BY source, name`
 
 export function costAttribution(db) {
   const hasTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'model_attribution'").get()

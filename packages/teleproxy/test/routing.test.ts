@@ -37,6 +37,17 @@ test("normalize provider limits, including scoped exclusions", () => {
   assert.equal(router.choose([a], "claude", "sonnet", undefined, 0), a)
 })
 
+test("only explicit null reset dates identify unused Claude windows", () => {
+  const limits = parseLimits("claude", {
+    five_hour: { utilization: 0, resets_at: null },
+    seven_day: { utilization: 0, resets_at: "invalid" },
+    seven_day_opus: { utilization: 0, resets_at: "" },
+  }, 0)
+  assert.deepEqual(limits.session, { left: 100, renews: null })
+  assert.equal(limits.week, undefined)
+  assert.equal(limits.models?.size, 0)
+})
+
 test("an active cache key stays on its account for one sliding hour", () => {
   const router = new Router()
   const a = account("a", 40_000_000), b = account("b", 18_000_000)

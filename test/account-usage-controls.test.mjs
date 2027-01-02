@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
+import { refDebounced } from "@vueuse/core"
 import { transformSync } from "esbuild"
 import * as vue from "vue"
 import { compileScript, parse } from "vue/compiler-sfc"
@@ -119,6 +120,7 @@ function mountSearch(t, calls, pages, catalogStatus) {
     pages, catalogStatus,
     onLoadCatalog: () => calls.push("load"),
   }, {}, {
+    "@vueuse/core": { refDebounced },
     "@ui-sdk/vue/command": { createCommandController: () => ({ focus: () => calls.push("focus") }) },
     "../../../shared/command-palette": palette,
     "../../utils/connection-catalog": catalog,
@@ -156,6 +158,7 @@ test("closed workspace search skips building groups and loading the catalog", as
     catalogStatus: "idle",
     onLoadCatalog: () => calls.push("load"),
   }, {}, {
+    "@vueuse/core": { refDebounced },
     "@ui-sdk/vue/command": { createCommandController: () => ({ focus: () => calls.push("focus") }) },
     "../../../shared/command-palette": palette,
     "../../utils/connection-catalog": catalog,

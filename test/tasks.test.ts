@@ -3,6 +3,9 @@ import { test } from "node:test"
 import { eq } from "drizzle-orm"
 import { history, historyUsage } from "../server/databases/default/history.ts"
 import * as v from "valibot"
+import { reactive } from "vue"
+import * as deliveries from "../app/utils/deliveries.ts"
+import * as schedules from "../shared/schedule.ts"
 import { nextRun, Schedule } from "../shared/schedule.ts"
 import { webhookDeliveries, webhooks } from "../server/databases/default/everyplace.ts"
 import { deviceSync, machineFromToken } from "../server/utils/everyplace.ts"
@@ -12,6 +15,7 @@ import {
   claimDeliveries, createWebhook, deleteWebhook, listWebhooks, receiveWebhook, reportDelivery, setWebhookEnabled, WebhookBody,
 } from "../server/utils/webhooks.ts"
 import { privateWorkspaces, testDb, pairComputer } from "./helpers.ts"
+import { component } from "./vue-sfc.ts"
 
 const at = (iso: string) => Date.parse(iso)
 const iso = (ms: number) => new Date(ms).toISOString()
@@ -326,13 +330,14 @@ test("listTasks returns the top 12 runs per task across edge cases without a ful
   assert.equal(new Set(tasks[4]!.runs.map(r => r.id)).size, 12)
   assert.ok(tasks[4]!.runs.slice(2).every(r => r.at === T0 + 5000))
 
-  // EXPLAIN QUERY PLAN uses webhook_deliveries_webhook_at_idx as a covering index and seeks by rowid without TEMP B-TREE or row_number().
+  // EXPLAIN QUERY PLAN uses webhook_deliveries_webhook_at_idx as a covering index and seeks by rowid without row_number().
+  // The only sort is over the 12 rows already picked for a task, which keeps tied runs in the order they were stored.
   const runsQuery = logged.find(q => q.sql.includes('"webhook_deliveries"'))!
   assert.ok(!/row_number/i.test(runsQuery.sql), runsQuery.sql)
   const plan = (db.$client.prepare(`EXPLAIN QUERY PLAN ${runsQuery.sql}`).all(...runsQuery.params as string[]) as { detail: string }[]).map(r => r.detail).join(" | ")
   assert.match(plan, /USING COVERING INDEX webhook_deliveries_webhook_at_idx/, plan)
   assert.match(plan, /USING INTEGER PRIMARY KEY \(rowid=\?\)/, plan)
-  assert.ok(!plan.includes("TEMP B-TREE"), plan)
+  assert.ok(!plan.replace(/SCAN \(subquery-\d+\) \| USE TEMP B-TREE FOR ORDER BY/, "").includes("TEMP B-TREE"), plan)
   assert.ok(!plan.includes("SCAN webhook_deliveries"), plan)
 })
 
@@ -345,4 +350,16 @@ test("create and partial task edits validate the resulting agent and worktree se
   await assert.rejects(update(task.id, { model: "" }, T0), /both provider and model/)
   const saved = await update(task.id, { worktreeBase: null, project: "", provider: "", model: "" }, T0)
   assert.equal(saved.project, "")
+})
+
+test("a copied task starts with a name the server takes, whatever the length of the original", () => {
+  const form = component("TaskForm.vue", { reactive }, { "../../../shared/schedule": schedules, "../../utils/deliveries": deliveries }, false) as {
+    setup: (props: object, context: object) => { form: { name: string } }
+  }
+  for (const length of [1, 75, 76, 80]) {
+    const task = { name: "n".repeat(length), schedule: { every: "day", at: "09:00", days: [1], timeZone: "UTC" }, options: {} }
+    const { name } = form.setup({ task, mode: "duplicate", machines: [] }, { emit() {}, expose() {} }).form
+    assert.match(name, /^n+ copy$/)
+    assert.ok(v.is(TaskBody.entries.name, name), `${length} characters`)
+  }
 })

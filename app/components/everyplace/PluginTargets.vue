@@ -81,7 +81,7 @@ const usage = computed(() => {
   <section v-if="allowed" class="py-4">
     <h2 class="mb-3 text-lg font-semibold tracking-tight">Usage</h2>
     <p v-if="error" class="text-sm text-muted">Usage unavailable.</p>
-    <p v-else-if="status === 'pending'" class="text-sm text-muted">Loading usage…</p>
+    <p v-else-if="status === 'idle' || status === 'pending'" class="text-sm text-muted">Loading usage…</p>
     <p v-else-if="!usage.calls" class="text-sm text-muted">No calls reported for this plugin in the last 30 days.</p>
     <template v-else>
       <dl class="grid grid-cols-3 gap-3 text-sm tabular-nums">

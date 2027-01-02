@@ -204,11 +204,11 @@ test("actions_subject_id migrates legacy actions_subject, avoids TEMP B-TREE on 
     assert.ok(indexes.includes("actions_subject_id"), `expected actions_subject_id in ${indexes.join(", ")}`)
     assert.ok(!indexes.includes("actions_subject"), `expected legacy actions_subject to be dropped, got ${indexes.join(", ")}`)
 
-    // Raw EXPLAIN QUERY PLAN for WHERE subject = ? AND kind = ? ORDER BY at DESC, id DESC uses actions_subject_id without TEMP B-TREE.
+    // Raw EXPLAIN QUERY PLAN for WHERE subject = ? AND kind = ? ORDER BY at DESC, id DESC uses actions_subject_kind without TEMP B-TREE.
     const rawPlan = db.prepare(
       "EXPLAIN QUERY PLAN SELECT id FROM actions WHERE subject = ? AND kind = ? ORDER BY at DESC, id DESC LIMIT ?",
     ).all("t-legacy", "revive", 10).map(r => r.detail).join(" | ")
-    assert.match(rawPlan, /USING INDEX actions_subject_id \(subject=\?\)/)
+    assert.match(rawPlan, /USING COVERING INDEX actions_subject_kind \(subject=\? AND kind=\?\)/)
     assert.doesNotMatch(rawPlan, /TEMP B-TREE/)
 
     const explain = (filter) => {
@@ -229,14 +229,14 @@ test("actions_subject_id migrates legacy actions_subject, avoids TEMP B-TREE on 
       return { rows, plan }
     }
 
-    // Same-ms cursor pagination with (at, id) on subject + kind uses actions_subject_id with no TEMP B-TREE.
+    // Same-ms cursor pagination with (at, id) on subject + kind uses actions_subject_kind with no TEMP B-TREE.
     const page1 = explain({ subject: "t-legacy", kind: "revive", limit: 2 })
-    assert.match(page1.plan, /USING INDEX actions_subject_id \(subject=\?\)/)
+    assert.match(page1.plan, /USING INDEX actions_subject_kind \(subject=\? AND kind=\?\)/)
     assert.doesNotMatch(page1.plan, /TEMP B-TREE/)
     assert.deepEqual(page1.rows.map(r => r.id), [uuid(4), uuid(2)])
 
     const page2 = explain({ subject: "t-legacy", kind: "revive", before: actionCursor(page1.rows[1]), limit: 2 })
-    assert.match(page2.plan, /USING INDEX actions_subject_id \(subject=\? AND \(at,id\)<\(\?,\?\)\)/)
+    assert.match(page2.plan, /USING INDEX actions_subject_kind \(subject=\? AND kind=\? AND \(at,id\)<\(\?,\?\)\)/)
     assert.doesNotMatch(page2.plan, /TEMP B-TREE/)
     assert.deepEqual(page2.rows.map(r => r.id), [uuid(0)])
 
@@ -244,5 +244,64 @@ test("actions_subject_id migrates legacy actions_subject, avoids TEMP B-TREE on 
     assert.deepEqual(page3.rows, [])
   } finally {
     db.close()
+  }
+}))
+
+test("a database from the previous release gains the subject and kind index once, and every filter returns the same page before and after", () => withDir((dir) => {
+  const old = new DatabaseSync(join(dir, "actions.db"))
+  const saved = []
+  try {
+    old.exec(`
+      CREATE TABLE actions (
+        id TEXT PRIMARY KEY, at INTEGER NOT NULL, kind TEXT NOT NULL, actor TEXT NOT NULL,
+        subject_kind TEXT NOT NULL, subject TEXT NOT NULL, cause TEXT, outcome TEXT NOT NULL,
+        parent_id TEXT, detail TEXT
+      );
+      CREATE INDEX actions_at ON actions (at DESC, id DESC);
+      CREATE INDEX actions_kind ON actions (kind, at DESC, id DESC);
+      CREATE INDEX actions_subject_id ON actions (subject, at DESC, id DESC);
+    `)
+    const insert = old.prepare("INSERT INTO actions VALUES (?, ?, ?, 'recovery', 'thread', ?, NULL, 'ok', NULL, NULL)")
+    // Three actions share each millisecond, so pages also split between equal times.
+    for (let i = 0; i < 60; i++) {
+      const row = { id: uuid(i * 7 % 60), at: 100 + Math.floor(i / 3), kind: i % 4 ? "revive" : "park", subject: i % 5 ? "t-1" : "t-2" }
+      insert.run(row.id, row.at, row.kind, row.subject)
+      saved.push(row)
+    }
+  } finally {
+    old.close()
+  }
+  saved.sort((a, b) => b.at - a.at || (a.id < b.id ? 1 : -1))
+
+  const cases = []
+  for (const subject of [undefined, "t-1", "t-2", "absent"])
+    for (const kind of [undefined, "revive", "park", "warm"])
+      for (const after of [undefined, 99, 108, 200])
+        for (const cursor of [undefined, saved[0], saved[25], saved[59]])
+          for (const limit of [1, 7, 100]) cases.push({ subject, kind, after, cursor, limit })
+  const expected = ({ subject, kind, after, cursor, limit }) => saved
+    .filter(row => (!subject || row.subject === subject) && (!kind || row.kind === kind) && (after === undefined || row.at > after)
+      && (!cursor || row.at < cursor.at || (row.at === cursor.at && row.id < cursor.id)))
+    .slice(0, limit).map(row => row.id)
+  const verify = (target) => {
+    for (const { cursor, ...filter } of cases)
+      assert.deepEqual(listActions(target, { ...filter, before: cursor && actionCursor(cursor) }).map(row => row.id), expected({ ...filter, cursor }), JSON.stringify({ ...filter, cursor }))
+  }
+
+  const reader = openActions(dir, { create: false })
+  try { verify(reader) } finally { reader.close() }
+  let version
+  for (let open = 0; open < 2; open++) {
+    const db = openActions(dir)
+    try {
+      assert.deepEqual(db.prepare("PRAGMA index_xinfo(actions_subject_kind)").all().filter(column => column.key).map(column => [column.name, column.desc]),
+        [["subject", 0], ["kind", 0], ["at", 1], ["id", 1]])
+      const current = db.prepare("PRAGMA schema_version").get().schema_version
+      assert.equal(current, version ?? current, "a second open changes no schema")
+      version = current
+      verify(db)
+    } finally {
+      db.close()
+    }
   }
 }))

@@ -385,6 +385,13 @@ export async function workspaceHistoryResponse(
     if (!meta) throw new HTTPError({ status: 404, message: "No profile with that id." })
     const etag = formatHistoryEtag(scopeKey, meta)
     if (etagMatches(ifNoneMatch, etag)) return { status: 304, etag }
+    // The filters already ran, so read the page by its IDs. A merge since then replaces an ID; then the page is read again.
+    const pageIds = meta.pageIds ? meta.pageIds.split(",") : []
+    const rows = pageIds.length
+      ? await db.select(historyColumns).from(history)
+          .where(sql`${history.id} IN (SELECT value FROM json_each(${JSON.stringify(pageIds)}))`).orderBy(desc(history.id))
+      : []
+    if (rows.length === pageIds.length) return { status: 200, etag, body: buildHistoryPage(rows, meta, filters.limit) }
   }
   const [pageQuery] = historyPageQueries(db, workspaceId, filters, hide)
   const [metaRows, rows] = await batchQueries(db, [

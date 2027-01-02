@@ -6,10 +6,19 @@ import { claudeCommand } from "./claude.ts"
 import { recoverClaude } from "./claude-rotation.ts"
 import { setSubscriptionEnd, validSubscriptionEnd } from "./subscriptions.ts"
 import { client } from "./control.ts"
+import { lines } from "./lines.ts"
+
+function savedName(path: string) {
+  try {
+    return JSON.parse(readFileSync(path, "utf8")).localName
+  } catch {
+    console.error(`Skipped the Codex account in ${path}: Unreadable subscription record. Remove that file and sign in again.`)
+  }
+}
 
 function accountEnds(dir: string, name: string, date: string) {
   const claude = existsSync(join(dir, "claude", name, "launch.mjs"))
-  const codex = readdirSync(dir).some(file => /^codex-.+\.json$/.test(file) && JSON.parse(readFileSync(join(dir, file), "utf8")).localName === name)
+  const codex = readdirSync(dir).some(file => /^codex-.+\.json$/.test(file) && savedName(join(dir, file)) === name)
   if (claude === codex) throw new Error(claude ? "Name matches a Claude and a Codex account" : "No account with that name")
   let endsAt: number | null = null
   if (date !== "none") {
@@ -39,8 +48,7 @@ export async function poolCommand(args: string[], env: NodeJS.ProcessEnv) {
   if (action === "claude" || provider === "claude") return claudeCommand(args, dir, env)
   privateDirectory(dir)
   if ((action === "recover-codex" || action === "recover-claude") && args.length === 1) {
-    const lines = createInterface({ input: process.stdin })
-    for await (const line of lines) {
+    for await (const line of lines(process.stdin)) {
       const input = JSON.parse(line)
       console.log(action === "recover-codex" ? await client(dir, "/recover-codex", input)
         : JSON.stringify({ ready: await recoverClaude(input, async selection => JSON.parse(await client(dir, "/claude", selection))) }))

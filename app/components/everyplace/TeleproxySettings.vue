@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { formatTimeAgo } from "@vueuse/core"
 import type { WorkspaceDetail } from "../../../shared/workspace"
-import type { ProxyAccount } from "../../../shared/teleproxy"
+import type { ProxyAccount } from "../../../shared/teleproxy-quota"
 import TeleproxyFallback from "./TeleproxyFallback.vue"
 import TeleproxyEndpoint from "./TeleproxyEndpoint.vue"
 import { cliPrefix } from "../../utils/action-prompt"
@@ -38,8 +38,8 @@ async function changeReader(action: "create" | "revoke") {
   try {
     const result = await $fetch(`/api/workspaces/${props.workspace.id}/teleproxy-reader`, { method: "POST", body: { action } })
     token.value = result.token
-  } catch {
-    toast.add({ title: "Couldn't update the key. Check your connection and try again.", color: "error" })
+  } catch (error) {
+    toast.add({ title: "Couldn't update the key", description: problemText(error), color: "error" })
   } finally {
     changing.value = false
     emit("readerChanged")

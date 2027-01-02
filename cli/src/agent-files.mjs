@@ -5,7 +5,7 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs"
 import { join, relative } from "node:path"
 import { agentLocations } from "whohosts/paths"
-import { fileStamp, hash, manifestFile, realNow, stampOf, writeFile } from "./files.mjs"
+import { fileStamp, hash, manifestFile, realNow, stampOf, flushParent, writeDurableFile } from "./files.mjs"
 import { containsSecret } from "./redaction.mjs"
 
 /** Everyplace's agent ids (app/utils/agents.ts) and the whohosts id of each. */
@@ -65,12 +65,14 @@ export function managedBlocks(store) {
   return value
 }
 
+const bytes = text => Buffer.from(text, "latin1")
+
 /** Why Everyplace leaves an agent's instruction file alone, or nothing when it may write it. */
 function hold(stat, found, ours) {
   if (stat?.isSymbolicLink()) return "symlink"
   if (stat && !stat.isFile()) return "not-a-file"
   if (ours === null || (ours && !found)) return "removed"
-  if (found && hash(found) !== ours) return "edited"
+  if (found && hash(bytes(found)) !== ours) return "edited"
 }
 
 const NOTES = {
@@ -89,8 +91,12 @@ const NOTES = {
  * goes to `report.held` and never makes the sync a conflict. A file this run doesn't visit, because
  * the agent's folder is somewhere else this time, keeps its entry: without it the block would later
  * look like the user's edit.
+ *
+ * `intend(file, hash, ours)` is called before a file changes, with the hash of the block it will hold or
+ * `null` for none, and the recovered ownership before the change. `intended` is what a sync that lost power saved: a file in
+ * that state is Everyplace's work and not the user's edit.
  */
-export function writeGlobalInstructions({ texts, home, env, previous = {}, report }) {
+export function writeGlobalInstructions({ texts, home, env, previous = {}, intended = {}, intend, settled, report }) {
   const next = { ...previous }
   for (const agent of Object.keys(AGENTS)) {
     let file = locations(agent, home, env).instructions?.file
@@ -99,12 +105,13 @@ export function writeGlobalInstructions({ texts, home, env, previous = {}, repor
     try {
       const at = instructionsAt(agent, home, env)
       file = at.instructions.file
-      const outcome = writeBlock({ file, text, ours: previous[file], home: at.home })
+      const outcome = writeBlock({ file, text, ours: previous[file], home: at.home, intended: intended[file], intend })
       if (outcome.held) report.held.push({ path: file, note: NOTES[outcome.held] })
       if (outcome.wrote) report.written.push(file)
       if (outcome.removed) report.removed.push(file)
       if (outcome.next !== undefined) next[file] = outcome.next
       else delete next[file]
+      if (!outcome.held) settled?.(file, outcome)
     } catch (error) {
       report.held.push({ path: file, note: `couldn't update it (${error.code ?? error.message})` })
     }
@@ -112,19 +119,36 @@ export function writeGlobalInstructions({ texts, home, env, previous = {}, repor
   return next
 }
 
-function writeBlock({ file, text, ours, home }) {
-  if (!text && !ours) return {}
-  if (!existsSync(home) && ours === undefined) return {}
+// A previous sync may have used a different agent config directory.
+export function removeGlobalInstructions(previous = {}, intended = {}) {
+  for (const file of new Set([...Object.keys(previous), ...Object.keys(intended)])) {
+    const ours = previous[file]
+    if (!ours && !intended[file]) continue
+    try {
+      writeBlock({ file, ours, text: "", intended: intended[file] })
+    } catch (error) {
+      if (error.code === "ENOTDIR" && error.syscall === "lstat" && error.path === file) continue
+      throw new Error(`Everyplace's instructions are still in ${file}: couldn't update it (${error.code ?? error.message}). Run unpair again.`, { cause: error })
+    }
+  }
+}
+
+function writeBlock({ file, text, ours, home, intended, intend }) {
+  if (!text && !ours && !intended) return {}
+  if (ours === undefined && !intended && !existsSync(home)) return {}
   const stat = lstatSync(file, { throwIfNoEntry: false })
-  const current = stat?.isFile() ? readFileSync(file, "utf8") : ""
+  // One character per byte, so the user's text goes back as it was in any encoding.
+  const current = stat?.isFile() ? readFileSync(file, "latin1") : ""
   const match = current.match(BLOCK)
   const found = match?.[0]
+  // A sync lost power after it changed this file and before it recorded the change.
+  if (intended !== undefined && intended === (found ? hash(bytes(found)) : null)) ours = intended ?? undefined
   const separator = "\n".repeat(!current || /(?:\r?\n){2}$/.test(current) ? 0 : current.endsWith("\n") ? 1 : 2)
   const saved = found?.split("\n", 1)[0].match(SEPARATOR)?.[1]
   const header = found && !saved ? `${BEGIN} -->` : `${BEGIN} separator=${saved ?? (stat ? separator.length : "new")} -->`
-  const block = text ? `${header}\n${text}\n${END}\n` : ""
+  const block = text ? `${header}\n${Buffer.from(text).toString("latin1")}\n${END}\n` : ""
   // A block that is already the one to write is Everyplace's, after a new pairing too.
-  if (found && found === block && (ours === undefined || ours === hash(found))) return { next: hash(found) }
+  if (found && found === block && (ours === undefined || ours === hash(bytes(found)))) return { next: hash(bytes(found)) }
   // Nothing to remove: this also ends a removed block's opt-out.
   if (!found && !block) return {}
   const held = hold(stat, found, ours)
@@ -143,12 +167,21 @@ function writeBlock({ file, text, ours, home }) {
     if (!block && !saved && !after) before = before.replace(/\n\n$/, "\n")
     updated = before + block + after
   }
+  intend?.(file, block ? hash(bytes(block)) : null, ours)
+  // Saving the manifest and staging the replacement can take long enough for an edit.
+  const checkUnchanged = () => {
+    const latest = lstatSync(file, { throwIfNoEntry: false })
+    if (stat ? !latest?.isFile() || readFileSync(file, "latin1") !== current : latest)
+      throw new Error("file changed during sync")
+  }
   if (!updated && (saved === "new" || !saved)) {
+    checkUnchanged()
     rmSync(file)
+    flushParent(file)
     return { removed: true }
   }
-  writeFile(file, updated, stat ? stat.mode & 0o7777 : undefined)
-  return { wrote: true, next: block ? hash(block) : undefined }
+  writeDurableFile(file, bytes(updated), stat ? stat.mode & 0o7777 : undefined, checkUnchanged)
+  return { wrote: true, next: block ? hash(bytes(block)) : undefined }
 }
 
 const tilde = (home, path) => (path.startsWith(home + "/") ? `~/${relative(home, path)}` : path)
@@ -176,8 +209,15 @@ function memoryDirs(pattern) {
     names.add(entry.name)
     if (incremental && hit.names.has(entry.name)) {
       if (prevWithMemory.has(entry.name)) dirs.push({ dir: join(parent, entry.name, rest), project: entry.name })
-    } else if (existsSync(join(parent, entry.name, rest))) {
-      dirs.push({ dir: join(parent, entry.name, rest), project: entry.name })
+    } else {
+      const dir = join(parent, entry.name, rest)
+      try {
+        if (!lstatSync(dir, { throwIfNoEntry: false })) continue
+      } catch (error) {
+        // Keep denied candidates so memoryOf counts them and retries on the next scan.
+        if (error.code !== "EACCES" && error.code !== "EPERM") throw error
+      }
+      dirs.push({ dir, project: entry.name })
     }
   }
   const fullAt = incremental ? hit.at : now
@@ -232,7 +272,7 @@ function readSharedCache(file, stat, cache, maxEntries) {
  * counts leave: no text, and no project names, since a memory folder is named after a project's
  * path. With `share`, the instruction files and each memory folder's index go too, up to 100 KB in
  * all, except a file that looks like it holds a secret. An agent whose files can't be read reports
- * the error code alone.
+ * the error code alone, and one with a locked project memory reports how many beside the rest.
  */
 export function agentFiles({ home, env, share = false, managed = {}, memoryTtlMs = 0 }) {
   let budget = MAX_SHARED_TOTAL
@@ -320,47 +360,58 @@ function memoryOf(at, home, shareEntry, memoryTtlMs = 0) {
     let folderCount = 0
     let fileCount = 0
     let bytes = 0
+    let code
+    let skipped = 0
     indexEntries = []
     for (const { dir, project } of folders) {
-      const dirStat = lstatSync(dir, { bigint: true, throwIfNoEntry: false })
-      if (!dirStat) {
-        for (const pattern of cell.dirs) memoryDirsCache.delete(pattern)
-        emptyMemoryDirsCache.delete(dir)
-        continue
-      }
-      const { stamp, settled } = stampOf(dirStat)
-      if (emptyMemoryDirsCache.get(dir) === stamp) {
-        folderCount++
-        continue
-      }
-      let entries
+      const before = indexEntries.length
       try {
-        entries = readdirSync(dir, { withFileTypes: true })
-      } catch (error) {
+        const dirStat = lstatSync(dir, { bigint: true, throwIfNoEntry: false })
+        if (!dirStat) {
+          for (const pattern of cell.dirs) memoryDirsCache.delete(pattern)
+          emptyMemoryDirsCache.delete(dir)
+          continue
+        }
+        const { stamp, settled } = stampOf(dirStat)
+        if (emptyMemoryDirsCache.get(dir) === stamp) {
+          folderCount++
+          continue
+        }
+        const entries = readdirSync(dir, { withFileTypes: true })
+        let dirBytes = 0
+        let dirFiles = 0
+        for (const entry of entries) {
+          if (!entry.isFile()) continue
+          dirFiles++
+          const filePath = join(dir, entry.name)
+          const fileStat = lstatSync(filePath, { bigint: true })
+          dirBytes += Number(fileStat.size)
+          if (cell.index && entry.name === cell.index && indexEntries.length < MAX_MEMORY_FILES) {
+            indexEntries.push({ project, path: filePath, stat: fileStat })
+          }
+        }
+        if (dirFiles === 0 && settled && dirStat.isDirectory()) {
+          if (emptyMemoryDirsCache.size >= MAX_EMPTY_MEMORY_DIRS) emptyMemoryDirsCache.clear()
+          emptyMemoryDirsCache.set(dir, stamp)
+        } else if (dirFiles > 0) {
+          emptyMemoryDirsCache.delete(dir)
+        }
+        folderCount++
+        fileCount += dirFiles
+        bytes += dirBytes
+      } catch (cause) {
+        indexEntries.length = before
+        // One locked project says nothing about the others. An agent's only memory folder still fails its report.
+        if (project && (cause.code === "EACCES" || cause.code === "EPERM")) {
+          skipped++
+          code = cause.code
+          continue
+        }
         // Removing a project's memory folder doesn't change the projects directory's timestamp.
-        if (error.code !== "ENOENT") throw error
+        if (cause.code !== "ENOENT") throw cause
         for (const pattern of cell.dirs) memoryDirsCache.delete(pattern)
         emptyMemoryDirsCache.delete(dir)
         continue
-      }
-      folderCount++
-      let dirFiles = 0
-      for (const entry of entries) {
-        if (!entry.isFile()) continue
-        dirFiles++
-        fileCount++
-        const filePath = join(dir, entry.name)
-        const fileStat = lstatSync(filePath, { bigint: true })
-        bytes += Number(fileStat.size)
-        if (cell.index && entry.name === cell.index && indexEntries.length < MAX_MEMORY_FILES) {
-          indexEntries.push({ project, path: filePath, stat: fileStat })
-        }
-      }
-      if (dirFiles === 0 && settled && dirStat.isDirectory()) {
-        if (emptyMemoryDirsCache.size >= MAX_EMPTY_MEMORY_DIRS) emptyMemoryDirsCache.clear()
-        emptyMemoryDirsCache.set(dir, stamp)
-      } else if (dirFiles > 0) {
-        emptyMemoryDirsCache.delete(dir)
       }
     }
     summary = {
@@ -368,6 +419,8 @@ function memoryOf(at, home, shareEntry, memoryTtlMs = 0) {
       folders: folderCount,
       files: fileCount,
       bytes,
+      skipped,
+      code,
       indexFiles: indexEntries.map(({ project, path }) => ({ project, path })),
     }
     if (memorySummaryCache.size >= MAX_CACHE_ENTRIES) memorySummaryCache.clear()
@@ -383,17 +436,26 @@ function memoryOf(at, home, shareEntry, memoryTtlMs = 0) {
     bytes: summary.bytes,
     ...(shareEntry && { indexes: [] }),
   }
+  let { skipped, code } = summary
   if (shareEntry) {
     for (const { project, path, stat } of indexEntries) {
       if (memory.indexes.length >= MAX_MEMORY_FILES) break
-      const indexStat = stat ?? lstatSync(path, { bigint: true, throwIfNoEntry: false })
-      if (!indexStat?.isFile()) continue
-      memory.indexes.push({
-        project: project && projectName(home, project),
-        file: cell.index,
-        ...shareEntry(() => readSharedCache(path, indexStat, memoryIndexCache, MAX_MEMORY_CACHE_ENTRIES)),
-      })
+      try {
+        const indexStat = stat ?? lstatSync(path, { bigint: true, throwIfNoEntry: false })
+        if (!indexStat?.isFile()) continue
+        memory.indexes.push({
+          project: project && projectName(home, project),
+          file: cell.index,
+          ...shareEntry(() => readSharedCache(path, indexStat, memoryIndexCache, MAX_MEMORY_CACHE_ENTRIES)),
+        })
+      } catch (cause) {
+        if (!project || (cause.code !== "EACCES" && cause.code !== "EPERM")) throw cause
+        skipped++
+        code = cause.code
+      }
     }
   }
-  return { memory }
+  const item = skipped > 1 ? "items" : summary.skipped ? "folder" : "index"
+  const error = skipped && `${skipped} memory ${item} skipped: ${code}`
+  return { ...(error && { error }), memory }
 }

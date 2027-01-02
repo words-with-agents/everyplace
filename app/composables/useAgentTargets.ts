@@ -90,16 +90,17 @@ export function useAgentTargets(workspace: () => WorkspaceDetail, refresh: () =>
           })
           pending[i]!.revision = revision
         }))
-        if (results.some(r => r.status === "rejected")) throw new Error("Some settings could not be saved")
+        const refused = results.find(r => r.status === "rejected")
+        if (refused) throw refused.reason
       } else {
         const { revision } = await $fetch<{ revision: number }>(`${path}/targets`, {
           method: "POST", body: { itemIds: items.map(item => item.id), agent, enabled: next },
         })
         for (const change of pending) change.revision = revision
       }
-    } catch {
+    } catch (error) {
       items.forEach(item => changes.delete(key(machine, item, agent)))
-      toast.add({ title: "Couldn't save the computer settings", description: "Try again in a moment.", color: "error" })
+      toast.add({ title: "Couldn't save the computer settings", description: problemText(error), color: "error" })
     }
     refresh()
   }
@@ -127,7 +128,7 @@ export function useAgentTargets(workspace: () => WorkspaceDetail, refresh: () =>
       return
     }
     if (!visibility || visibility.value === "visible") {
-      resume()
+      if (!import.meta.server) resume()
     } else {
       pausedWhilePending = true
       pause()

@@ -91,6 +91,30 @@ function selectionServer() {
   return { sent, post, accountSelection }
 }
 
+test("an empty account pool explains how to sign in without contacting a provider or server", async () => {
+  const pool = mkdtempSync(join(tmpdir(), "selection-"))
+  try {
+    const log: string[] = []
+    const unexpected = () => assert.fail("unexpected account call")
+    const run = (...argv: string[]) => accounts(argv, {
+      pool, config: { server: "https://example.test", token: "lo_x" },
+      post: unexpected, refresh: unexpected, runPool: unexpected, codexLogin: unexpected,
+      log: (line: string) => log.push(line),
+    })
+    assert.equal(await run(), 0)
+    for (const provider of ["claude", "codex"]) {
+      assert.ok(log.some(line => line.includes(`everyplace accounts login ${provider} `)))
+      await assert.rejects(run("use", provider, "work"), new RegExp(`everyplace accounts login ${provider} work`))
+    }
+    // A broken directory for the other provider must not hide the sign-in instructions.
+    writeFileSync(join(pool, "codex"), "")
+    await assert.rejects(run("use", "claude", "work"), /everyplace accounts login claude work/)
+    assert.equal(existsSync(join(pool, "selection.json")), false)
+  } finally {
+    rmSync(pool, { recursive: true, force: true })
+  }
+})
+
 test("accounts use checks the name, tells the server first, then writes the file", async () => {
   const pool = mkdtempSync(join(tmpdir(), "selection-"))
   try {

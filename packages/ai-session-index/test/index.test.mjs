@@ -1,12 +1,14 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import fs, { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import fs, { appendFileSync, chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
+import { setFlagsFromString } from "node:v8"
+import { runInNewContext } from "node:vm"
 import { sessionSearch } from "@everyplace/ai-session-index"
 import { readNew } from "@everyplace/ai-session-index/read"
 import { scanT3, scanTranscripts, T3_SEARCH_THREADS } from "@everyplace/ai-session-index/sources"
@@ -111,6 +113,27 @@ for (const method of ["readdirSync", "statSync", "openSync"]) {
     }
     renameSync(moved, dir)
     assert.equal(search(query).matches.length, 2)
+  })
+}
+
+for (const locked of ["codex/sessions/listable", "codex/sessions/locked", "codex/sessions/rollout-locked.jsonl", ".claude/projects/locked", ".claude/projects/locked.jsonl"]) {
+  test(`search answers from the other sessions while ${locked} cannot be opened`, { skip: process.getuid?.() === 0 && "root reads every file" }, t => {
+    const { project, home, file, search } = fixture(t)
+    const path = join(home, locked)
+    writeFileSync(file, encode(claude(project, "needle claude")))
+    if (path.endsWith(".jsonl")) writeFileSync(path, encode({ type: "session_meta", payload: { id: "codex", cwd: project } }))
+    else mkdirSync(path)
+    const listable = locked.endsWith("/listable")
+    if (listable) writeFileSync(join(path, "rollout-hidden.jsonl"), "")
+    chmodSync(path, listable ? 0o400 : 0o000)
+    try {
+      const { matches, skipped } = search({ query: "needle" })
+      assert.deepEqual(matches.map(hit => hit.excerpt), ["needle claude"])
+      assert.equal(skipped, 1)
+      assert.equal(search({ query: "needle" }).matches.length, 1)
+    } finally {
+      chmodSync(path, 0o700)
+    }
   })
 }
 
@@ -482,6 +505,48 @@ test("T3_SEARCH_THREADS and non-search scanT3 drive from projection_projects eve
   assert.deepEqual(scanIds([other], true), indexedSearchOther)
   assert.deepEqual(scanIds([project, other], true), indexedSearchBoth)
   assert.deepEqual(scanIds([project], false), indexedNonSearchProject)
+})
+
+test("scanT3 reads tool calls through thread_type_idx and keeps their order without it", t => {
+  const { project, home } = fixture(t)
+  const db = new DatabaseSync(join(home, "t3/userdata/statev2.sqlite"))
+  t.after(() => db.close())
+  db.exec(`
+    CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, workspace_root TEXT NOT NULL, deleted_at TEXT, archived_at TEXT);
+    CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT, archived_at TEXT, payload_json TEXT NOT NULL);
+    CREATE TABLE orchestration_v2_projection_messages (message_id TEXT PRIMARY KEY, thread_id TEXT, run_id TEXT, role TEXT, created_at TEXT, updated_at TEXT, streaming INTEGER, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_turn_items (turn_item_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, run_id TEXT, ordinal INTEGER NOT NULL, type TEXT NOT NULL, status TEXT NOT NULL, updated_at TEXT NOT NULL, payload_json TEXT NOT NULL);
+    CREATE INDEX orchestration_v2_projection_turn_items_thread_ordinal_idx ON orchestration_v2_projection_turn_items(thread_id, ordinal, turn_item_id);
+    CREATE INDEX orchestration_v2_projection_turn_items_thread_type_idx ON orchestration_v2_projection_turn_items(thread_id, type, status);
+    INSERT INTO orchestration_v2_projection_threads VALUES ('t1', 'p1', 'now', NULL, NULL, '{}');
+  `)
+  db.prepare("INSERT INTO projection_projects VALUES ('p1', ?, NULL, NULL)").run(project)
+  const item = db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, 't1', NULL, ?, ?, ?, ?, ?)")
+  // Out of order, with two calls per ordinal and mixed statuses, so neither insertion nor index order gives the answer.
+  const calls = Array.from({ length: 40 }, (_, i) => ({ id: `call-${String((i * 17) % 40).padStart(2, "0")}`, ordinal: (i * 7) % 20 }))
+  for (const [i, { id, ordinal }] of calls.entries()) {
+    item.run(id, ordinal, "dynamic_tool", i % 3 ? "completed" : "failed", timestamp, JSON.stringify({ toolName: "mcp__drop__" + id }))
+    item.run("text-" + id, ordinal, "assistant_message", "completed", timestamp, "{}")
+  }
+  const expected = calls.sort((a, b) => a.ordinal - b.ordinal || (a.id < b.id ? -1 : 1)).map(call => call.id)
+
+  const scan = () => {
+    const events = [], sql = []
+    const spy = { exec: text => db.exec(text), prepare: text => { sql.push(text); return db.prepare(text) } }
+    scanT3(home, new Set([project]), (_, __, read) => read(group => events.push(group.eventId)), { db: spy })
+    const items = sql.find(text => text.includes("payload_json") && text.includes("projection_turn_items"))
+    return { events, plan: db.prepare("EXPLAIN QUERY PLAN " + items).all("t1").map(row => row.detail).join(" | ") }
+  }
+  const indexed = scan()
+  assert.match(indexed.plan, /USING INDEX orchestration_v2_projection_turn_items_thread_type_idx \(thread_id=\? AND type=\?\)/)
+  assert.deepEqual(indexed.events, expected)
+
+  for (const index of ["thread_type_idx", "thread_ordinal_idx"]) {
+    db.exec("DROP INDEX orchestration_v2_projection_turn_items_" + index)
+    const { events, plan } = scan()
+    assert.doesNotMatch(plan, /thread_type_idx/)
+    assert.deepEqual(events, expected, plan)
+  }
 })
 
 test("Claude search finds cwd changes regardless of launch directory", t => {
@@ -1187,4 +1252,37 @@ test("search raw-buffer fast-path skips large noise lines and falls back on all 
   writeFileSync(file, encode(claude(project, "needle before-corrupt")) + corruptBig + "\n")
   assert.equal(search({ query: "needle before-corrupt" }).skipped, 1)
   assert.throws(() => scanTranscripts(home, "claude", new Set([project]), (_p, _r, read) => read(() => {}), false, { env }), SyntaxError)
+})
+
+test("excerpts of prompts with a huge word keep their exact text and not the whole prompt", t => {
+  setFlagsFromString("--expose-gc")
+  const gc = runInNewContext("gc")
+  const { project, file, search } = fixture(t)
+  const heads = [
+    "needle " + "a".repeat(700),
+    // The cut at 640 falls inside the emoji and leaves half of it.
+    "needle " + "x".repeat(632) + "😀",
+    "needle é🔔 " + "ñ".repeat(700),
+  ]
+  const write = size => {
+    const prompts = Array.from({ length: 12 }, (_, i) => heads[i % heads.length] + "X".repeat(size))
+    writeFileSync(file, encode(...prompts.map((prompt, i) => ({ ...claude(project, prompt), uuid: "turn" + i }))))
+    return prompts.map(prompt => prompt.slice(0, 640)).sort()
+  }
+  const query = { query: "needle", limit: 50 }
+  // One size on each side of the 4,096 characters where excerpts start to be copied.
+  for (const size of [3000, 5000, 200_000]) {
+    const expected = write(size)
+    const excerpts = search(query).matches.map(match => match.excerpt).sort()
+    assert.equal(excerpts.length, 12)
+    assert.ok(excerpts.every((excerpt, i) => excerpt === expected[i]))
+    assert.equal(excerpts.filter(excerpt => excerpt.endsWith("x\ud83d")).length, 4)
+  }
+  gc()
+  const before = process.memoryUsage().heapUsed
+  const kept = Array.from({ length: 4 }, () => search(query))
+  gc()
+  const bytes = process.memoryUsage().heapUsed - before
+  assert.equal(kept.flatMap(result => result.matches).length, 48)
+  assert.ok(bytes < 1024 * 1024, `48 excerpts keep ${bytes} bytes`)
 })

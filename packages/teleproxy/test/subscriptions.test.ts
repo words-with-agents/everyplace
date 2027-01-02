@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test, { type TestContext } from "node:test"
@@ -30,15 +30,15 @@ function pool(t: TestContext) {
   return dir
 }
 
-test("a subscription that ends tomorrow is spent first, through the real loaders", t => {
+test("a subscription that ends tomorrow is spent first, through the real loaders", async t => {
   const dir = pool(t)
-  assert.equal(selectClaude(dir, new Router(), { model: "sonnet", probe: true } as never).name, "a")
+  assert.equal((await selectClaude(dir, new Router(), { model: "sonnet", probe: true } as never)).name, "a")
   writeFileSync(join(dir, "subscriptions.json"), JSON.stringify({ "claude:b": { endsAt: new Date(Date.now() + day).toISOString() } }), { mode: 0o600 })
   assert.equal(claudeProfiles(dir).find(p => p.name === "b")?.endsAt !== undefined, true)
-  assert.equal(selectClaude(dir, new Router(), { model: "sonnet", probe: true } as never).name, "b")
+  assert.equal((await selectClaude(dir, new Router(), { model: "sonnet", probe: true } as never)).name, "b")
 })
 
-test("expired, malformed and unreadable entries are ignored", t => {
+test("expired, malformed and unreadable entries are ignored", async t => {
   const dir = pool(t)
   const file = join(dir, "subscriptions.json")
   const now = Date.now()
@@ -53,7 +53,7 @@ test("expired, malformed and unreadable entries are ignored", t => {
   chmodSync(file, 0o644)
   assert.equal(subscriptionEnds(dir, now).size, 0)
   assert.equal(claudeProfiles(dir).every(p => p.endsAt === undefined), true)
-  assert.equal(selectClaude(dir, new Router(), { model: "sonnet", probe: true } as never).name, "a")
+  assert.equal((await selectClaude(dir, new Router(), { model: "sonnet", probe: true } as never)).name, "a")
 })
 
 test("Codex restores the confirmed cancellation when a manual override is cleared", async t => {
@@ -71,6 +71,20 @@ test("Codex restores the confirmed cancellation when a manual override is cleare
   await poolCommand(["account", "_work", "ends", "none"], env)
   applySubscriptionEnds(dir, accounts, Date.now())
   assert.equal(accounts[0].endsAt, confirmed)
+})
+
+test("an end date is saved while another account's file is damaged or readable by others", async t => {
+  const dir = pool(t)
+  t.mock.method(console, "log", () => {})
+  const log = t.mock.method(console, "error", () => {})
+  writeFileSync(join(dir, "codex-one.json"), JSON.stringify({ localName: "one" }), { mode: 0o644 })
+  assert.equal(await poolCommand(["account", "b", "ends", "none"], { TELEPROXY_POOL_DIR: dir }), 0)
+  assert.equal(log.mock.callCount(), 0)
+  writeFileSync(join(dir, "codex-one.json"), "{")
+  const date = new Date(Date.now() + day).toISOString().slice(0, 10)
+  assert.equal(await poolCommand(["account", "b", "ends", date], { TELEPROXY_POOL_DIR: dir }), 0)
+  assert.equal(subscriptionEnds(dir, Date.now()).get("claude:b"), Date.parse(date + "T23:59:59.999Z"))
+  assert.match(log.mock.calls[0].arguments[0], /^Skipped the Codex account in .*codex-one\.json/)
 })
 
 test("the account command writes a private file, validates the date and clears with none", async t => {
@@ -113,4 +127,26 @@ test("cached subscriptions.json reflects immediate in-place edits, same-size edi
   assert.equal(subscriptionEnds(dir, now).get("claude:a"), endB)
   rmSync(file)
   assert.equal(subscriptionEnds(dir, now).size, 0)
+})
+
+test("an end date is not saved over a file that cannot be read, so the other accounts keep theirs", async t => {
+  const dir = pool(t)
+  const env = { TELEPROXY_POOL_DIR: dir }
+  t.mock.method(console, "log", () => {})
+  const date = new Date(Date.now() + 3 * day).toISOString().slice(0, 10)
+  await poolCommand(["account", "a", "ends", date], env)
+  const saved = join(dir, "subscriptions.json")
+  const edited = readFileSync(saved, "utf8").replace(/}\s*$/, ",}")
+  writeFileSync(saved, edited)
+  await assert.rejects(poolCommand(["account", "b", "ends", date], env), /nothing was saved/)
+  assert.equal(readFileSync(saved, "utf8"), edited)
+})
+
+test("an unavailable subscription file behind a link is not a new file", async t => {
+  const dir = pool(t)
+  const saved = join(dir, "subscriptions.json")
+  symlinkSync("offline.json", saved)
+  const date = new Date(Date.now() + 3 * day).toISOString().slice(0, 10)
+  await assert.rejects(poolCommand(["account", "b", "ends", date], { TELEPROXY_POOL_DIR: dir }), /nothing was saved/)
+  assert.equal(readlinkSync(saved), "offline.json")
 })

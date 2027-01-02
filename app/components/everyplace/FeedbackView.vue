@@ -4,6 +4,7 @@ import CopyPrompt from "./CopyPrompt.vue"
 defineProps<{ workspace: { id: string } }>()
 const message = ref("")
 const state = ref<"idle" | "sending" | "sent" | "failed">("idle")
+const failure = ref("")
 async function send() {
   if (!message.value.trim()) return
   state.value = "sending"
@@ -11,7 +12,8 @@ async function send() {
     await $fetch("/api/feedback", { method: "POST", body: { message: message.value.trim() } })
     message.value = ""
     state.value = "sent"
-  } catch {
+  } catch (error) {
+    failure.value = problemText(error)
     state.value = "failed"
   }
 }
@@ -38,7 +40,7 @@ async function send() {
         maxlength="2000"
         placeholder="I tried to… and expected…"
       />
-      <p v-if="state === 'failed'" class="text-sm text-error" role="alert">It didn't send. Your message is still here. Try again.</p>
+      <p v-if="state === 'failed'" class="text-sm text-error" role="alert">It didn't send. Your message is still here. {{ failure }}</p>
       <div class="flex flex-wrap justify-end gap-2">
         <CopyPrompt action="feedback" :workspace="workspace" />
         <UiButton

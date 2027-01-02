@@ -44,12 +44,12 @@ test("teleproxy.db keeps 90 days of counters", (t) => {
   db.close()
 })
 
-test("claude-rotation.db drops long-expired cooldowns and keeps the newest session rows", (t) => {
+test("claude-rotation.db drops long-expired cooldowns and keeps the newest session rows", async (t) => {
   const dir = folder(t)
   const home = join(dir, "claude", "alpha")
   mkdirSync(home, { recursive: true, mode: 0o700 })
   writeFileSync(join(home, "launch.mjs"), "", { mode: 0o700 })
-  const { registration } = selectClaude(dir, new Router(), { model: "sonnet" })
+  const { registration } = await selectClaude(dir, new Router(), { model: "sonnet" })
   const now = Date.now()
   edit(join(dir, "claude-rotation.db"), (db) => {
     db.exec(`INSERT INTO cooldowns (profile, cooldown, known) VALUES ('stale', ${now - 8 * DAY}, 1), ('recent', ${now - DAY}, 1);
@@ -57,7 +57,7 @@ test("claude-rotation.db drops long-expired cooldowns and keeps the newest sessi
       WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10050)
         INSERT INTO owners SELECT 'o' || i, 'p' FROM n;`)
   })
-  selectClaude(dir, new Router(), { model: "sonnet" })
+  await selectClaude(dir, new Router(), { model: "sonnet" })
   const db = new DatabaseSync(join(dir, "claude-rotation.db"), { readOnly: true })
   assert.deepEqual(db.prepare("SELECT profile FROM cooldowns").all().map((row: any) => row.profile), ["recent"])
   assert.deepEqual(db.prepare("SELECT profile FROM model_cooldowns").all().map((row: any) => row.profile), ["recent"])

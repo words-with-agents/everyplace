@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
-import { makeAnchor, MAX_LINE, readFd, verifyAnchor, walk } from "./read.mjs"
+import { makeAnchor, MAX_LINE, readFd, scanStat, verifyAnchor, walk } from "./read.mjs"
 import { claudeMessages, codexMessages } from "@loadsheet/harnesses/messages"
 import { hostSteps, sessionSteps } from "@loadsheet/harnesses/workflows"
 import { t3Database } from "@everyplace/t3-threads"
@@ -10,6 +10,8 @@ import { t3Database } from "@everyplace/t3-threads"
 export const SEARCH_TOOL_LIMIT = 20
 
 const CURSOR_VERSION = 1
+// Older CLIs read any version 1 workflow cursor as a transcript with no runs, so one with runs needs its own version.
+export const RELATED_CURSOR_VERSION = 2
 const TERMINAL_EVENTS = new Set(["task_complete", "turn_aborted", "task_failed"])
 const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value)
 const hashString = value => createHash("sha256").update(value).digest("hex")
@@ -541,6 +543,57 @@ function extractMcpRecord(claude, row, p, event, mcpIds) {
   return null
 }
 
+function parseRow(text) {
+  const row = JSON.parse(text)
+  if (!isRecord(row)) throw new SyntaxError("Expected a transcript record.")
+  if (row.timestamp !== null && typeof row.timestamp === "object") throw new SyntaxError("Invalid transcript timestamp.")
+  if ((row.type === "session_meta" || row.type === "turn_context" || row.type === "response_item") && !isRecord(row.payload))
+    throw new SyntaxError("Expected a transcript payload.")
+  return row
+}
+
+// Smaller transcripts are cheap to read whole, so they keep no cursor.
+const RESUME_MIN_BYTES = 1 << 20
+const mentionsProject = (row, projects) => projects.has(row.cwd) || projects.has(row.payload?.cwd)
+
+// A transcript that never entered a selected project has no runs, so after one full read only its new lines
+// need checking. Returns null when a new line enters a project or looks wrong: the full read then decides what
+// to record or which error to throw.
+function resumeUnrelated(fd, stat, projects, buffer, cursor) {
+  if (cursor?.v !== CURSOR_VERSION || !verifyAnchor(fd, stat, cursor)) return null
+  let done
+  try {
+    done = readFd(fd, stat, cursor.offset, null, text => {
+      if (!text.trim()) return
+      const row = parseRow(text)
+      const badTurn = row.type === "event_msg" && row.payload?.type === "task_started" && row.payload.turn_id && typeof row.payload.turn_id !== "string"
+      if (mentionsProject(row, projects) || badTurn || (row.sessionId && typeof row.sessionId !== "string"))
+        throw new Error("Read the whole transcript.")
+    }, { strict: true, buffer })
+  } catch {
+    return null
+  }
+  return done === stat.size ? { v: CURSOR_VERSION, ...makeAnchor(fd, stat, done) } : null
+}
+
+// Workflow cursors point at the line that named the session, so its id never enters the database.
+function readSession(fd, sessionLine, offset, claude, buffer) {
+  if (sessionLine === null) return { session: undefined }
+  if (!Array.isArray(sessionLine) || !sessionLine.every(Number.isSafeInteger)) return null
+  const [start, end] = sessionLine
+  if (start < 0 || end <= start || end > offset) return null
+  let session
+  try {
+    readFd(fd, { size: end }, start, null, text => {
+      const row = parseRow(text)
+      session = claude ? row.sessionId : row.payload.id
+    }, { strict: true, buffer })
+  } catch {
+    return null
+  }
+  return typeof session === "string" ? { session } : null
+}
+
 // Replay from the start of the open turn (when verified) or from byte 0 so late
 // tool results join their original call without checkpointing prompts or outputs.
 function transcript(home, source, path, stat, projects, record, search, buffer, resumeOptions, projectHashes) {
@@ -548,9 +601,11 @@ function transcript(home, source, path, stat, projects, record, search, buffer, 
   const reader = claude ? claudeMessages : codexMessages
   const state = reader.initial()
   const context = { place: { home, cwd: home, env: {} }, source: reader.fromPath(path), lineIndex: -1 }
-  let session, cwd, turn, pendingTurn
+  let session, sessionLine, cwd, turn, pendingTurn
   let mcpIds = new Set()
   let openCheckpoint = null
+  let related = !search && resumeOptions?.cursor?.v === RELATED_CURSOR_VERSION
+  const track = search || stat.size >= RESUME_MIN_BYTES
 
   let fd
   try {
@@ -561,24 +616,30 @@ function transcript(home, source, path, stat, projects, record, search, buffer, 
   }
 
   try {
+    if (!search && !related && resumeOptions?.cursor) {
+      const cursor = resumeUnrelated(fd, stat, projects, buffer, resumeOptions.cursor)
+      if (cursor) return { cursor }
+    }
     let startOffset = 0
-    const prevCursor = search && resumeOptions?.cursor && !resumeOptions.cursor.skipped ? resumeOptions.cursor : null
+    const prevCursor = (search || related) && resumeOptions?.cursor && !resumeOptions.cursor.skipped ? resumeOptions.cursor : null
     if (prevCursor) {
-      const valid = prevCursor.v === CURSOR_VERSION
+      const valid = prevCursor.v === (search ? CURSOR_VERSION : RELATED_CURSOR_VERSION)
         && Number.isSafeInteger(prevCursor.lineIndex)
         && prevCursor.lineIndex >= -1
-        && (prevCursor.session === null || typeof prevCursor.session === "string")
+        && (!search || prevCursor.session === null || typeof prevCursor.session === "string")
         && (prevCursor.cwdHash === null || (typeof prevCursor.cwdHash === "string" && projectHashes.hashToProject.has(prevCursor.cwdHash)))
         && verifyAnchor(fd, stat, prevCursor)
         && restoreState(claude, state, prevCursor.state)
-      if (!valid) return "reset"
+      const named = valid && (search ? prevCursor : readSession(fd, prevCursor.sessionLine, prevCursor.offset, claude, buffer))
+      if (!named) return "reset"
       startOffset = prevCursor.offset
       context.lineIndex = prevCursor.lineIndex
-      session = prevCursor.session ?? undefined
+      session = named.session ?? undefined
+      sessionLine = prevCursor.sessionLine
       cwd = prevCursor.cwdHash !== null ? projectHashes.hashToProject.get(prevCursor.cwdHash) : undefined
       resumeOptions.onResume?.(startOffset)
-    } else if (search && resumeOptions) {
-      resumeOptions.onFull?.()
+    } else {
+      resumeOptions?.onFull?.()
     }
 
     const flush = () => {
@@ -611,29 +672,28 @@ function transcript(home, source, path, stat, projects, record, search, buffer, 
         }
       : null
 
-    const handleParsedLine = (text, lineStart) => {
+    const handleParsedLine = (text, lineStart, lineEnd) => {
       const preLineIndex = context.lineIndex
       const preSession = session
+      const preSessionLine = sessionLine
       const preCwd = cwd
       let preState = null
       const capturePreState = () => {
-        if (search && preState === null) preState = snapshotState(claude, state)
+        if (track && preState === null) preState = snapshotState(claude, state)
       }
 
       context.lineIndex++
       if (!text.trim()) return
-      const row = JSON.parse(text)
-      if (!isRecord(row)) throw new SyntaxError("Expected a transcript record.")
-      if (row.timestamp !== null && typeof row.timestamp === "object") throw new SyntaxError("Invalid transcript timestamp.")
+      const row = parseRow(text)
       const p = row.payload
-      if ((row.type === "session_meta" || row.type === "turn_context" || row.type === "response_item") && !isRecord(p))
-        throw new SyntaxError("Expected a transcript payload.")
+      if (!search && !related) related = mentionsProject(row, projects)
       const event = row.type === "event_msg" && p
       if (claude) {
         if (row.forkedFrom) return
         if (row.sessionId && row.sessionId !== session) {
           flush()
           session = row.sessionId
+          sessionLine = [lineStart, lineEnd]
           cwd = undefined
         }
         if (row.cwd && row.cwd !== cwd) {
@@ -644,6 +704,7 @@ function transcript(home, source, path, stat, projects, record, search, buffer, 
         if (row.type === "session_meta") {
           if (!session) {
             session = p.id
+            sessionLine = [lineStart, lineEnd]
             cwd = p.cwd
             reader.parseRecord(row, state, context)
           }
@@ -674,18 +735,19 @@ function transcript(home, source, path, stat, projects, record, search, buffer, 
       const child = context.source.child || state.child || row.isSidechain
       const start = key => {
         if (typeof session !== "string" || (key && typeof key !== "string")) throw new SyntaxError("Invalid transcript identifier.")
-        if (search) {
+        if (track) {
           openCheckpoint = {
             offset: lineStart,
             lineIndex: preLineIndex,
             session: preSession,
+            sessionLine: preSessionLine,
             cwd: preCwd,
             state: preState ?? snapshotState(claude, state),
           }
         }
         return {
           at, runId: key && JSON.stringify([session, key]), eventId: String(context.lineIndex),
-          actor: child ? "agent" : undefined, records: [], ...(search && { turnOffset: lineStart }),
+          actor: child ? "agent" : undefined, records: [], ...(track && { turnOffset: lineStart }),
         }
       }
       if (taskStarted) {
@@ -734,23 +796,24 @@ function transcript(home, source, path, stat, projects, record, search, buffer, 
           }
           handleParsedLine(buf.toString("utf8", s, e), lineStart)
         }, { strict: true, buffer, raw: true })
-      : readFd(fd, stat, startOffset, null, (text, _ctx, lineStart) => handleParsedLine(text, lineStart), { strict: true, buffer })
+      : readFd(fd, stat, startOffset, null, (text, _ctx, lineStart, lineEnd) => handleParsedLine(text, lineStart, lineEnd), { strict: true, buffer })
 
     let nextCursor = null
-    if (search && resumeOptions) {
+    if (resumeOptions && track && (search || related)) {
       const cp = openCheckpoint ?? {
         offset: done,
         lineIndex: context.lineIndex,
         session,
+        sessionLine,
         cwd,
         state: snapshotState(claude, state),
       }
       if (cp.offset > 0 && (cp.session == null || typeof cp.session === "string")) {
         nextCursor = {
-          v: CURSOR_VERSION,
+          v: search ? CURSOR_VERSION : RELATED_CURSOR_VERSION,
           ...makeAnchor(fd, stat, cp.offset),
           lineIndex: cp.lineIndex,
-          session: cp.session ?? null,
+          ...(search ? { session: cp.session ?? null } : { sessionLine: cp.sessionLine ?? null }),
           cwdHash: cp.cwd !== undefined ? (projectHashes.projectToHash.get(cp.cwd) ?? null) : null,
           state: cp.state,
         }
@@ -758,7 +821,9 @@ function transcript(home, source, path, stat, projects, record, search, buffer, 
     }
     flush()
     if (!search && done !== stat.size) throw new Error("A workflow transcript is incomplete. Retry after it finishes writing.")
-    return search && resumeOptions ? { cursor: nextCursor } : undefined
+    if (!search && !related && stat.size >= RESUME_MIN_BYTES && typeof session === "string" && session)
+      return { cursor: { v: CURSOR_VERSION, ...makeAnchor(fd, stat, done) } }
+    return resumeOptions ? { cursor: nextCursor } : undefined
   } finally {
     closeSync(fd)
   }
@@ -939,7 +1004,7 @@ function projectPrefilter(path, stat, claude, projects, needles, maxOverlap, buf
   }
 }
 
-export function scanTranscripts(home, source, projects, visit, archived, { search, env = {} } = {}) {
+export function scanTranscripts(home, source, projects, visit, archived, { search, env = {}, onLocked } = {}) {
   const claude = source === "claude"
   const codexHome = env.CODEX_HOME || join(home, ".codex")
   const roots = [claude ? join(env.CLAUDE_CONFIG_DIR || join(home, ".claude"), "projects") : join(codexHome, "sessions")]
@@ -948,18 +1013,15 @@ export function scanTranscripts(home, source, projects, visit, archived, { searc
   let sharedBuf
   let needles
   let maxOverlap = 0
-  let projectHashes
-  if (search) {
-    const projectToHash = new Map()
-    const hashToProject = new Map()
-    for (const project of projects) {
-      if (!project) continue
-      const digest = hashString(project)
-      projectToHash.set(project, digest)
-      hashToProject.set(digest, project)
-    }
-    projectHashes = { projectToHash, hashToProject }
+  const projectToHash = new Map()
+  const hashToProject = new Map()
+  for (const project of projects) {
+    if (!project) continue
+    const digest = hashString(project)
+    projectToHash.set(project, digest)
+    hashToProject.set(digest, project)
   }
+  const projectHashes = { projectToHash, hashToProject }
   if (search && projects.size) {
     const list = []
     for (const project of projects) {
@@ -977,13 +1039,13 @@ export function scanTranscripts(home, source, projects, visit, archived, { searc
     }
   }
   for (const root of roots) {
-    const files = walk(root, claude ? /\.jsonl$/ : /^rollout-.*\.jsonl$/, 8, true, search)
+    const files = walk(root, claude ? /\.jsonl$/ : /^rollout-.*\.jsonl$/, 8, true, search, onLocked)
     for (const path of files) {
-      const stat = statSync(path, { throwIfNoEntry: !search })
+      const stat = search ? scanStat(path, onLocked) : statSync(path)
       if (!stat) continue
       visit(path, [stat.ino, stat.size, stat.mtimeMs, ...(search ? [stat.ctimeMs] : [])], (record, resumeOptions) => {
         sharedBuf ??= Buffer.allocUnsafe(1 << 20)
-        const prevCursor = search ? resumeOptions?.cursor ?? null : null
+        const prevCursor = resumeOptions?.cursor ?? null
         if (prevCursor && !prevCursor.skipped) {
           const res = transcript(home, source, path, stat, projects, record, search, sharedBuf, resumeOptions, projectHashes)
           if (res !== "reset") return res
@@ -1000,7 +1062,7 @@ export function scanTranscripts(home, source, projects, visit, archived, { searc
             return
           }
         }
-        const fullOpts = resumeOptions ? { onFull: resumeOptions.onFull } : undefined
+        const fullOpts = resumeOptions ? { onFull: resumeOptions.onFull } : resumeOptions
         return transcript(home, source, path, stat, projects, record, search, sharedBuf, fullOpts, projectHashes)
       })
     }
@@ -1095,8 +1157,9 @@ export function scanT3(home, projects, visit, { search, dir = join(home, ".t3"),
       GROUP BY m.thread_id`).iterate(threadList)) {
       messageRevisions.set(row.thread_id, row.revision)
     }
+    // The + stops SQLite from picking thread_ordinal_idx to skip the sort, which reads every payload in the thread, over thread_type_idx.
     const items = db.prepare(`SELECT turn_item_id, run_id, status, updated_at, payload_json
-      FROM orchestration_v2_projection_turn_items WHERE thread_id = ? AND type = 'dynamic_tool' ORDER BY ordinal, turn_item_id`)
+      FROM orchestration_v2_projection_turn_items WHERE thread_id = ? AND type = 'dynamic_tool' ORDER BY +ordinal, turn_item_id`)
     const messages = db.prepare(`SELECT message_id, run_id, created_at, payload_json
       FROM orchestration_v2_projection_messages WHERE thread_id = ? AND ${userMessages} ORDER BY created_at, message_id`)
     for (const thread of matched) {

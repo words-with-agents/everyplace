@@ -10,6 +10,7 @@ import * as vue from "vue"
 import { compileScript, parse } from "vue/compiler-sfc"
 import * as computer from "../app/utils/computer.ts"
 import * as designSheetUtils from "../app/utils/design-sheet.ts"
+import { problemText } from "../app/utils/services.ts"
 import * as skillReviewUtils from "../app/utils/skill-review.ts"
 import * as skillSourceUtils from "../app/utils/skill-source.ts"
 import { everyplaceItems, everyplaceWorkspaces } from "../server/databases/default/everyplace.ts"
@@ -710,7 +711,7 @@ test("SkillsView and DesignSheet hydrate deferred files on select, show loading 
   let resolver = Promise.withResolvers<Item>()
   const hydratedEvents: [string, number, Record<string, string>][] = []
   const skillsViewMod: { exports: { default?: vue.Component } } = { exports: {} }
-  new Function("require", "module", "useComputerScope", "useLazyFetch", "$fetch", skillsViewCode)(
+  new Function("require", "module", "useComputerScope", "useLazyFetch", "$fetch", "problemText", skillsViewCode)(
     (name: string) => {
       if (name === "vue") return vue
       if (name === "./DesignSheet.vue") return DesignSheetComp
@@ -730,6 +731,7 @@ test("SkillsView and DesignSheet hydrate deferred files on select, show loading 
       fetchedUrls.push(url)
       return resolver.promise
     },
+    problemText,
   )
 
   const designSkill: Item = {

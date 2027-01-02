@@ -1,5 +1,4 @@
 import { spawn } from "node:child_process"
-import { once } from "node:events"
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs"
 import { dirname, isAbsolute, join } from "node:path"
 import { setTimeout as wait } from "node:timers/promises"
@@ -7,8 +6,8 @@ import { availableThread, route, runnerScope, threadBinding } from "./automation
 import { hash, writeFile } from "./files.mjs"
 import { running } from "./link-send.mjs"
 import { parseThread, showThreadLater, t3Database, t3Environment, threadRuns } from "./t3-threads.mjs"
-import { sendMessageLater, t3Home, t3ProjectNames, t3Projects, t3StartModel } from "./recovery-t3.mjs"
-import { directory, hasRunner, installedRunners, plan, runners } from "./webhooks.mjs"
+import { sendMessageLater, t3Home, t3ProjectNamesSnapshot, t3Projects, t3StartModel } from "./recovery-t3.mjs"
+import { directory, ended, hasRunner, installedRunners, plan, runners } from "./webhooks.mjs"
 
 // The host Everyplace Connect wakes sessions through. An app only knows a session id; this finds the
 // session on this machine, whatever tool runs it, and hands it a short message that names ids and
@@ -64,13 +63,30 @@ async function lookup([command, ...args], dropId, timeoutMs = RESOLVER_MS) {
       timedOut = true
       child.kill("SIGKILL")
     }, timeoutMs)
+    child.once("exit", () => clearTimeout(timer))
     timer.unref?.()
     child.stdin.on("error", () => {})
     child.stdin.end(JSON.stringify({ op: "lookup", drop: dropId }))
     let out = ""
     child.stdout.setEncoding("utf8")
-    child.stdout.on("data", chunk => { out += chunk })
-    const [code] = await once(child, "close")
+    let exited = false
+    const collect = chunk => {
+      out += chunk
+      if (exited) keepResponse()
+    }
+    // A helper may log to the same pipe once the resolver has finished.
+    function keepResponse() {
+      try {
+        JSON.parse(out)
+        child.stdout.off("data", collect)
+      } catch {} // The last chunk may still be in the pipe.
+    }
+    child.stdout.on("data", collect)
+    child.once("exit", () => {
+      exited = true
+      keepResponse()
+    })
+    const code = await ended(child)
     if (code !== 0 || child.killed || timedOut) return null
     const { session } = JSON.parse(out)
     return typeof session === "string" ? session : null
@@ -401,8 +417,8 @@ export function createHost({ dir, where, env, t3Dir, sessions, sender, logger })
           return []
         }
         if (projectsCache && projectsCache.file === file && projectsCache.stamp === stamp) return projectsCache.names.slice()
-        const names = t3ProjectNames(t3)
-        projectsCache = { file, stamp, names }
+        const { key, names } = t3ProjectNamesSnapshot(t3, projectsCache?.file === file ? projectsCache : undefined)
+        projectsCache = { file, stamp, key, names }
         return names.slice()
       } catch {
         projectsCache = undefined

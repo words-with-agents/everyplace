@@ -14,6 +14,6 @@ if (thread?.current) console.log(threadLink(thread))
 
 Use `@everyplace/t3-threads/links` in a browser. `parseThread` and `threadLink` preserve both ids in a v2 link. The short form `t3:<thread>` is local and literal. Check the environment before resolving a scoped link on a machine.
 
-`showThread({ t3, dir, thread })` runs the installed T3 CLI. It returns a view on success, null for a confirmed absent thread and undefined when the CLI fails. Database access errors propagate. `readLatestRuns(dir, since, tracked)` returns latest runs including failed and interrupted turns. Callers decide whether to retry and how to send a message.
+`showThread({ t3, dir, thread })` runs the installed T3 CLI. It returns a view on success, null for a confirmed absent thread and undefined when the CLI fails. Database access errors propagate. `readLatestRuns(dir, since, tracked)` returns latest runs including failed and interrupted turns. When `tracked` is empty, it returns only failed, interrupted and cancelled ones. Callers decide whether to retry and how to send a message.
 
 Use `pnpm --filter @everyplace/t3-threads test` from the workspace. The package is private and ships under Everyplace’s Business Source License.

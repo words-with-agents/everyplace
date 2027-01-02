@@ -6,6 +6,10 @@ const HOUR = 3_600_000
 
 export const sessionDay = (row: ComputerSession) => utcDay(row.updatedAt)
 
+/** Whether the row at `index` is the first of its UTC day, so the list puts a date above it. */
+export const startsSessionDay = (rows: ComputerSession[], index: number) =>
+  !index || Math.floor(rows[index - 1]!.updatedAt / DAY) !== Math.floor(rows[index]!.updatedAt / DAY)
+
 export function sessionHistory(rows: ComputerSession[], range: UsageRange, now: number) {
   const endDayIdx = Math.floor(now / DAY)
   const startDayIdx = endDayIdx - (range - 1)

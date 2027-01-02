@@ -14,9 +14,12 @@ import { createEventLog } from "fleetlink/stream"
 import { createSpanRecorder, newTrace } from "fleetlink/trace"
 import { findSession } from "../app/utils/link-resume.ts"
 import { antigravitySource } from "../cli/src/antigravity-sessions.mjs"
+import { claudePool } from "../cli/src/files.mjs"
 import { linkHost, startLink } from "../cli/src/link.mjs"
 import { createSender } from "../cli/src/link-send.mjs"
-import { countedLog, createClaudeFiles, createCodexFiles, createDirWatcher, createSessions, poolDir, readJsonlHead, readJsonlTail, sessionMethods, sessionSources } from "../cli/src/link-sessions.mjs"
+import { countedLog, createClaudeFiles, createCodexFiles, createDirWatcher, createSessions, readJsonlHead, readJsonlTail, sessionMethods, sessionSources } from "../cli/src/link-sessions.mjs"
+import { paths } from "../cli/src/main.mjs"
+import { machineSetup } from "../cli/src/setup.mjs"
 import { ANTIGRAVITY_ID, CLAUDE_ID, CODEX_ID, SITE, antigravity, antigravityStep, cli, fixtures, freePort, linkCommand, pairDevice, portRefuses, run, until } from "./link-fixtures.mjs"
 
 test("an empty Claude home sees its first session without reading the process profile", async t => {
@@ -24,7 +27,7 @@ test("an empty Claude home sees its first session without reading the process pr
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const { env, where } = fixtures(root)
   const external = join(root, "external")
-  renameSync(join(where.data, "accounts", "claude", "work"), external)
+  renameSync(join(claudePool(where.home, env), "claude", "work"), external)
   const old = process.env.CLAUDE_CONFIG_DIR
   process.env.CLAUDE_CONFIG_DIR = external
   t.after(() => {
@@ -173,9 +176,9 @@ test("sessionSources resolves CLAUDE_CONFIG_DIR and relative CODEX_HOME through 
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const { env, where, claudeLine } = fixtures(root)
   const customClaude = join(where.home, "custom-claude")
-  renameSync(join(where.data, "accounts", "claude", "work"), customClaude)
+  renameSync(join(claudePool(where.home, env), "claude", "work"), customClaude)
   // Keep a second pool account present so claudeProjects does not take its empty-list fallback.
-  const poolProject = join(where.data, "accounts", "claude", "other", "projects", "p")
+  const poolProject = join(claudePool(where.home, env), "claude", "other", "projects", "p")
   const poolFile = join(poolProject, "0199abcd-0000-4000-8000-000000000099.jsonl")
   mkdirSync(poolProject, { recursive: true })
   writeFileSync(poolFile, claudeLine("u1", null, 0, "user", "Pool prompt"))
@@ -190,6 +193,22 @@ test("sessionSources resolves CLAUDE_CONFIG_DIR and relative CODEX_HOME through 
   assert.ok(claudeFiles.some(path => path.includes("0199abcd-0000-4000-8000-000000000099.jsonl")))
   const codexFiles = (await sources.codex.files()).map(file => file.path)
   assert.ok(codexFiles.some(path => path.includes("nested/codex-profile")), `expected relative CODEX_HOME session, got ${codexFiles.join(", ")}`)
+})
+
+test("the session list reads the accounts this computer reports, wherever its data folder is", async t => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-accounts-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  for (const [name, moved] of Object.entries({ plain: {}, EVERYPLACE_HOME: { EVERYPLACE_HOME: join(root, "data") }, XDG_DATA_HOME: { XDG_DATA_HOME: join(root, "xdg") } })) {
+    const env = { EVERYPLACE_TEST_HOME: join(root, name), ...moved }
+    const where = paths(env)
+    const account = join(where.home, ".local", "share", "everyplace", "accounts", "claude", "work")
+    const project = join(account, "projects", "-work-demo")
+    mkdirSync(project, { recursive: true })
+    writeFileSync(join(account, "launch.mjs"), "")
+    writeFileSync(join(project, `${CLAUDE_ID}.jsonl`), "{}\n")
+    assert.deepEqual(machineSetup(where.store, where.home, env).claudeAccounts, ["work"], name)
+    assert.deepEqual((await sessionSources(env, where).claude.files()).map(file => file.sessionId), [CLAUDE_ID], name)
+  }
 })
 
 test("a T3 thread names the session its latest run uses, and none once it is deleted", async (t) => {
@@ -376,7 +395,7 @@ test("a device that joins after the first check failed hears once a check works"
   await until(() => failed === 1, "the first check to fail")
   const seen = []
   const detach = countedLog(events, sessions).subscribe("sessions", event => seen.push(event.data.type))
-  assert.deepEqual((await sessions.list()).sessions, [])
+  assert.deepEqual((await sessions.list()).sessions.map(session => session.id), [`codex:${CODEX_ID}`])
   broken = false
   await until(() => seen.length === 1, "the check that works")
   assert.equal((await sessions.list()).sessions.length, 2)
@@ -450,7 +469,7 @@ test("Antigravity conversations are listed and read as they grow, and take no me
   t.after(() => conversation.close())
   const recorder = createSpanRecorder({ sink() {} })
   const t3Dir = join(where.home, ".t3")
-  const sender = createSender({ env, home: where.home, pool: poolDir(env, where), t3Dir, recorder, logger: quiet })
+  const sender = createSender({ env, home: where.home, pool: claudePool(where.home, env), t3Dir, recorder, logger: quiet })
   const events = createEventLog()
   const sessions = createSessions({ sources: sessionSources(env, where), events, recorder, logger: quiet, t3Dir, sendable: sender.describe })
   t.after(() => sessions.close())
@@ -885,6 +904,63 @@ test("readHead matches @agntn/sessions across Claude (0 subagent walks), Codex (
   assert.deepEqual([byId.get(`antigravity:${noRowId}`).title, byId.get(`antigravity:${noRowId}`).folder], ["Which tests are slow?", null])
 })
 
+test("Claude and Codex listings skip broken, locked and empty entries, and a large sweep leaves the event loop free", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-stats-"))
+  const locked = [join(root, "claude", "locked"), join(root, "codex", "2026", "locked")]
+  t.after(() => {
+    for (const dir of locked) chmodSync(dir, 0o755)
+    rmSync(root, { recursive: true, force: true })
+  })
+  const claude = join(root, "claude")
+  const codex = join(root, "codex")
+  const day = join(codex, "2026", "01", "02")
+  for (const dir of [join(claude, "many"), join(claude, "empty"), join(claude, "nested", "deep"), join(codex, "empty"), day, ...locked]) mkdirSync(dir, { recursive: true })
+  const names = { claude: [], codex: [] }
+  for (let i = 0; i < 600; i++) {
+    names.claude.push(join(claude, "many", `session-${i}.jsonl`))
+    names.codex.push(join(day, `rollout-2026-01-02T10-00-00-session-${i}.jsonl`))
+  }
+  names.claude.push(join(claude, "root.jsonl"), join(claude, "many", "linked.jsonl"))
+  names.codex.push(join(codex, "2026", "rollout-2026-01-02T10-00-00-linked.jsonl"))
+  const target = join(root, "target")
+  writeFileSync(target, "{}\n")
+  for (const path of [...names.claude, ...names.codex]) {
+    if (path.includes("linked")) symlinkSync(target, path)
+    else writeFileSync(path, "{}\n")
+  }
+  for (const dir of [join(claude, "many"), claude, day]) {
+    symlinkSync(join(root, "gone"), join(dir, "broken.jsonl"))
+    mkdirSync(join(dir, "folder.jsonl"))
+  }
+  writeFileSync(join(claude, "nested", "deep", "hidden.jsonl"), "{}\n")
+  for (const dir of locked) {
+    writeFileSync(join(dir, "secret.jsonl"), "{}\n")
+    chmodSync(dir, 0o444) // names can be listed, files can't be read
+  }
+
+  for (const [tool, files] of [["claude", createClaudeFiles([claude, join(root, "absent")])], ["codex", createCodexFiles([codex, join(root, "absent")])]]) {
+    for (const pass of ["first", "cached"]) {
+      const skipped = []
+      let turns = 0
+      let done = false
+      const spin = () => done || setImmediate(() => { turns++; spin() })
+      spin()
+      const listed = await files({ skipped })
+      done = true
+      assert.deepEqual(listed.map(file => file.path).sort(), names[tool].toSorted(), `${tool} ${pass}`)
+      assert.ok(listed.every(file => file.size === 3 && file.mtime === statSync(file.path).mtimeMs))
+      if (process.getuid() !== 0) assert.deepEqual([...new Set(skipped.map(error => error.code))], ["EACCES"], `${tool} ${pass}`)
+      assert.ok(turns >= 2, `${tool} ${pass} held the event loop`)
+    }
+  }
+
+  // Any other error still ends the listing.
+  symlinkSync(join(claude, "many", "loop.jsonl"), join(claude, "many", "loop.jsonl"))
+  await assert.rejects(createClaudeFiles([claude])(), { code: "ELOOP" })
+  symlinkSync(join(day, "loop.jsonl"), join(day, "loop.jsonl"))
+  await assert.rejects(createCodexFiles([codex])(), { code: "ELOOP" })
+})
+
 test("createCodexFiles, async antigravity files, source.locate and multiplexed dir watcher work cleanly", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "everyplace-link-caches-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -1221,6 +1297,118 @@ const readProcRchar = () => {
     return null
   }
 }
+
+async function transcriptWatch(t, otherCount = 0) {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-reconnect-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where, project, claude, claudeLine } = fixtures(root)
+  const others = Array.from({ length: otherCount }, (_, n) => {
+    const native = `0199abcd-4444-4444-8444-${String(n).padStart(12, "0")}`
+    writeFileSync(join(project, `${native}.jsonl`), claudeLine("u1", null, 0, "user", "Other session").replace(CLAUDE_ID, native))
+    return `session:claude:${native}`
+  })
+  const events = createEventLog()
+  const sessions = createSessions({ sources: sessionSources(env, where), events, recorder: createSpanRecorder({ sink() {} }), logger: quiet, t3Dir: join(where.home, ".t3"), sendable: () => null })
+  t.after(() => sessions.close())
+  const id = `claude:${CLAUDE_ID}`
+  const topic = `session:${id}`
+  const log = countedLog(events, sessions)
+  const subscribe = (seen = []) => log.subscribe(topic, event => seen.push(event.data))
+  const ready = () => sessions.snapshot(topic, {})
+  const stop = subscribe()
+  const initial = await ready()
+  const append = (n, text, role = "assistant") => appendFileSync(claude, claudeLine(`a${n}`, `a${n - 1}`, n + 2, role, text))
+  const disconnect = async () => {
+    append(3, "Before")
+    await until(() => events.head(topic) === 1, "the first live message")
+    stop()
+    assert.equal(sessions.watching(), 0)
+  }
+  return { sessions, events, topic, id, append, subscribe, ready, disconnect, stop, initial, claude, claudeLine, others }
+}
+
+test("a reconnect delivers every missed message and the next live message once", async t => {
+  const { disconnect, append, subscribe, ready } = await transcriptWatch(t)
+  await disconnect()
+  const missed = Array.from({ length: 51 }, (_, n) => `Away ${n}`)
+  missed.forEach((text, n) => append(n + 4, text))
+  const seen = []
+  t.after(subscribe(seen))
+  const snapshot = await ready()
+  assert.deepEqual(snapshot.data.messages.map(m => m.text), missed.slice(-50))
+  append(55, "After")
+  await until(() => seen.some(event => event.message?.text === "After"), "the next live message")
+  assert.deepEqual(seen.map(event => event.message.text), [...missed, "After"])
+})
+
+test("a reconnect from the first snapshot can resume at sequence zero", async t => {
+  const { stop, initial, append, subscribe, ready } = await transcriptWatch(t)
+  assert.equal(initial.seq, 0)
+  stop()
+  append(3, "Away")
+  const seen = []
+  t.after(subscribe(seen))
+  await ready()
+  assert.deepEqual(seen.map(event => event.message.text), ["Away"])
+})
+
+test("a reconnect resets a transcript truncated while nobody watched", async t => {
+  const { disconnect, claude, claudeLine, subscribe, ready } = await transcriptWatch(t)
+  await disconnect()
+  writeFileSync(claude, claudeLine("u1", null, 6, "user", "Start over"))
+  const seen = []
+  t.after(subscribe(seen))
+  const snapshot = await ready()
+  assert.deepEqual(snapshot.data.messages.map(m => m.text), ["Start over"])
+  assert.deepEqual(seen, [{ type: "reset", messages: snapshot.data.messages }])
+})
+
+test("a reconnect resets the transcript after 32 other sessions evict its position", async t => {
+  const { disconnect, sessions, others, append, subscribe, ready } = await transcriptWatch(t, 32)
+  await disconnect()
+  for (const topic of others) {
+    sessions.retain(topic)
+    assert.ok(await sessions.snapshot(topic, {}))
+    sessions.release(topic)
+  }
+  append(4, "Away")
+  const seen = []
+  t.after(subscribe(seen))
+  const snapshot = await ready()
+  assert.deepEqual(snapshot.data.messages.slice(-2).map(m => m.text), ["Before", "Away"])
+  assert.deepEqual(seen, [{ type: "reset", messages: snapshot.data.messages }])
+})
+
+test("a second viewer joining a watched transcript does not repeat events", async t => {
+  const { events, topic, append, subscribe, ready, stop } = await transcriptWatch(t)
+  append(3, "Before")
+  await until(() => events.head(topic) === 1, "the first live message")
+  const seen = []
+  t.after(subscribe(seen))
+  assert.equal((await ready()).seq, 1)
+  stop()
+  append(4, "After")
+  await until(() => seen.length, "the next live message")
+  assert.deepEqual(seen.map(event => event.message.text), ["After"])
+  assert.equal(events.head(topic), 2)
+})
+
+test("a send spanning a reconnect keeps missed messages, the echo and reply in order", async t => {
+  const { disconnect, sessions, id, append, subscribe, events, topic } = await transcriptWatch(t)
+  await disconnect()
+  append(4, "Away")
+  const turn = []
+  const following = await sessions.follow(id, { see(message) { turn.push(message.text) } })
+  t.after(() => following.stop())
+  append(5, "Question", "user")
+  await following.settle()
+  const seen = events.read(topic, 1).events.map(event => event.data)
+  t.after(subscribe(seen))
+  append(6, "Answer")
+  await following.settle()
+  assert.deepEqual(seen.map(event => event.message.text), ["Away", "Question", "Answer"])
+  assert.deepEqual(turn, ["Question", "Answer"])
+})
 
 test("a session followed again reads its transcript from where the last follow stopped", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "everyplace-link-position-"))

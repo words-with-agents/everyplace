@@ -1,1 +1,1 @@
-export { ClaudeFallback, ClaudeFallbackState, DeviceFallbackEdit, fallbackReport } from "../../shared/teleproxy.ts"
+export { ClaudeFallback, ClaudeFallbackState, DeviceFallbackEdit, fallbackReport, hasQuota } from "../../shared/teleproxy.ts"

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { test, type TestContext } from "node:test"
@@ -34,6 +34,49 @@ function setup(t: TestContext) {
   return { home, data, write }
 }
 
+test("hourly usage maintenance skips a pinned small WAL but truncates after pruning, cache repair or WAL growth", async t => {
+  const { DatabaseSync } = await import("node:sqlite")
+  const { data } = setup(t)
+  const file = join(data, "usage", "usage.db")
+  const db = openUsage(data)
+  t.after(() => db.close())
+  const walSize = () => statSync(file + "-wal").size
+  const reopen = () => {
+    db.exec("UPDATE store_maintenance SET at = 0")
+    const next = openUsage(data)
+    next.close()
+    assert.ok(db.prepare("SELECT at FROM store_maintenance WHERE name = 'usage'").get().at > 0)
+  }
+
+  const reader = new DatabaseSync(file, { readOnly: true })
+  reader.exec("BEGIN")
+  reader.prepare("SELECT * FROM meta").all()
+  const exec = t.mock.method(DatabaseSync.prototype, "exec")
+  try {
+    reopen()
+    assert.ok(walSize() > 0)
+    assert.ok(!exec.mock.calls.some(call => /wal_checkpoint/i.test(call.arguments[0])))
+  } finally {
+    exec.mock.restore()
+    reader.close()
+  }
+
+  db.exec("INSERT INTO events(id, source, kind, ts) VALUES ('old', 'claude', 'tool', 0)")
+  reopen()
+  assert.equal(db.prepare("SELECT count(*) AS n FROM events").get().n, 0)
+  assert.equal(walSize(), 0)
+
+  db.exec("DELETE FROM meta WHERE key = 'daily_cache_ok'")
+  reopen()
+  assert.equal(dailyCacheReady(db), true)
+  assert.equal(walSize(), 0)
+
+  db.exec("PRAGMA wal_autocheckpoint = 0; CREATE TABLE fixture(x BLOB); INSERT INTO fixture VALUES (zeroblob(5242880))")
+  assert.ok(walSize() > 4 * 1024 * 1024)
+  reopen()
+  assert.equal(walSize(), 0)
+})
+
 const claudeSession = [
   { type: "user", sessionId: "raw-claude-session-1111", timestamp: at(0), cwd: "/home/victim/private-project", message: { role: "user", content: "use hunter2-planted-password" } },
   { type: "assistant", sessionId: "raw-claude-session-1111", timestamp: at(1000), message: { content: [
@@ -65,6 +108,30 @@ const proxyCalls = [
 ]
 
 const row = (rows: any[], kind: string, name: string, server = "") => rows.find((r) => r.kind === kind && r.name === name && r.server === server)
+
+test("one transcript that cannot be opened leaves the rest of the report", { skip: process.getuid?.() === 0 && "root reads every file" }, async t => {
+  const { home, data, write } = setup(t)
+  const locked = join(home, ".claude", "projects", "work", "locked.jsonl")
+  write(join(home, ".claude", "projects", "work", "session.jsonl"), jsonl(claudeSession))
+  write(locked, jsonl(claudeSession))
+  write(join(home, ".codex", "sessions", "rollout-one.jsonl"), jsonl(codexSession))
+  const lockedFolder = join(home, ".codex", "sessions", "locked")
+  write(join(lockedFolder, "rollout-hidden.jsonl"), jsonl(codexSession))
+  chmodSync(locked, 0o000)
+  chmodSync(lockedFolder, 0o400)
+  const warned = t.mock.method(console, "error", () => {})
+  // @ts-expect-error plain JavaScript package
+  const { usage } = await import("../cli/src/operations-cli.mjs")
+  const ctx = { app: { where: { home, data }, usage: { collectedAt: 0 } }, caller: "mcp" }
+  const report = await usage.run({}, ctx)
+  assert.deepEqual((await usage.run({ page: 2 }, ctx)).skipped, report.skipped)
+  await collect({ home, data })
+  await collect({ home, data })
+  chmodSync(lockedFolder, 0o700)
+  assert.deepEqual(report.skipped, { count: 2, reasons: ["EACCES"] })
+  assert.deepEqual(warned.mock.calls.map(call => call.arguments[0]), ["Not counted: 2 transcripts or folders that could not be opened (EACCES)."])
+  assert.deepEqual([...new Set(report.recent.map((event: { source: string }) => event.source))].sort(), ["claude", "codex"])
+})
 
 test("replays skill-sampling v2 cursors once without changing events or losing missing logs", async t => {
   const { DatabaseSync } = await import("node:sqlite")

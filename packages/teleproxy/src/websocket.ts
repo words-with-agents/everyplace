@@ -36,6 +36,7 @@ export function upgradeResponses(
   })
 
   let pending = true
+  let drainingLimit = false
   const timer = setTimeout(() => {
     settle(504)
     upstream.destroy()
@@ -44,7 +45,7 @@ export function upgradeResponses(
     if (!pending) return
     pending = false
     clearTimeout(timer)
-    finish(status)
+    finish(drainingLimit ? 429 : status)
   }
   client.once("close", () => {
     if (pending) {
@@ -59,7 +60,9 @@ export function upgradeResponses(
       const body = new Response(Readable.toWeb(response) as ReadableStream<Uint8Array>, {
         status, headers: { "content-type": "application/json" },
       })
-      await discardLimitResponse(body, options.onLimit)
+      // Client cancellation, a reset or a deadline can interrupt the body, but the pool still needs the 429 for cooldown.
+      drainingLimit = true
+      await discardLimitResponse(body, options.onLimit, AbortSignal.timeout(Math.min(200, Math.max(1, Math.floor(timeoutMs / 2)))))
     }
     response.destroy()
     settle(status >= 400 && status < 600 ? status : 502)

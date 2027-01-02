@@ -4,12 +4,26 @@ import * as v from "valibot"
 import { readPreferenceName } from "../../shared/read-preference.ts"
 import { everyplaceItems, everyplaceWorkspaces } from "../databases/default/everyplace.ts"
 import { history, historyUsage } from "../databases/default/history.ts"
-import { batchQueries, newId, type Db, type Item, type ItemInput } from "./everyplace.ts"
+import { batchQueries, nameInUse, newId, ownWorkspaceQuery, type Db, type Item, type ItemInput } from "./everyplace.ts"
 import { saveItemsBatchInput } from "./everyplace-schemas.ts"
 import { guardedItemHistoryInsert, historyId, OWNER, type Actor } from "./history.ts"
 import { skillActions } from "./skill-authorship.ts"
 
 export const ITEMS_BATCH_CHUNK_SIZE = 25
+
+export async function getImportItemBodies(db: Db, userId: string, workspaceId: string, ids: string[]) {
+  const rows = await db.select({
+    id: everyplaceItems.id,
+    version: everyplaceItems.version,
+    body: everyplaceItems.body,
+  }).from(everyplaceItems).where(and(
+    inArray(everyplaceItems.workspaceId, ownWorkspaceQuery(db, userId, workspaceId)),
+    inArray(everyplaceItems.kind, ["skill", "instruction"]),
+    inArray(everyplaceItems.id, ids),
+  ))
+  if (rows.length !== ids.length) throw new HTTPError({ status: 404, message: "Some library items could not be found." })
+  return rows
+}
 
 export type ItemsBatchEntryResult =
   | { ok: true; item: Item }
@@ -123,13 +137,15 @@ function extractRevision(batchResult: unknown): number | undefined {
 }
 
 /**
- * Mirrors `keepInstructionsOffStatement` in `server/utils/everyplace.ts`, guarded by `EXISTS` on the
- * inserted item id so an ignored duplicate insert never causes a foreign-key violation.
+ * Mirrors `keepInstructionsOffStatement` in `server/utils/everyplace.ts`, for a run of new instructions.
+ * They all inherit the same agents, so those are read once. Joining the saved items skips the ids
+ * whose insert hit a name conflict, which would otherwise violate the foreign key.
  */
-function guardedKeepInstructionsOff(db: Db, workspaceId: string, itemId: string) {
+function guardedKeepInstructionsOff(db: Db, workspaceId: string, itemIds: string[]) {
+  const ids = JSON.stringify(itemIds)
   const off = sql`
     WITH instructions AS (
-      SELECT id, opt_in FROM ${everyplaceItems} WHERE workspace_id = ${workspaceId} AND kind = 'instruction' AND id <> ${itemId}
+      SELECT id, opt_in FROM ${everyplaceItems} WHERE workspace_id = ${workspaceId} AND kind = 'instruction' AND id NOT IN (SELECT value FROM json_each(${ids}))
     ), shared_count AS (SELECT count(*) AS total FROM instructions WHERE NOT opt_in)
     SELECT exclusions.machine_id, exclusions.agent FROM skill_exclusions AS exclusions
       JOIN instructions ON instructions.id = exclusions.item_id CROSS JOIN shared_count
@@ -137,8 +153,8 @@ function guardedKeepInstructionsOff(db: Db, workspaceId: string, itemId: string)
     GROUP BY exclusions.machine_id, exclusions.agent, shared_count.total
     HAVING shared_count.total = 0 OR count(*) = shared_count.total`
   return () => db.run(sql`INSERT OR IGNORE INTO skill_exclusions (machine_id, item_id, agent)
-    SELECT machine_id, ${itemId}, agent FROM (${off})
-    WHERE EXISTS (SELECT 1 FROM ${everyplaceItems} WHERE id = ${itemId})`)
+    SELECT machine_id, created.id, agent FROM (${off}) CROSS JOIN ${everyplaceItems} AS created
+    WHERE created.id IN (SELECT value FROM json_each(${ids}))`)
 }
 
 /**
@@ -203,6 +219,11 @@ export async function saveItemsBatch(
     const statements: (() => unknown)[] = []
     const itemResultPositions: { entry: ExecutableEntry; pos: number; isUpdate: boolean }[] = []
     const histIds: string[] = []
+    let newInstructions: string[] = []
+    const keepNewInstructionsOff = () => {
+      if (newInstructions.length > 0) statements.push(guardedKeepInstructionsOff(db, workspaceId, newInstructions))
+      newInstructions = []
+    }
 
     for (const entry of chunk) {
       const { item } = entry
@@ -239,10 +260,10 @@ export async function saveItemsBatch(
           workspaceId, type: "item.created", subject: `item:${id}`, label: item.name,
           data: { kind: item.kind, version: 1 },
         }, by, now, histId))
-        if (item.kind === "instruction") {
-          statements.push(guardedKeepInstructionsOff(db, workspaceId, id))
-        }
+        if (item.kind === "instruction") newInstructions.push(id)
       } else {
+        // An update can turn an item into an instruction or back, which changes what new ones inherit.
+        keepNewInstructionsOff()
         const itemId = item.id
         const prevVersion = item.version!
         const nextVersion = prevVersion + 1
@@ -278,6 +299,8 @@ export async function saveItemsBatch(
       }
     }
 
+    keepNewInstructionsOff()
+
     // Aggregate history_usage once per chunk from only the history rows that actually passed changes() > 0.
     const histIdParams = sql.join(histIds.map(id => sql`${id}`), sql`, `)
     statements.push(() =>
@@ -309,7 +332,7 @@ export async function saveItemsBatch(
         results[entry.index] = {
           ok: false,
           status: 409,
-          message: `This profile already has a ${entry.item.kind} named ${entry.item.name}.`,
+          message: nameInUse(entry.item),
         }
       } else {
         failedUpdates.push(entry)
@@ -347,7 +370,7 @@ export async function saveItemsBatch(
           results[entry.index] = {
             ok: false,
             status: 409,
-            message: `This profile already has a ${entry.item.kind} named ${entry.item.name}.`,
+            message: nameInUse(entry.item),
           }
         }
       }

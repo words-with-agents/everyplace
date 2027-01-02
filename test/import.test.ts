@@ -1,9 +1,10 @@
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
+import { createRequire } from "node:module"
 import { test } from "node:test"
 import { gzipSync } from "node:zlib"
 import { createTar, parseTar } from "nanotar"
-import { importIndex, indexCandidates, saveSkillBatch } from "../app/utils/skill-import.ts"
+import { importFailure, importIndex, importSkills, indexCandidates, saveSkillBatch } from "../app/utils/skill-import.ts"
 import { formatSource, ImportError, LIMITS, parseSource, readLimited, skillsInArchive, untar } from "../shared/skill-import.ts"
 import { importGithub, importNpm } from "../server/utils/skill-sources.ts"
 
@@ -94,7 +95,7 @@ test("GitHub imports read one codeload tarball and narrow to the path", async ()
     const skills = await importGithub(parseSource("github:o/repo/skills#release/v1") as never)
     assert.deepEqual(skills.map((s) => [s.name, s.source]), [["a", "github:o/repo/skills/a#release/v1"]])
     assert.deepEqual(calls.map((c) => c.url), ["https://codeload.github.com/o/repo/tar.gz/release/v1"])
-    assert.equal(calls[0]?.init?.redirect, "error")
+    assert.equal(calls[0]?.init?.redirect, "manual")
     assert.equal(new Headers(calls[0]?.init?.headers).has("authorization"), false)
     await assert.rejects(importGithub(parseSource("github:o/missing") as never), { status: 404 })
   } finally {
@@ -436,4 +437,18 @@ test("saveSkillBatch saves with bounded concurrency 6 and preserves failed count
     throw new Error("nope")
   })
   assert.deepEqual(allFailed, { failed: 3, last: undefined })
+})
+
+test("an import that cannot reach Everyplace does not blame the source", async t => {
+  const { ofetch } = await import(createRequire(import.meta.resolve("nuxt")).resolve("ofetch"))
+  let answer = () => Promise.reject<Response>(new TypeError("fetch failed"))
+  t.mock.method(globalThis, "fetch", () => answer())
+  t.after(() => { delete (globalThis as { $fetch?: unknown }).$fetch })
+  Object.assign(globalThis, { $fetch: (path: string, options: object) => ofetch(new URL(path, "https://everyplace.test").href, { ...options, retry: 0 }) })
+  const shown = () => importSkills("github:owner/repo").then(() => assert.fail("the import should fail"), importFailure)
+  assert.equal(await shown(), "Everyplace can’t be reached. Check your connection and try again.")
+  answer = async () => new Response("<h1>Bad gateway</h1>", { status: 502 })
+  assert.equal(await shown(), "That didn’t work. Try again.")
+  answer = async () => Response.json({ message: "No repository there." }, { status: 404 })
+  assert.equal(await shown(), "No repository there.")
 })

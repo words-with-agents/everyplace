@@ -7,11 +7,10 @@ import { isRecord } from "./files.mjs"
 import { parse as parseToml } from "smol-toml"
 import { listedRequests, requestsFile } from "./access-requests.mjs"
 import { locations } from "./agent-files.mjs"
+import { SERVER } from "./connection-state.mjs"
 import { checkSeparate, checkWriteGrant, editGrants, gatewayGrants as readGrants, grantRows, grantsFile, isToolPath } from "./gateway-grants.mjs"
 
 const USAGE = "Run everyplace connections add <name> [--as <key>] [--client-id <id> [--client-secret-file <file>] | --client-from <key>], login <key> [--access metadata|read] [--write <tool>]... [--scopes <a,b>], grant|revoke <key> (<tool>... | --reads), grant <key>.<tool> --write --match ('<json>' | any) [--destructive], revoke <key>.<tool> --write, grants [import -- <gateway flags>], or requests [--clear]."
-// Wider than the keys `add` makes, so a name registered by hand can still be signed in, granted and revoked.
-const SERVER = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/
 
 export const codexHome = (env, cwd = process.cwd()) => locations("codex", env.HOME || homedir(), env, cwd).home
 
@@ -30,7 +29,7 @@ export function codexServers(home) {
 /** `mcp_servers` from config.toml text. The parser's message quotes the file, which may hold a client secret. */
 export function serversIn(text) {
   try {
-    return parseToml(text).mcp_servers ?? {}
+    return parseToml(text, { integersAsBigInt: "asNeeded" }).mcp_servers ?? {}
   } catch {
     throw new Error("config.toml in the Codex home is not valid TOML. Fix it and try again.")
   }

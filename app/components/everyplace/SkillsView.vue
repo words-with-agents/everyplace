@@ -29,7 +29,9 @@ const props = defineProps<{ workspace: WorkspaceDetail; adding: boolean; itemId?
 const emit = defineEmits<{ refresh: []; go: [view: "skills" | "add-skill"]; created: [itemId: string]; hydrated: [itemId: string, version: number, files: Record<string, string> | undefined, body: string] }>()
 const intro = { icon: "i-mingcute-book-6-line", text: "Write a skill or import one from GitHub, npm or a skill index." }
 
-const hydratedItems = shallowRef(new Map<string, { body: string; files?: Record<string, string> }>())
+type HydratedItem = Pick<Item, "body" | "files">
+type Skill = Item & { description: string; design: boolean; group: ReturnType<typeof skillSource> }
+const hydratedItems = shallowRef(new Map<string, HydratedItem>())
 const loadingItemKey = ref<string | null>(null)
 const loadItemError = ref<string | null>(null)
 const inFlightItems = new Map<string, Promise<void>>()
@@ -49,23 +51,29 @@ watch(items, current => {
   const keys = new Set(current.map(itemCacheKey))
   hydratedItems.value = new Map([...hydratedItems.value].filter(([key]) => keys.has(key)))
 })
+// A poll replaces only the items that changed, so the others keep their skill and row objects.
+const enriched = new WeakMap<Item, { cached?: HydratedItem; skill: Skill }>()
+function enrich(item: Item, cached?: HydratedItem): Skill {
+  const known = enriched.get(item)
+  if (known && known.cached === cached) return known.skill
+  const files = item.files ?? cached?.files
+  const hasBody = !item.bodyDeferred || cached !== undefined
+  const body = !item.bodyDeferred ? item.body : (cached?.body ?? item.body)
+  const skill = {
+    ...item,
+    body,
+    ...(hasBody ? { bodyDeferred: false } : {}),
+    ...(files !== undefined && { files }),
+    description: skillFields(body).description,
+    design: hasDesignFile(files ? { files } : item),
+    group: skillSource(item),
+  }
+  enriched.set(item, { cached, skill })
+  return skill
+}
 const skills = computed(() => items.value
   .filter(item => item.kind === "skill")
-  .map(item => {
-    const cached = hydratedItems.value.get(itemCacheKey(item))
-    const files = item.files ?? cached?.files
-    const hasBody = !item.bodyDeferred || cached !== undefined
-    const body = !item.bodyDeferred ? item.body : (cached?.body ?? item.body)
-    return {
-      ...item,
-      body,
-      ...(hasBody ? { bodyDeferred: false } : {}),
-      ...(files !== undefined && { files }),
-      description: skillFields(body).description,
-      design: hasDesignFile(files ? { files } : item),
-      group: skillSource(item),
-    }
-  })
+  .map(item => enrich(item, hydratedItems.value.get(itemCacheKey(item))))
   .sort((a, b) => collator.compare(a.name, b.name)))
 const selection = ref<string | null>()
 const selectedId = computed(() => selection.value === undefined ? props.itemId : selection.value)
@@ -121,9 +129,9 @@ async function ensureItem(skill: { id: string; version: number; bodyDeferred?: b
         hydratedItems.value = next
         emit("hydrated", fetched.id, fetched.version, files, fetched.body)
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (selected.value && itemCacheKey(selected.value) === key) {
-          loadItemError.value = "Couldn't load skill content. Try again."
+          loadItemError.value = `Couldn't load skill content. ${problemText(error)}`
         }
       })
       .finally(() => {
@@ -221,17 +229,18 @@ function sortBy(key: SortKey) {
   descending.value = key === sort.value ? !descending.value : key !== "name"
   sort.value = key
 }
+const buildRow = (skill: Skill, calls?: number, errors?: number) => ({ skill, items: [skill], calls, errors, tokens: estimateTokens(itemBodyLength(skill)) })
+const skillRows = new WeakMap<Skill, ReturnType<typeof buildRow>>()
+function skillRow(skill: Skill, calls?: number, errors?: number) {
+  let row = skillRows.get(skill)
+  if (!row || row.calls !== calls || row.errors !== errors) skillRows.set(skill, row = buildRow(skill, calls, errors))
+  return row
+}
 const rows = computed(() => {
   const hasRows = data.value?.hasRows ?? false
   const list = skills.value.map(skill => {
     const entry = usage.value.get(skill.name)
-    return {
-      skill,
-      items: [skill],
-      calls: entry?.calls ?? (hasRows ? 0 : undefined),
-      errors: entry?.errors ?? (hasRows ? 0 : undefined),
-      tokens: estimateTokens(itemBodyLength(skill)),
-    }
+    return skillRow(skill, entry?.calls ?? (hasRows ? 0 : undefined), entry?.errors ?? (hasRows ? 0 : undefined))
   }).filter(row => {
     if (filter.value === "designs") return row.skill.design
     if (summaryEmpty.value || filter.value === "all") return true
@@ -244,6 +253,17 @@ const rows = computed(() => {
     return descending.value ? -comparison : comparison
   })
 })
+const rowLimit = 25
+const showAll = ref(false)
+watch(filter, () => { showAll.value = false })
+const visibleRows = computed(() => showAll.value ? rows.value : rows.value.slice(0, rowLimit))
+const list = useTemplateRef("list")
+async function showMore() {
+  showAll.value = true
+  await nextTick()
+  // The button that had the focus is gone, so continue at the first new row.
+  list.value?.querySelectorAll<HTMLElement>("tbody th button")[rowLimit]?.focus()
+}
 
 function created(item: Item) {
   emit("created", item.id)
@@ -267,7 +287,7 @@ function deleted() {
   <div v-else class="explorer">
     <aside class="explorer-list" :class="selected && 'max-lg:hidden'" aria-label="Skill list">
       <div class="explorer-bar">
-        <NuxtLink :to="'/plugins?workspace=' + encodeURIComponent(workspace.id)" class="truncate text-muted hover:underline">Plugins</NuxtLink>
+        <NuxtLink :to="'/plugins?workspace=' + encodeURIComponent(workspace.id)" class="truncate text-muted hover:underline">Library</NuxtLink>
         <span aria-hidden="true" class="text-dimmed max-lg:hidden">/</span>
         <h1 tabindex="-1" class="font-semibold">Skills</h1>
         <UiTooltip v-slot="{ trigger }" text="Add skill">
@@ -333,12 +353,12 @@ function deleted() {
       <template v-else-if="attachmentOpen">
         <div class="explorer-bar"><button type="button" @click="file = ''">{{ selected.name }}</button> / <span class="truncate">{{ file }}</span></div>
         <pre v-if="attachment !== undefined" class="mt-4 text-sm whitespace-pre-wrap wrap-anywhere">{{ attachment }}</pre>
-        <LoadError v-else-if="loadItemError" class="mt-4" title="File unavailable" label="Retry" @retry="retryItem()" />
+        <LoadError v-else-if="loadItemError" :description="loadItemError ?? undefined" class="mt-4" title="File unavailable" label="Retry" @retry="retryItem()" />
         <p v-else role="status" class="mt-4 text-sm text-muted">Loading file…</p>
       </template>
       <ItemEditor v-if="editorMounted" v-show="skillOpen" ref="editor" :item="selected" :update-version="updates.get(selected.id)" :workspace="workspace" :loading="itemPending" :error="loadItemError" @saved="emit('refresh')" @deleted="deleted" @refresh="emit('refresh')" @retry="retryItem()" />
     </div>
-    <section v-else class="explorer-panel">
+    <section v-else ref="list" class="explorer-panel">
       <div class="my-4 flex flex-wrap items-center justify-between gap-2">
         <h2 class="font-semibold">{{ rows.length }} {{ rows.length === 1 ? 'skill' : 'skills' }}</h2>
         <select v-if="!summaryEmpty || hasDesigns" v-model="filter" aria-label="Filter skills" class="min-h-10 rounded-md border border-default bg-default px-2 py-1 text-sm">
@@ -350,7 +370,7 @@ function deleted() {
           </template>
         </select>
       </div>
-      <AgentMatrix v-model:activity-only="activityOnly" :rows="rows" :workspace="workspace" :row-key="rowKey" :row-name="rowName" noun="skill" row-label="Skill" :sort="sort === 'name' ? (descending ? 'descending' : 'ascending') : undefined" @refresh="emit('refresh')">
+      <AgentMatrix v-model:activity-only="activityOnly" :rows="visibleRows" :workspace="workspace" :row-key="rowKey" :row-name="rowName" noun="skill" row-label="Skill" :sort="sort === 'name' ? (descending ? 'descending' : 'ascending') : undefined" @refresh="emit('refresh')">
         <template #corner>
           <button type="button" class="cursor-pointer hover:text-default" @click="sortBy('name')">
             Skill<UiIcon v-if="sort === 'name'" :name="descending ? 'i-lucide-arrow-down' : 'i-lucide-arrow-up'" />
@@ -384,6 +404,7 @@ function deleted() {
           <td class="px-1 text-right tabular-nums">{{ row.tokens }}</td>
         </template>
       </AgentMatrix>
+      <UiButton v-if="visibleRows.length < rows.length" class="mt-2" variant="ghost" icon="i-lucide-chevron-down" :label="`Show ${rows.length - rowLimit} more`" @click="showMore" />
       <p v-if="!rows.length" class="py-4 text-sm text-muted">No matching skills. <button class="underline" @click="filter = 'all'">Show all skills</button></p>
       <LoadError v-if="error" title="Skill usage unavailable" label="Retry usage" :loading="status === 'pending'" @retry="refreshUsage()" />
       <p v-else-if="!data || summaryEmpty" class="mt-4 text-xs text-muted" role="status">

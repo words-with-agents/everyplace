@@ -5,6 +5,14 @@ import { problemText } from "~/utils/services"
 const { service } = defineProps<{ service?: { id: string; name: string } }>()
 const mounted = useMounted()
 const open = ref(false)
+// The dialog loads on first use and then stays, so that it can close as usual.
+const dialogMounted = ref(false)
+const loadDialog = () => import("../ui/Modal.vue").catch(() => undefined)
+async function ask() {
+  if (!await loadDialog()) return
+  dialogMounted.value = true
+  open.value = true
+}
 const pending = ref(false)
 const failure = ref("")
 const result = ref<{ unconfirmed: string[]; failed: string[] }>()
@@ -31,8 +39,9 @@ async function disconnect() {
       <p v-if="result.failed.length">Still connected: {{ result.failed.join(", ") }}. Try again.</p>
       <a class="underline" href="/services">Your online services</a>
     </div>
-    <UiButton v-else :label="service ? 'Disconnect' : 'Disconnect all'" variant="outline" color="error" :disabled="!mounted" @click="open = true" />
-    <UiModal
+    <UiButton v-else :label="service ? 'Disconnect' : 'Disconnect all'" variant="outline" color="error" :disabled="!mounted" @pointerenter="loadDialog" @focus="loadDialog" @click="ask" />
+    <LazyUiModal
+      v-if="dialogMounted"
       v-model:open="open"
       :title="service ? `Disconnect ${service.name}?` : 'Disconnect all your services?'"
       :description="`Your assistant can’t use ${service ? 'it' : 'them'} any more, and requests that wait for you end. What it already did there stays.`"
@@ -45,6 +54,6 @@ async function disconnect() {
           <UiButton label="Disconnect" color="error" :loading="pending" @click="disconnect" />
         </div>
       </template>
-    </UiModal>
+    </LazyUiModal>
   </div>
 </template>

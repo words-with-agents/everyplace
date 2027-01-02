@@ -13,7 +13,7 @@ import { workspaceView, type View } from "../../shared/workspace-routes"
 import { resolvePromptItemId } from "../utils/action-prompt"
 import { hasNewRelease, latestRelease } from "../utils/releases"
 import { linkedTargetId, navigateWorkspace, openOrganizationRoute, openWorkspaceItem, replaceWithCreatedSkill, workspaceDestination } from "../utils/workspace-navigation"
-import type { CatalogApp } from "../utils/connection-catalog"
+import type { CatalogApp, CatalogSnapshot } from "../utils/connection-catalog"
 import type { ConnectionInventoryApp, ConnectionRow } from "../utils/connection-migration"
 import "./everyplace/workspace.css"
 import type { PaletteTarget } from "./everyplace/CommandPalette.vue"
@@ -477,7 +477,7 @@ function loadCatalog() {
   catalogFetch = (async () => {
     try {
       const mod = await loadCatalogModule()
-      const snapshot = await $fetch<CatalogApp[]>(`/executor-catalog.json?v=${mod.logoSpriteVersion}`)
+      const snapshot = await $fetch<CatalogSnapshot>(`/executor-catalog.v2.json?v=${mod.logoSpriteVersion}`)
       catalog.value = mod.connectionCatalog(snapshot)
       catalogStatus.value = "success"
     } catch {
@@ -512,8 +512,8 @@ const library = computed(() => [
 ].filter(permitted))
 const sections = computed(() => ([
   { view: "home", label: "Home", icon: "i-mingcute-home-3-line", count: 0 },
-  { view: "workflows", label: "Workflows", icon: "i-lucide-workflow", count: 0 },
-  { view: "plugins", label: "Plugins", icon: "i-mingcute-plugin-2-line", count: 0 },
+  { view: "workflows", label: "Templates", icon: "i-lucide-workflow", count: 0 },
+  { view: "plugins", label: "Library", icon: "i-mingcute-plugin-2-line", count: 0 },
 ] as const).filter(permitted))
 const machineCount = computed(() => workspace.value?.machines.length ?? 0)
 const modelRulesCount = computed(() => workspace.value?.modelRules?.length ?? 0)
@@ -525,19 +525,21 @@ const tools = computed(() => ([
   { view: "webhooks", label: "Webhooks", icon: "i-lucide-webhook", count: 0 },
 ] as const).filter(permitted))
 const shortcuts = useCookie<View[]>("everyplace-shortcuts", { default: () => [], maxAge: 365 * 24 * 60 * 60, sameSite: "lax" })
+// Clearing cookies in an open tab sets a cookie ref to null, without its default.
+const pinnedViews = computed(() => shortcuts.value ?? [])
 const more = ref(false)
 const privateGroups = computed(() => organization.value ? [] : [
-  [...sections.value, ...tools.value.filter(link => shortcuts.value.includes(link.view))],
-  tools.value.filter(link => !shortcuts.value.includes(link.view)),
+  [...sections.value, ...tools.value.filter(link => pinnedViews.value.includes(link.view))],
+  tools.value.filter(link => !pinnedViews.value.includes(link.view)),
 ])
 watch(view, page => {
   if (privateGroups.value[1]?.some(link => link.view === page)) more.value = true
 }, { immediate: true })
 async function toggleShortcut(page: View) {
-  if (shortcuts.value.includes(page)) {
+  if (pinnedViews.value.includes(page)) {
     more.value = true
-    shortcuts.value = shortcuts.value.filter(entry => entry !== page)
-  } else shortcuts.value = [...shortcuts.value, page]
+    shortcuts.value = pinnedViews.value.filter(entry => entry !== page)
+  } else shortcuts.value = [...pinnedViews.value, page]
   await nextTick()
   document.getElementById("pin-" + page)?.focus({ preventScroll: true })
 }
@@ -546,10 +548,10 @@ const activeSection = computed(() => view.value === "add-skill" || library.value
 const hasSidebar = computed(() => explorer.value || ["computers", "teleproxy", "guide"].includes(view.value))
 const singlePinned = useCookie("everyplace-pin", { default: () => true })
 const doublePinned = useCookie("everyplace-pin-sidebar", { default: () => false })
-const pinned = computed(() => hasSidebar.value ? doublePinned.value : singlePinned.value)
+const pinned = computed(() => hasSidebar.value ? doublePinned.value : singlePinned.value ?? true)
 function togglePin() {
   const preference = hasSidebar.value ? doublePinned : singlePinned
-  preference.value = !preference.value
+  preference.value = !pinned.value
   if (!preference.value) ensureRailMotion()
 }
 
@@ -672,7 +674,7 @@ watch(visible, (state, prev) => {
   if (canPollWorkspace.value && Date.now() - lastWorkspaceRefresh >= pollIntervalMs.value) pollWorkspace()
 })
 watch(canPollWorkspace, (active) => {
-  if (active) workspacePoll.resume()
+  if (active && !import.meta.server) workspacePoll.resume()
   else workspacePoll.pause()
 }, { immediate: true })
 
@@ -895,7 +897,7 @@ const accountMenu = computed(() => [
               <a v-bind="attrs" :href="href(link.view)" @click.exact.prevent="go(link.view)"><component :is="() => children" /></a>
             </template>
           </PrimitiveRailItem>
-          <UiButton v-if="index || shortcuts.includes(link.view)" :id="'pin-' + link.view" variant="ghost" size="sm"
+          <UiButton v-if="index || pinnedViews.includes(link.view)" :id="'pin-' + link.view" variant="ghost" size="sm"
             class="rail-shortcut absolute! top-1/2 right-0 -translate-y-1/2 pointer-fine:opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
             :icon="index ? 'i-lucide-pin' : 'i-lucide-pin-off'" :aria-label="(index ? 'Pin ' : 'Unpin ') + link.label" @click.stop="toggleShortcut(link.view)" />
         </div>
@@ -995,7 +997,7 @@ const accountMenu = computed(() => [
             <button type="button" class="truncate hover:text-default" @click="followBreadcrumb('home')">{{ current.name }}</button>
             <template v-if="activeSection === 'plugins'">
               <UiIcon name="i-mingcute-right-line" />
-              <button type="button" class="hover:text-default" @click="followBreadcrumb('plugins')">Plugins</button>
+              <button type="button" class="hover:text-default" @click="followBreadcrumb('plugins')">Library</button>
             </template>
             <template v-if="view === 'add-skill'">
               <UiIcon name="i-mingcute-right-line" />
@@ -1027,8 +1029,8 @@ const accountMenu = computed(() => [
           <HomeView v-else-if="view === 'home'" @start="startWorkflow" :key="`h-${workspace.id}`" :workspace="workspace" :views="user.views" @go="go" @computer="openComputer" @sessions="openSessions" @actions="openActions" @account="openAccount" @refresh="refresh" />
           <WorkflowsView v-else-if="view === 'workflows'" :key="workspace.id" :workspace="workspace" @start="startWorkflow" />
           <Guide v-else-if="view === 'guide'" embedded />
-          <PluginsView v-else-if="view === 'plugins'" :key="workspace.id" :workspace="workspace" :rows="rows" :views="user.views"
-            :inventory="inventory" :catalog="catalog" :catalog-status="catalogStatus" @load-catalog="loadCatalog()" @refresh="refresh"
+          <PluginsView v-else-if="view === 'plugins'" :key="workspace.id" :workspace="workspace" :views="user.views"
+            :catalog="catalog" :catalog-status="catalogStatus" @load-catalog="loadCatalog()" @refresh="refresh"
             @add="next => createActions.find(action => action.view === next)?.onSelect()" />
           <SkillsView
             v-else-if="view === 'skills' || view === 'add-skill'"
@@ -1047,8 +1049,6 @@ const accountMenu = computed(() => [
             v-else-if="view === 'connections'" ref="connectionsView"
             :key="`c-${workspace.id}-${itemTargetKey}`"
             :workspace="workspace"
-            :inventory="inventory"
-            :rows="rows"
             :catalog="catalog"
             :catalog-status="catalogStatus"
             :item-id="itemId"

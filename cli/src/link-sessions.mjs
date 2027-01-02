@@ -1,13 +1,14 @@
-import { existsSync, readdirSync, realpathSync, watch } from "node:fs"
+import { readdirSync, realpathSync, statSync, watch } from "node:fs"
 import { open, readdir, readFile, stat } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
 import { createSource, listSourceSessions, readSourceSessionTail } from "@agntn/sessions"
 import { FleetlinkError } from "fleetlink"
 import { startSpan } from "fleetlink/trace"
 import { locations } from "./agent-files.mjs"
-import { antigravitySource, antigravitySummaries, readAntigravityHead } from "./antigravity-sessions.mjs"
+import { absent, antigravitySource, antigravitySummaries, readAntigravityHead } from "./antigravity-sessions.mjs"
 import { mapConcurrent } from "./map-concurrent.mjs"
 import { t3Threads } from "./t3-threads.mjs"
+import { claudePool } from "./files.mjs"
 
 // The agent sessions on this computer as `everyplace link serve` shows them to paired devices.
 
@@ -20,6 +21,7 @@ const TAIL_CACHE_MAX = 48
 const OLD_SUMMARY_MAX = 256
 const FULL_SWEEP_MS = 5 * 60_000 // periodic full re-stat catches >7d sessions resumed in place
 const FS_CONCURRENCY = 16
+const STAT_BATCH = 256 // stats between two turns of the event loop
 const HEAD_CHUNK = 64 * 1024
 const SCAN_CHUNK = 64 * 1024
 const GUARD_BYTES = 64
@@ -29,7 +31,6 @@ const TAIL_CHUNK_START = 256 * 1024
 const TAIL_CHUNK_MAX = 4 * 1024 * 1024
 const NEWLINE = 10
 const cut = (text, max) => (text.length > max ? text.slice(0, max - 1) + "…" : text)
-const absent = error => (error.code === "ENOENT" || error.code === "ENOTDIR" ? undefined : Promise.reject(error))
 const safeId = id => typeof id === "string" && id.length > 0 && !id.includes("/") && !id.includes("\\") && id !== "." && id !== ".."
 
 const lineSources = new Map()
@@ -40,6 +41,31 @@ function lineSource(tool) {
     lineSources.set(tool, source)
   }
   return source
+}
+
+// Keep the refresh for the whole lookup, including later batches of ids.
+function oncePerTool(toolFiles, tool, load) {
+  let pending = toolFiles?.get(tool)
+  if (!pending) {
+    pending = load()
+    toolFiles?.set(tool, pending)
+  }
+  return pending
+}
+
+/** Stats every path in order, undefined for an absent one. A sweep of thousands costs far less CPU this way than through the thread pool. */
+async function statAll(paths, skipped) {
+  const missing = absent(skipped)
+  const stats = []
+  for (const path of paths) {
+    try {
+      stats.push(statSync(path))
+    } catch (error) {
+      stats.push(missing(error))
+    }
+    if (stats.length % STAT_BATCH === 0) await new Promise(resolve => setImmediate(resolve))
+  }
+  return stats
 }
 
 /**
@@ -60,12 +86,12 @@ export function createClaudeFiles(projectsDirs, { fullSweepMs = FULL_SWEEP_MS, c
     }
   }
 
-  async function refreshDirs(now) {
+  async function refreshDirs(now, skipped) {
     const projDirs = []
     const rootFiles = []
 
     const roots = await mapConcurrent(projectsDirs, FS_CONCURRENCY, async root => {
-      const entries = await readdir(root, { withFileTypes: true }).catch(absent)
+      const entries = await readdir(root, { withFileTypes: true }).catch(absent(skipped))
       return [root, entries ?? []]
     })
     for (const [root, entries] of roots) {
@@ -88,7 +114,7 @@ export function createClaudeFiles(projectsDirs, { fullSweepMs = FULL_SWEEP_MS, c
       }
     }
 
-    const dirStats = await mapConcurrent(projDirs, FS_CONCURRENCY, dir => stat(dir).catch(absent))
+    const dirStats = await statAll(projDirs, skipped)
     const dirsToRead = []
     for (let i = 0; i < projDirs.length; i++) {
       const dir = projDirs[i]
@@ -111,7 +137,7 @@ export function createClaudeFiles(projectsDirs, { fullSweepMs = FULL_SWEEP_MS, c
 
     if (dirsToRead.length > 0) {
       await mapConcurrent(dirsToRead, FS_CONCURRENCY, async ({ dir, ds, prev }) => {
-        const names = await readdir(dir).catch(absent)
+        const names = await readdir(dir).catch(absent(skipped))
         if (!names) {
           if (prev) dropFromIndex(dir, prev.keys())
           dirCache.delete(dir)
@@ -139,10 +165,10 @@ export function createClaudeFiles(projectsDirs, { fullSweepMs = FULL_SWEEP_MS, c
     return rootFiles
   }
 
-  async function files({ since } = {}) {
+  async function files({ since, skipped } = {}) {
     const now = clock()
     const fullSweep = since === undefined || now - lastFullSweep >= fullSweepMs
-    const rootFiles = await refreshDirs(now)
+    const rootFiles = await refreshDirs(now, skipped)
 
     const toStat = []
     for (const [dir, cached] of dirCache) {
@@ -150,10 +176,8 @@ export function createClaudeFiles(projectsDirs, { fullSweepMs = FULL_SWEEP_MS, c
         if (fullSweep || !info || info.mtime >= since) toStat.push([dir, cached.files, name, join(dir, name)])
       }
     }
-    const [fileStats, rootStats] = await Promise.all([
-      mapConcurrent(toStat, FS_CONCURRENCY, ([, , , path]) => stat(path).catch(absent)),
-      rootFiles.length ? mapConcurrent(rootFiles, FS_CONCURRENCY, path => stat(path).catch(absent)) : [],
-    ])
+    const fileStats = await statAll(toStat.map(([, , , path]) => path), skipped)
+    const rootStats = await statAll(rootFiles, skipped)
     for (let i = 0; i < toStat.length; i++) {
       const [dir, map, name, path] = toStat[i]
       const info = fileStats[i]
@@ -186,10 +210,10 @@ export function createClaudeFiles(projectsDirs, { fullSweepMs = FULL_SWEEP_MS, c
     return out.sort((a, b) => a.mtime - b.mtime)
   }
 
-  files.locate = async function locate(sessionId) {
+  files.locate = async function locate(sessionId, toolFiles) {
     if (!safeId(sessionId)) return undefined
     const check = async (path) => {
-      const info = await stat(path).catch(absent)
+      const info = await stat(path).catch(absent())
       if (!info?.isFile()) {
         if (byId.get(sessionId) === path) byId.delete(sessionId)
         const cached = dirCache.get(dirname(path))
@@ -206,7 +230,7 @@ export function createClaudeFiles(projectsDirs, { fullSweepMs = FULL_SWEEP_MS, c
       const found = await check(hit)
       if (found) return found
     }
-    await refreshDirs(Date.now())
+    await oncePerTool(toolFiles, "claude", () => refreshDirs(Date.now()))
     const after = byId.get(sessionId)
     return after ? check(after) : undefined
   }
@@ -280,7 +304,7 @@ export function createCodexFiles(sessionsDirs, { fullSweepMs = FULL_SWEEP_MS, cl
     }
   }
 
-  async function syncTree(now, skipBefore) {
+  async function syncTree(now, skipBefore, skipped) {
     const seenDirs = new Set()
     const markSubtree = (dir) => {
       if (seenDirs.has(dir)) return
@@ -303,7 +327,7 @@ export function createCodexFiles(sessionsDirs, { fullSweepMs = FULL_SWEEP_MS, cl
       }
       if (toCheck.length === 0) break
 
-      const stats = await mapConcurrent(toCheck, FS_CONCURRENCY, node => stat(node.dir).catch(absent))
+      const stats = await statAll(toCheck.map(node => node.dir), skipped)
       const toRead = []
       const nextLevel = []
       for (let i = 0; i < toCheck.length; i++) {
@@ -333,7 +357,7 @@ export function createCodexFiles(sessionsDirs, { fullSweepMs = FULL_SWEEP_MS, cl
 
       if (toRead.length > 0) {
         const readSubdirs = await mapConcurrent(toRead, FS_CONCURRENCY, async ({ node, ds, prev }) => {
-          const entries = await readdir(node.dir, { withFileTypes: true }).catch(absent)
+          const entries = await readdir(node.dir, { withFileTypes: true }).catch(absent(skipped))
           if (!entries) {
             if (prev) dropDirIndex(node.dir, prev)
             dirCache.delete(node.dir)
@@ -403,10 +427,10 @@ export function createCodexFiles(sessionsDirs, { fullSweepMs = FULL_SWEEP_MS, cl
     }
   }
 
-  async function files({ since } = {}) {
+  async function files({ since, skipped } = {}) {
     const now = clock()
     const fullSweep = since === undefined || now - lastFullSweep >= fullSweepMs
-    await syncTree(now, !fullSweep && since !== undefined ? since - DAY : undefined)
+    await syncTree(now, !fullSweep && since !== undefined ? since - DAY : undefined, skipped)
 
     const toStat = []
     for (const [dir, cached] of dirCache) {
@@ -416,7 +440,7 @@ export function createCodexFiles(sessionsDirs, { fullSweepMs = FULL_SWEEP_MS, cl
         }
       }
     }
-    const fileStats = await mapConcurrent(toStat, FS_CONCURRENCY, ([, , , path]) => stat(path).catch(absent))
+    const fileStats = await statAll(toStat.map(([, , , path]) => path), skipped)
     for (let i = 0; i < toStat.length; i++) {
       const [, map, name, path, info] = toStat[i]
       const st = fileStats[i]
@@ -441,10 +465,10 @@ export function createCodexFiles(sessionsDirs, { fullSweepMs = FULL_SWEEP_MS, cl
     return out.sort((a, b) => a.mtime - b.mtime)
   }
 
-  files.locate = async function locate(sessionId) {
+  files.locate = async function locate(sessionId, toolFiles) {
     if (!safeId(sessionId)) return undefined
     const check = async (path) => {
-      const info = await stat(path).catch(absent)
+      const info = await stat(path).catch(absent())
       if (!info?.isFile()) {
         if (byId.get(sessionId) === path) byId.delete(sessionId)
         dirCache.get(dirname(path))?.files.delete(basename(path))
@@ -461,7 +485,7 @@ export function createCodexFiles(sessionsDirs, { fullSweepMs = FULL_SWEEP_MS, cl
       const found = await check(hit)
       if (found) return found
     }
-    await syncTree(Date.now(), undefined)
+    await oncePerTool(toolFiles, "codex", () => syncTree(Date.now()))
     const after = byId.get(sessionId)
     return after ? check(after) : undefined
   }
@@ -766,21 +790,24 @@ function summarySignature({ tool, file }) {
   return typeof file.size === "number" && typeof file.mtime === "number" ? `${file.size}:${file.mtime}` : null
 }
 
-async function readTail({ tool, source, path, native, file }, limit, counts, tailCache) {
+const versionFields = ["dev", "ino", "size", "mtimeNs", "ctimeNs"]
+const sameVersion = (info, other) => other && versionFields.every(key => info[key] === other[key])
+const transcriptVersion = path => stat(path, { bigint: true }).catch(() => undefined)
+
+async function readTail(found, limit, reads) {
+  const { tool, source, path, native } = found
   if (tool === "antigravity" && typeof source.tail === "function") {
     const read = await source.tail(path, limit)
     return read && { total: read.total, messages: read.messages.map(shapeMessage) }
   }
-  const version = () => stat(path, { bigint: true }).catch(() => undefined)
-  const info = await version()
+  const { tailCache, pending } = reads
+  const info = await transcriptVersion(path)
   if (!info) {
     tailCache.delete(path)
     return undefined
   }
-  const settled = settledStat(info)
-  const matches = other => other && ["dev", "ino", "size", "mtimeNs", "ctimeNs"].every(key => info[key] === other[key])
   const cachedTail = tailCache.get(path)
-  if (matches(cachedTail?.info)) {
+  if (sameVersion(info, cachedTail?.info)) {
     if (cachedTail.limit >= limit) {
       setLru(tailCache, path, cachedTail, TAIL_CACHE_MAX)
       return { total: cachedTail.total, messages: structuredClone(cachedTail.shapedMessages.slice(-limit)) }
@@ -789,6 +816,21 @@ async function readTail({ tool, source, path, native, file }, limit, counts, tai
     tailCache.delete(path)
   }
 
+  const key = JSON.stringify([tool, native, path, limit, ...versionFields.map(field => String(info[field]))])
+  const shared = pending.get(key)
+  if (shared) return structuredClone(await shared)
+  const read = readTranscript(found, limit, reads, info)
+  pending.set(key, read)
+  try {
+    return await read
+  } finally {
+    pending.delete(key)
+  }
+}
+
+async function readTranscript({ tool, source, path, native, file }, limit, { counts, tailCache }, info) {
+  const settled = settledStat(info)
+  const isCurrent = async () => sameVersion(info, await transcriptVersion(path))
   const finish = (total, rawMessages, unchanged) => {
     const shaped = rawMessages.map(shapeMessage)
     if (settled && unchanged) {
@@ -800,7 +842,7 @@ async function readTail({ tool, source, path, native, file }, limit, counts, tai
   const full = () => readSourceSessionTail(near(tool, file ?? { path, sessionId: native }), native, { limit })
   if ((tool !== "claude" && tool !== "codex") || !path.endsWith(".jsonl")) {
     const read = await full()
-    return read && finish(read.total, read.messages, matches(await version()))
+    return read && finish(read.total, read.messages, await isCurrent())
   }
 
   const parserSource = typeof source?.lines === "function" ? source : lineSource(tool)
@@ -808,9 +850,9 @@ async function readTail({ tool, source, path, native, file }, limit, counts, tai
   const mtime = Number(info.mtimeNs) / 1e6
   const cached = counts.get(path)
 
-  if (matches(cached?.info)) {
+  if (sameVersion(info, cached?.info)) {
     const tail = await readJsonlTail(tool, parserSource, path, { limit, endOffset: size, mtime })
-    if (matches(await version())) {
+    if (await isCurrent()) {
       setLru(counts, path, cached, 200)
       return finish(cached.total, tail.messages, true)
     }
@@ -846,7 +888,7 @@ async function readTail({ tool, source, path, native, file }, limit, counts, tai
         const messages = delta.messages.length >= limit
           ? delta.messages.slice(-limit)
           : (await readJsonlTail(tool, parserSource, path, { limit, endOffset: size, mtime })).messages
-        if (matches(await version())) {
+        if (await isCurrent()) {
           setLru(counts, path, {
             info,
             endOffset: delta.endOffset,
@@ -870,7 +912,7 @@ async function readTail({ tool, source, path, native, file }, limit, counts, tai
   try {
     fh = await open(path, "r")
     const scanned = await scanJsonlHandle(fh, parserSource, path, { start: 0, end: size, mtime, native, limit })
-    const unchanged = matches(await version())
+    const unchanged = await isCurrent()
     if (info.size > TAIL_CHUNK_START && unchanged) {
       setLru(counts, path, {
         info,
@@ -969,26 +1011,44 @@ export function createDirWatcher(watchFn = watch) {
 }
 
 /** Every Claude Code `projects` folder: the home one and one per Teleproxy account, each listed once. */
-function claudeProjects(env, where) {
-  const accounts = join(poolDir(env, where), "claude")
+function claudeProjects(env, where, skipped) {
+  const accounts = join(claudePool(where.home, env), "claude")
   const home = locations("claude", where.home, env).home
-  const dirs = [join(home, "projects"), ...(existsSync(accounts) ? readdirSync(accounts).map(name => join(accounts, name, "projects")) : [])]
-  const projects = dirs.filter(dir => existsSync(dir)).map(dir => realpathSync(dir))
+  const dirs = [join(home, "projects")]
+  try {
+    for (const name of readdirSync(accounts)) dirs.push(join(accounts, name, "projects"))
+  } catch (error) {
+    absent(skipped)(error)
+  }
+  const projects = []
+  for (const dir of dirs) {
+    try {
+      projects.push(realpathSync(dir))
+    } catch (error) {
+      absent(skipped)(error)
+    }
+  }
   // An empty paths array would make the reader scan the process's own Claude profile.
   return projects.length ? [...new Set(projects)] : [join(home, "projects")]
 }
 
-/** The Teleproxy pool sits in `<data>/accounts` unless TELEPROXY_POOL_DIR moves it. */
-export const poolDir = (env, where) => env.TELEPROXY_POOL_DIR || join(where.data, "accounts")
-
 /** Where the transcripts live. */
 export function sessionSources(env, where) {
   const codexHome = locations("codex", where.home, env).home
-  const claudeDirs = claudeProjects(env, where)
+  const denied = []
+  const claudeDirs = claudeProjects(env, where, denied)
   const codexDirs = [join(codexHome, "sessions"), join(codexHome, "archived_sessions")]
   const claude = createSource("claude", { paths: claudeDirs })
   const claudeFiles = createClaudeFiles(claudeDirs)
-  claude.files = claudeFiles
+  claude.files = async options => {
+    if (denied.length) {
+      denied.length = 0
+      const roots = claudeProjects(env, where, denied)
+      claudeDirs.splice(0, claudeDirs.length, ...roots)
+      options?.skipped?.push(...denied)
+    }
+    return claudeFiles(options)
+  }
   claude.locate = claudeFiles.locate
   const codex = createSource("codex", { paths: codexDirs })
   const codexFiles = createCodexFiles(codexDirs)
@@ -1047,9 +1107,10 @@ async function readHead(tool, file, toolSource) {
 
 /**
  * First prompts and folders from the top of each file, through the library's own listing. Listing
- * whole sources reads every message of every active file, gigabytes on a busy computer.
+ * whole sources reads every message of every active file, gigabytes on a busy computer. A file that
+ * cannot be read is added to `skipped`.
  */
-async function heads(tool, files, toolSource) {
+async function heads(tool, files, toolSource, skipped) {
   if (files.length === 0) return []
   if (tool === "antigravity") {
     const byDir = new Map()
@@ -1081,7 +1142,7 @@ async function heads(tool, files, toolSource) {
       available: () => true,
       async *read() {
         for (const { file, context } of fallback) {
-          yield* readAntigravityHead(file.path, { context, limit: HEAD })
+          yield* readAntigravityHead(file.path, { context, limit: HEAD, skipped })
         }
       },
     }
@@ -1095,7 +1156,10 @@ async function heads(tool, files, toolSource) {
     async *read() {
       for (let i = 0; i < files.length; i += IO_CONCURRENCY) {
         const chunk = files.slice(i, i + IO_CONCURRENCY)
-        const batches = await Promise.all(chunk.map(file => readHead(tool, file, toolSource)))
+        const batches = await Promise.all(chunk.map(file => readHead(tool, file, toolSource).catch((error) => {
+          skipped.push(error)
+          return []
+        })))
         for (const batch of batches) yield* batch
       }
     },
@@ -1114,13 +1178,14 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
   const cache = { sessions: [], byId: new Map(), paths: new Map(), checkedAt: 0 }
   const summaries = new Map()
   const oldSummaries = new Map()
-  const counts = new Map()
-  const tailCache = new Map()
+  const reads = { counts: new Map(), tailCache: new Map(), pending: new Map() }
   let recent = new Map()
   let stamp
   let running
   let endedAt = 0 // the last refresh, failed ones too, so a broken source is not walked again on every read
   let listeners = 0
+  let untitled = [] // why the listed sessions without a title could not be read
+  let reported = "" // the last count and reasons in the log, so a check repeats them only when they change
   let owed = false // subscribers were answered from an old list, or a check failed, and have not heard from a check since
   let timer
   const watchers = new Map()
@@ -1133,11 +1198,20 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
     if (positions.size > POSITIONS) positions.delete(positions.keys().next().value)
   }
 
-  /** The newest session file per id, at most `perTool` per tool, touched within the window. */
+  /**
+   * The newest session file per id, at most `perTool` per tool, touched within the window. A tool that
+   * cannot be listed keeps the files it had, and `failures` says why. `skipped` holds the paths in it
+   * that this user cannot open.
+   */
   async function recentFiles() {
     const since = Date.now() - windowMs
     const entries = Object.entries(sources)
-    const lists = await Promise.all(entries.map(([, source]) => source.files({ since })))
+    const failures = []
+    const skipped = []
+    const lists = await Promise.all(entries.map(([tool, source]) => source.files({ since, skipped }).catch(error => {
+      failures.push(`${tool}: ${error.message}`)
+      return [...recent.values()].filter(file => file.tool === tool)
+    })))
     const found = new Map()
     for (let i = 0; i < entries.length; i++) {
       const [tool] = entries[i]
@@ -1150,14 +1224,30 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
         if (++kept === perTool) break
       }
     }
-    return found
+    return { found, failures, skipped }
+  }
+
+  /** T3's thread per native session id. While its database cannot be read, the ones already listed. */
+  function threadsOf(ids, failures) {
+    try {
+      return { threads: t3Threads(t3Dir, ids), unknown: false }
+    } catch (error) {
+      failures.push(`t3: ${error.message}`)
+      const threads = new Map(cache.sessions.filter(session => session.t3).map(session => [parseId(session.id).native, session.t3]))
+      return { threads, unknown: true }
+    }
+  }
+
+  function warnSkipped(skipped) {
+    logger.warn({ link: { event: "sessions_skipped", count: skipped.length, message: skipped.slice(0, 5).map(error => error.message).join("; ") } })
   }
 
   async function relist(threads) {
+    untitled = []
     const tools = Object.keys(sources)
     const listed = await Promise.all(tools.map(async tool => {
       const fresh = [...recent.values()].filter(file => file.tool === tool && !summaries.has(`${tool}:${file.sessionId}`))
-      return [tool, await heads(tool, fresh, sources[tool])]
+      return [tool, await heads(tool, fresh, sources[tool], untitled)]
     }))
     for (const [tool, sessions] of listed) {
       for (const session of sessions) summaries.set(`${tool}:${session.id}`, summary(session))
@@ -1176,23 +1266,32 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
     running ??= (async () => {
       const span = startSpan(recorder, { parent, hop: "handler", name: "sessions.refresh" })
       try {
-        recent = await recentFiles()
+        const { found, failures, skipped } = await recentFiles()
+        recent = found
         const files = [...recent.values()]
-        const threads = t3Threads(t3Dir, files.map(file => file.sessionId))
-        const next = JSON.stringify(files.map(file => [file.path, file.size, file.mtime, threads.get(file.sessionId)]))
+        const { threads, unknown } = threadsOf(files.map(file => file.sessionId), failures)
+        const next = JSON.stringify([unknown, files.map(file => [file.path, file.size, file.mtime, threads.get(file.sessionId)])])
         let changed = false
-        if (next !== stamp) {
-          changed = stamp !== undefined
+        const unread = untitled.length
+        if (next !== stamp || unread > 0) {
           await relist(threads)
+          cache.unknown = unknown
+          changed = stamp !== undefined && (next !== stamp || untitled.length < unread)
           stamp = next
           span.annotate({ relisted: true, sessions: cache.sessions.length })
         }
-        cache.checkedAt = Date.now()
-        if (changed || owed) {
-          owed = false
+        skipped.push(...untitled)
+        const report = skipped.map(error => error.message).join()
+        if (skipped.length > 0 && report !== reported) warnSkipped(skipped)
+        reported = report
+        const failed = failures.length > 0
+        if (failed) logger.warn({ link: { event: "sessions_refresh_failed", message: failures.join("; ") } })
+        else cache.checkedAt = Date.now()
+        if (changed || (owed && !failed)) {
           events.append("sessions", { type: "changed" }, { trace: span.context })
         }
-        span.end()
+        owed = failed
+        span.end(failed ? "internal_error" : undefined)
       } catch (error) {
         span.end("internal_error")
         owed = true
@@ -1223,7 +1322,10 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
       ? await lookUp(ids)
       : cache.sessions.filter(session => session.lastActivity >= sinceMs).slice(0, Math.max(1, limit)).map(session => ({ ...session, path: cache.paths.get(session.id) }))
     const describe = sendable.batch?.() ?? sendable
-    const sessions = found.map(({ path, ...session }) => ({ ...session, send: describe({ ...session, path }) }))
+    const sessions = found.map(({ path, unknown = cache.unknown, ...session }) => ({
+      ...session,
+      send: unknown && !session.t3 ? null : describe({ ...session, path }),
+    }))
     span.end()
     return { sessions, cachedAt: cache.checkedAt, ageMs: Date.now() - cache.checkedAt, windowMs }
   }
@@ -1251,7 +1353,9 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
       group.push(found.file)
     }
     if (byTool.size > 0) {
-      const listed = await Promise.all([...byTool].map(async ([tool, files]) => [tool, await heads(tool, files, sources[tool])]))
+      const skipped = []
+      const listed = await Promise.all([...byTool].map(async ([tool, files]) => [tool, await heads(tool, files, sources[tool], skipped)]))
+      if (skipped.length > 0) warnSkipped(skipped)
       for (const [tool, sessions] of listed) {
         for (const session of sessions) {
           const id = `${tool}:${session.id}`
@@ -1290,11 +1394,12 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
       const located = (await mapConcurrent(missIds, IO_CONCURRENCY, id => locate(id, toolFiles, false))).filter(Boolean)
       if (located.length > 0) {
         const metaById = await resolveOldSummaries(located)
-        const threads = t3Threads(t3Dir, [...new Set(located.map(item => item.native))])
+        const { threads, unknown } = threadsOf([...new Set(located.map(item => item.native))], [])
         for (const found of located) {
           const id = `${found.tool}:${found.native}`
           const thread = threads.get(found.native)
           resolved.set(id, {
+            unknown,
             id,
             tool: found.tool,
             title: null,
@@ -1319,7 +1424,12 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
   async function entry(id, toolFiles) {
     await current()
     const session = cache.byId.get(id)
-    if (session) return { ...session, path: cache.paths.get(id) }
+    if (session) {
+      const { native } = parseId(id)
+      // A message to a T3 session goes through T3, so this throws while nobody can tell whether it is one.
+      const thread = session.t3 ?? t3Threads(t3Dir, [native]).get(native)
+      return { ...session, ...(thread && { t3: thread }), path: cache.paths.get(id) }
+    }
     const found = await locate(id, toolFiles, false)
     if (!found) return undefined
     const meta = (await resolveOldSummaries([found])).get(id)
@@ -1341,15 +1451,11 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
     let file = recent.get(id)
     if (!file) {
       if (typeof sources[tool].locate === "function") {
-        const hit = await sources[tool].locate(native)
+        const hit = await sources[tool].locate(native, toolFiles)
         if (hit && sessionFile(hit)) file = hit
       } else {
-        let filesPromise = toolFiles?.get(tool)
-        if (!filesPromise) {
-          filesPromise = sources[tool].files()
-          toolFiles?.set(tool, filesPromise)
-        }
-        file = (await filesPromise).find(item => item.sessionId === native && sessionFile(item))
+        const files = await oncePerTool(toolFiles, tool, () => sources[tool].files())
+        file = files.find(item => item.sessionId === native && sessionFile(item))
       }
     }
     return file && { source: resolveSource(tool, file), tool, native, path: file.path, file }
@@ -1359,7 +1465,7 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
     const span = startSpan(recorder, { parent: ctx?.trace, hop: "handler", name: "session.file.read" })
     const found = await locate(id)
     const cap = Math.min(Math.max(1, limit), 500)
-    const read = found && await readTail(found, cap, counts, tailCache)
+    const read = found && await readTail(found, cap, reads)
     span.end(read ? "ok" : "not_found")
     if (!read) throw new FleetlinkError("not_found", "There is no session with that id.")
     return { id, total: read.total, messages: read.messages }
@@ -1387,19 +1493,20 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
       }).catch(error => logger.warn({ link: { event: "session_read_failed", message: error.message } }))
       return w.chain
     }
-    const take = (read) => {
+    const take = (read, reset = read.restarted) => {
       w.position = read.position
-      const shaped = read.messages.map(shapeMessage)
-      if (read.restarted) {
-        w.recent = shaped.slice(-RECENT)
+      if (reset) {
+        w.recent = read.messages.slice(-RECENT).map(shapeMessage)
         events.append(topic, { type: "reset", messages: w.recent })
-        return
+        return w.recent
       }
+      const shaped = read.messages.map(shapeMessage)
       for (const message of shaped) {
         const [trace] = [...w.turns].map(turn => turn.see(message)).filter(Boolean)
         events.append(topic, { type: "message", message }, trace && { trace })
       }
       w.recent &&= [...w.recent, ...shaped].slice(-RECENT)
+      return shaped
     }
     /**
      * Reads the transcript from the top for a watcher that started at its end. The transcript can
@@ -1425,20 +1532,28 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
       // A transcript watched before is read from where that watcher stopped. One rewritten since then reads from the top.
       const last = positions.get(found.path)
       const kept = last && (following || last.recent) ? last : undefined
+      // A viewer can resume even at sequence zero, just after the first snapshot.
+      const replay = events.head(topic) > 0 || last?.recent !== undefined
       // A turn's first watcher starts at the end, unless the file changed since `since`: those messages are the turn's to see.
       const quiet = async () => following.since === undefined || (await stat(found.path)).mtimeMs < following.since
-      const end = !kept && following && await quiet()
+      const end = !kept && !replay && following && await quiet()
       const read = kept
         ? await found.source.resume(found.path, { position: kept.position })
         : end
           ? await found.source.resume(found.path, { from: "end" })
           : await readRecent(found.tool, found.source, found.path, RECENT)
-      w.fresh = read.messages.slice(-RECENT).map(shapeMessage)
-      w.position = read.position
-      w.recent = kept && !read.restarted ? kept.recent && [...kept.recent, ...w.fresh].slice(-RECENT) : end ? undefined : w.fresh
+      if (w.stopped) return false
+      // Resuming devices read the event log without asking for a snapshot.
+      if (replay) {
+        w.recent = kept?.recent
+        w.fresh = take(read, !kept || read.restarted).slice(-RECENT)
+      } else {
+        w.fresh = read.messages.slice(-RECENT).map(shapeMessage)
+        w.position = read.position
+        w.recent = end || (kept && !read.restarted) ? undefined : w.fresh
+      }
       remember(found.path, w)
       w.chain = Promise.resolve()
-      if (w.stopped) return false
       let debounce
       w.pull = () => queue(found.path, async () => take(await found.source.resume(found.path, { position: w.position })))
       w.hydrate = () => queue(found.path, () => whole(found.tool, found.source, found.path))

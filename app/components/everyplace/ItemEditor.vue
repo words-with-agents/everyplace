@@ -181,7 +181,7 @@ async function save(submittedName: string) {
           throw { statusCode: 503, data: { message: "Couldn't load the skill's supporting files before publishing. Try again." } }
         }
         if (fetched.version !== current.version) {
-          throw { statusCode: 409, data: { message: "Someone published a newer version" } }
+          throw { statusCode: 409 }
         }
         if (!fetched.files || current.filePaths.some(path => !Object.hasOwn(fetched.files!, path))) {
           throw { statusCode: 503, data: { message: "Couldn't verify the skill's supporting files before publishing. Try again." } }
@@ -220,12 +220,14 @@ async function save(submittedName: string) {
     return true
   } catch (error: unknown) {
     failed.value = true
-    const { statusCode: status, data } = error as { statusCode?: number; data?: { message?: string } }
-    failure.value = status === 409 ? "Someone published a newer version" : "Couldn't publish"
+    const { statusCode: status, data } = error as { statusCode?: number; data?: { message?: string; data?: { current?: Item } } }
+    // Every other 409, such as a name in use, says in its message what to change.
+    const outrun = status === 409 && (!data?.message || !!data.data?.current)
+    failure.value = outrun ? "Someone published a newer version" : "Couldn't publish"
     toast.add(
-      status === 409
+      outrun
         ? { title: failure.value, description: "Copy your edits before loading the new version.", color: "warning" }
-        : { title: failure.value, description: (props.item.managed && data?.message) || "Your edits are still here. Try again in a moment.", color: "error" },
+        : { title: failure.value, description: ((props.item.managed || status === 409) && data?.message) || "Your edits are still here. Try again in a moment.", color: "error" },
     )
     if (status === 409) emit("refresh")
     return false
@@ -294,8 +296,8 @@ async function remove() {
     confirmDelete.value = false
     toast.add({ title: `Removed ${props.item.name}`, description: "Computers remove it on their next sync." })
     emit("deleted")
-  } catch {
-    toast.add({ title: "Couldn't remove it", description: "Try again in a moment.", color: "error" })
+  } catch (error) {
+    toast.add({ title: "Couldn't remove it", description: problemText(error), color: "error" })
   } finally {
     deleting.value = false
   }
@@ -435,12 +437,12 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
         <p class="text-sm text-muted">{{ organization ? `Shared by ${organization}.` : "Shared with you." }} Choose Computers to install this skill.</p>
         <p v-if="updateVersion" class="text-sm text-success">v{{ updateVersion }} available. Open Versions to review the files.</p>
         <p v-if="bodyWaiting" role="status" class="py-4 text-sm text-muted">Loading {{ kindLabel }}…</p>
-        <LoadError v-else-if="bodyUnavailable" :title="`${kindLabel} unavailable`" label="Retry" @retry="emit('retry')" />
+        <LoadError v-else-if="bodyUnavailable" :description="props.error ?? undefined" :title="`${kindLabel} unavailable`" label="Retry" @retry="emit('retry')" />
         <pre v-else class="rounded-lg bg-muted p-4 text-sm whitespace-pre-wrap wrap-anywhere">{{ item.body }}</pre>
       </div>
       <template v-else-if="tab === 'edit'">
         <p v-if="bodyWaiting" role="status" class="py-4 text-sm text-muted">Loading {{ kindLabel }}…</p>
-        <LoadError v-else-if="bodyUnavailable" :title="`Couldn't load ${kindLabel}`" label="Retry" @retry="emit('retry')" />
+        <LoadError v-else-if="bodyUnavailable" :description="props.error ?? undefined" :title="`Couldn't load ${kindLabel}`" label="Retry" @retry="emit('retry')" />
         <template v-else>
           <textarea
             v-if="item.kind === 'script'"
@@ -541,7 +543,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
             <UiButton v-if="!item.shared" icon="i-lucide-pencil" size="sm" label="Edit" variant="outline" @click="tab = 'edit'" />
           </div>
           <p v-if="bodyWaiting" role="status" class="py-4 text-sm text-muted">Loading SKILL.md…</p>
-          <LoadError v-else-if="bodyUnavailable" title="SKILL.md unavailable" label="Retry" @retry="emit('retry')" />
+          <LoadError v-else-if="bodyUnavailable" :description="props.error ?? undefined" title="SKILL.md unavailable" label="Retry" @retry="emit('retry')" />
           <pre v-else class="max-h-80 overflow-auto rounded-lg bg-muted p-4 text-sm whitespace-pre-wrap wrap-anywhere">{{ item.body }}</pre>
         </section>
       </template>
@@ -602,7 +604,8 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
       <HistoryList v-if="historyOpen" class="mt-3" :workspace="workspace" :filters="{ subject: `item:${item.id}` }" :limit="20" />
     </details>
 
-    <UiModal
+    <LazyUiModal
+      v-if="confirmDelete"
       v-model:open="confirmDelete"
       :title="`Remove ${item.name}?`"
       :description="item.shared
@@ -618,6 +621,6 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
           <UiButton class="rounded-full" color="error" label="Remove" :loading="deleting" @click="remove" />
         </div>
       </template>
-    </UiModal>
+    </LazyUiModal>
   </section>
 </template>

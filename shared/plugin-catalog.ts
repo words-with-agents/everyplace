@@ -43,7 +43,8 @@ export const catalogFeed = v.object({
 
 export async function fetchCatalogUpdate() {
   const response = await fetch("https://raw.githubusercontent.com/words-with-agents/everyplace/plugin-catalog/catalog.json", {
-    signal: AbortSignal.timeout(5000), redirect: "error",
+    // Workers reject "error". With "manual", a redirect is not followed and fails the check below.
+    signal: AbortSignal.timeout(5000), redirect: "manual",
   })
   if (response.status === 404) return null
   if (!response.ok) throw new Error("Plugin catalog update unavailable")

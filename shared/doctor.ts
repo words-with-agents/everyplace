@@ -15,7 +15,7 @@ export function itemBodyLength(item: DoctorItem) {
 type Report = { revision: number; items: DoctorItem[]; machines: Machine[] }
 
 function instructionStatus(files: NonNullable<Machine["agentFiles"]>[number] | undefined) {
-  if (files?.error) return "unreadable"
+  if (files?.error && !files.memory) return "unreadable"
   const file = files?.instructions
   if (!file) return
   if (file.held) return file.held
@@ -164,7 +164,7 @@ export function diagnoseMachines(workspace: Report, t = Date.now(), built?: numb
     if (m.agentFiles?.length) {
       const blockedAgents = new Set<string>()
       for (const file of m.agentFiles) {
-        if (file.error) {
+        if (file.error && !file.memory) {
           blockedAgents.add(file.agent)
           continue
         }

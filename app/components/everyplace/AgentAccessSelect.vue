@@ -14,9 +14,9 @@ async function change(event: Event) {
     await $fetch(`/api/workspaces/${props.workspaceId}/access`, { method: "POST", body: { access: select.value as Access } })
     emit("saved")
     toast.add({ title: "Agent access saved" })
-  } catch {
+  } catch (error) {
     select.value = props.access
-    toast.add({ title: "Couldn't change access. Try again.", color: "error" })
+    toast.add({ title: "Couldn't change access", description: problemText(error), color: "error" })
   } finally {
     busy.value = false
   }

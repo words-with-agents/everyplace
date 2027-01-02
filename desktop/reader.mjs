@@ -132,9 +132,13 @@ export async function createReader({ file, storage, parse, changed, revalidated 
           revalidated?.(state)
           return state
         }
+        let detailsFailed = false
         const [rawLocal, rawDetails] = await Promise.all([
           readFile(local, "utf8"),
-          detailsStamp ? readFile(detailsFile, "utf8").catch(() => null) : null,
+          detailsStamp ? readFile(detailsFile, "utf8").catch(() => {
+            detailsFailed = true
+            return null
+          }) : null,
         ])
         const report = parse(JSON.parse(rawLocal))
         let extra = {}
@@ -150,7 +154,8 @@ export async function createReader({ file, storage, parse, changed, revalidated 
           return info.success ? { ...a, details: info.output } : a
         })
         const next = update({ ...report, accounts, server: HOSTED_ORIGIN, local: true, status: "ready" })
-        cached = { local: localStamp, details: detailsStamp, scannedAtNs }
+        // The details file can be readable on the next refresh without changing its stamp.
+        cached = detailsFailed ? undefined : { local: localStamp, details: detailsStamp, scannedAtNs }
         return next
       } catch {
         cached = undefined

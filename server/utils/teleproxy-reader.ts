@@ -82,7 +82,7 @@ export async function manageReader(db: Db, userId: string, workspaceId: string, 
 
 export async function teleproxySummary(db: Db, authorization: string | null, users: string, member: (person: { email: string; emailVerified: boolean }) => boolean) {
   const row = await readSummaryRow(db, authorization, users, member)
-  return { updatedAt: row.updatedAt, accounts: (row.accounts ?? []).map(({ eligible: _eligible, ...account }) => account) }
+  return { updatedAt: row.updatedAt, accounts: (row.accounts ?? []).map(({ eligible: _eligible, retriesAt: _retriesAt, ...account }) => account) }
 }
 
 export async function teleproxySummaryResponse(db: Db, request: Request, users: string, member: (person: { email: string; emailVerified: boolean }) => boolean) {
@@ -93,6 +93,6 @@ export async function teleproxySummaryResponse(db: Db, request: Request, users: 
   if (etagMatches(ifNoneMatch, etag)) {
     return new Response(null, { status: 304, headers: { "cache-control": cacheControl, etag } })
   }
-  const summary = { updatedAt: row.updatedAt, accounts: (row.accounts ?? []).map(({ eligible: _eligible, ...account }) => account) }
+  const summary = { updatedAt: row.updatedAt, accounts: (row.accounts ?? []).map(({ eligible: _eligible, retriesAt: _retriesAt, ...account }) => account) }
   return new Response(JSON.stringify(summary), { status: 200, headers: { "content-type": "application/json", "cache-control": cacheControl, etag } })
 }

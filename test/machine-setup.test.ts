@@ -218,6 +218,20 @@ test("a paired computer stores its latest setup for list_computers", async (t) =
   })
 })
 
+test("pair --name keeps the first 80 characters, as many as the server takes", async t => {
+  const db = testDb()
+  const [ws] = await initializeWorkspaces(db, "u1")
+  await setAgentAccess(db, "u1", ws!.id, "read")
+  const home = temp(t)
+  const server = await deviceServer(db)
+  t.after(() => server.close())
+  server.approve("u1", ws!.id)
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data"), PATH: "" }
+  assert.equal(await main(["pair", "--name", "b".repeat(81), "--server", server.url], { env, log() {} }), 0)
+  const [computer] = await agentLibrary(db, "u1").computers(ws!.id)
+  assert.equal(computer!.name, "b".repeat(80))
+})
+
 test("sync derives teleproxyService from runningBuilds pool probe without a second control.sock connection", async t => {
   const db = testDb()
   const [ws] = await initializeWorkspaces(db, "u1")

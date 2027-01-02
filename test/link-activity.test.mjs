@@ -209,6 +209,51 @@ test("a link that cannot start logs one line and never throws; one already servi
   assert.equal(lines.length, 1)
 })
 
+/** A host whose starts wait for the test, and what happened to them in order. */
+function slowHost(t) {
+  const { where, env, config, lines, log } = setup(t)
+  const events = []
+  const starts = []
+  const host = linkHost({ where, env, siteOrigin: "https://example.test", log, start: () => {
+    events.push("start")
+    const { promise, resolve, reject } = Promise.withResolvers()
+    starts.push({ reject, finish: () => resolve({ close: async () => events.push("closed") }) })
+    return promise
+  } })
+  return { where, config, lines, events, starts, host }
+}
+
+test("closing the host waits for a start in progress and then closes what it started", async (t) => {
+  const { events, starts, host } = slowHost(t)
+  const ticks = [host.tick(), host.tick()]
+  const closing = host.close().then(() => events.push("done"))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(events, ["start"])
+  starts[0].finish()
+  await Promise.all([...ticks, closing])
+  assert.deepEqual(events, ["start", "closed", "done"])
+  await host.tick()
+  assert.equal(starts.length, 1)
+})
+
+test("closing the host also waits for a start that fails", async (t) => {
+  const { lines, starts, host } = slowHost(t)
+  host.tick()
+  const closing = host.close()
+  starts[0].reject(new Error("no port"))
+  await closing
+  assert.deepEqual(lines, ["Session link is off for now: no port"])
+})
+
+test("sharing switched off while the host starts closes it without another tick", async (t) => {
+  const { where, config, events, starts, host } = slowHost(t)
+  const tick = host.tick()
+  saveSessionPolicy(where, config, { shareSessions: false })
+  starts[0].finish()
+  await tick
+  assert.deepEqual(events, ["start", "closed"])
+})
+
 test("browser activity routes a question back through the paired send connection", async (t) => {
   const { where, env, lines, log } = setup(t)
   env.PATH = process.env.PATH
@@ -318,7 +363,7 @@ test("a sync reply for a replaced pairing cannot change the account or run hooks
   const hooks = t.mock.fn()
   t.mock.method(globalThis, "fetch", async () => {
     writeFileSync(where.config, JSON.stringify({ ...config, token: "new" }))
-    return Response.json({ revision: 1, accountSelection: { codex: "work" }, hooks: true })
+    return Response.json({ revision: 1, items: [], accountSelection: { codex: "work" }, hooks: true })
   })
   await assert.rejects(syncOnce({ config, where, env: { ...env, TELEPROXY_POOL_DIR: pool },
     since: -1, applied: -1, log, hooks }), { status: 401 })
@@ -343,7 +388,7 @@ test("unpair keeps standalone activity off after an account opt-out", async (t) 
   const { where, config, env, log } = setup(t)
   const list = activityMethods({ where: paths(env) })["activity.list"]
   saveSessionPolicy(where, config, { shareSessions: false })
-  t.mock.method(globalThis, "fetch", async () => Response.json({}))
+  t.mock.method(globalThis, "fetch", async () => Response.json({ ok: true }))
   await main(["unpair"], { env, log })
   assert.equal(existsSync(where.config), false)
   await assert.rejects(list.run(), { code: "link_off" })

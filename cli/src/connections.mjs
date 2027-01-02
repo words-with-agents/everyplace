@@ -3,14 +3,13 @@ import { once } from "node:events"
 import { readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, join } from "node:path"
-import { createInterface } from "node:readline"
 import { setTimeout as delay } from "node:timers/promises"
 import { promisify } from "node:util"
 import { parse as parseToml } from "smol-toml"
 import { locations } from "./agent-files.mjs"
-import { liveFault, missingStep, setupCommand, UNANSWERED } from "./connection-state.mjs"
-import { containsSecret } from "./redaction.mjs"
+import { isShown, liveFault, missingStep, registrationKeys, setupCommand, UNANSWERED } from "./connection-state.mjs"
 import { LANDINGFOLIO_MCP } from "./gateway-data.mjs"
+import { jsonLines } from "./json-lines.mjs"
 
 export const REQUEST_TIMEOUT_MS = 45_000
 const STARTUP_WAIT_MS = 5_000
@@ -95,7 +94,7 @@ async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs 
   let dead = false
   let closing = null
   const pending = new Map()
-  const reader = createInterface({ input: child.stdout })
+  const reader = jsonLines(child.stdout)
 
   function failPending(message, code) {
     dead = true
@@ -192,6 +191,7 @@ async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs 
 
   async function snapshot(serverName, requestDeadline) {
     const servers = []
+    const seen = new Set()
     let cursor
     do {
       const page = await request("mcpServerStatus/list", {
@@ -199,8 +199,13 @@ async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs 
       }, requestDeadline)
       if (!Array.isArray(page?.data) || page.data.some(server => typeof server?.name !== "string"))
         throw new CodexError("Invalid server status page", "CODEX_RPC")
-      servers.push(...page.data)
       cursor = page.nextCursor
+      if (cursor != null) {
+        if (typeof cursor !== "string" || seen.has(cursor))
+          throw new CodexError("Invalid server status cursor", "CODEX_RPC")
+        seen.add(cursor)
+      }
+      servers.push(...page.data)
     } while (cursor)
     if (search && endpoints && servers.some(server => docsAliases.has(server.name)
         && (server.pluginId != null || endpoints.get(server.name) !== server.httpUrl))) {
@@ -479,6 +484,10 @@ export function createCodexMcpSession(env, cwd, {
   // The only hit might be in a slow description. Give each connection its full
   // wait once, then keep reporting the timeout while a retry runs.
   async function discover(state, names, deadline, cached, hasMatch) {
+    // A cached hit needs no wait when every other connection already timed out and its retry is running.
+    // Whoever started the retry records the answer, so a later search sees it.
+    if (cached.length && names.every(name => unanswered.has(name) && state.servers.get(name)?.loading) && hasMatch?.(cached))
+      return names.map(name => ({ name, runtimeStatus: UNANSWERED }))
     const answers = new Map()
     let wake
     const all = Promise.all(names.map(async name => {
@@ -666,7 +675,7 @@ function status(server, live, tools, auth) {
 }
 
 function label(name) {
-  return typeof name === "string" && /^[\p{L}\p{N} ._-]{1,64}$/u.test(name) && !containsSecret(name) ? name : "[hidden]"
+  return isShown(name) ? name : "[hidden]"
 }
 
 const configuredAuth = new Map([
@@ -694,7 +703,7 @@ const READ_PROBES = {
   "searchconsole.googleapis.com": { tool: "sites_list", args: {} },
 }
 
-function describe(name, server, live, url) {
+function describe(name, server, live, url, key) {
   const auth = live ? live.authStatus : configuredAuth.get(server?.auth_status)
   const tools = Object.keys(live?.tools ?? {}).length
   const executor = url
@@ -710,7 +719,7 @@ function describe(name, server, live, url) {
   }
   const missing = missingStep({ key: server?.name, live, authStatus: auth, enabled: server?.enabled })
   // The step `connection` points at this command, so it has no next one here.
-  const next = missing && missing !== "connection" && setupCommand(missing, server?.name ?? name)
+  const next = missing && missing !== "connection" && setupCommand(missing, server?.name ?? key)
   if (next) row.next = next
   liveOf.set(row, { live, host: url?.hostname })
   return row
@@ -742,8 +751,10 @@ async function probe(rows, call) {
 
 function compare(workspace, configured, runtime) {
   const seen = new Set()
+  const byName = new Map()
+  for (const server of configured) if (!byName.has(server.name)) byName.set(server.name, server)
   const servers = runtime.map(live => {
-    const server = configured.find(entry => entry.name === live.name)
+    const server = byName.get(live.name)
     if (server) seen.add(server)
     const url = live.httpUrl ? new URL(live.httpUrl) : null
     const hint = live.httpUrl === undefined && server?.transport.url ? new URL(server.transport.url) : null
@@ -756,14 +767,18 @@ function compare(workspace, configured, runtime) {
   for (const server of configured) {
     if (!seen.has(server)) servers.push({ server, url: server.transport.url ? new URL(server.transport.url) : null })
   }
+  const byUrl = Map.groupBy(servers, entry => entry.url?.href)
+  const byHint = new Map()
+  for (const entry of servers) if (entry.hint && !byHint.has(entry.hint.href)) byHint.set(entry.hint.href, entry)
   const matches = new Set()
   const connections = []
+  const names = workspace.map(row => row.name)
+  const addKey = registrationKeys(names, byName)
   for (const { name, url } of workspace) {
     const target = new URL(url)
-    const registrations = servers.filter(entry => entry.url?.href === target.href)
+    const registrations = byUrl.get(target.href) ?? []
     if (!registrations.length) {
-      const hinted = servers.find(entry => entry.hint?.href === target.href)
-      connections.push(describe(name, hinted?.server, null, target))
+      connections.push(describe(name, byHint.get(target.href)?.server, null, target, addKey(name)))
     }
     for (const entry of registrations) {
       matches.add(entry)

@@ -6,8 +6,11 @@ export interface HistoryRead<T> { rows: T[], truncated: boolean, [key: string]: 
 
 type LinkMachines = ReturnType<typeof useLinkMachines>
 
+/** What a paired computer says in `history.describe`. A failed call leaves a null machine and no readers. */
+interface Described { machineId: string | null, readers?: readonly string[] }
+
 interface SharedPrimaryState {
-  reported: Map<string, string | null>
+  reported: Map<string, Described>
   asked: Map<string, symbol>
   retryFailed: () => void
   request: LinkMachines["request"]
@@ -31,7 +34,7 @@ function sharedStateFor(link: LinkMachines): SharedPrimaryState {
     return existing
   }
   const state: SharedPrimaryState = {
-    reported: shallowReactive(new Map<string, string | null>()),
+    reported: shallowReactive(new Map<string, Described>()),
     asked: new Map<string, symbol>(),
     request: link.request,
     retryFailed() {
@@ -47,12 +50,12 @@ function sharedStateFor(link: LinkMachines): SharedPrimaryState {
     state.asked.set(id, request)
     state.reported.delete(id)
     try {
-      const { result } = await state.request<{ machineId: string | null }>(id, "history.describe", {})
-      if (state.asked.get(id) === request) state.reported.set(id, result.machineId)
+      const { result } = await state.request<Described>(id, "history.describe", {})
+      if (state.asked.get(id) === request) state.reported.set(id, result)
     } catch {
       if (state.asked.get(id) !== request) return
       state.asked.set(id, failedDiscovery)
-      state.reported.set(id, null)
+      state.reported.set(id, { machineId: null })
     }
   }
 
@@ -80,9 +83,14 @@ export function usePrimaryMachine(primaryMachineId: MaybeRefOrGetter<string | nu
   const { reported } = sharedStateFor(link)
 
   const match = computed(() => matchPrimary(toValue(primaryMachineId), link.ready.value, link.machines.value.map(machine => ({
-    id: machine.id, open: machine.status.state === "open", reported: reported.get(machine.id),
+    id: machine.id, open: machine.status.state === "open", reported: reported.get(machine.id)?.machineId,
   }))))
   const status = computed<PrimaryStatus>(() => match.value.status)
+
+  /** False only when the primary computer listed its readers and this one is not among them. */
+  function hasReader(reader: string) {
+    return reported.get(match.value.linkId ?? "")?.readers?.includes(reader) ?? true
+  }
 
   async function read<T = unknown>(reader: string, params: Record<string, unknown> = {}) {
     const id = match.value.linkId
@@ -90,5 +98,5 @@ export function usePrimaryMachine(primaryMachineId: MaybeRefOrGetter<string | nu
     return (await link.request<HistoryRead<T>>(id, "history.read", { ...params, reader })).result
   }
 
-  return { status, linkId: computed(() => match.value.linkId), read, load: link.load }
+  return { status, linkId: computed(() => match.value.linkId), hasReader, read, load: link.load }
 }

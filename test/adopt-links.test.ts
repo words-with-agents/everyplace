@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import crypto from "node:crypto"
-import fs, { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import fs, { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -93,6 +93,18 @@ test("a looping link leaves other skills in local and shared counts", (t) => {
   }
 })
 
+test("a skill folder that cannot be opened leaves the other skills in the counts", { skip: process.getuid?.() === 0 && "root reads every file" }, (t) => {
+  const { home, store } = temp(t)
+  apply({ items: [item("synced")], store, home })
+  const locked = join(home, ".claude", "skills", "locked")
+  mkdirSync(locked)
+  chmodSync(locked, 0o000)
+  const rows = skillCounts(store, home)
+  chmodSync(locked, 0o700)
+  const { mine, skipped } = rows.find((row: { agent: string }) => row.agent === "claude")
+  assert.deepEqual({ mine, skipped }, { mine: 1, skipped: 1 })
+})
+
 test("without adopt-links-from a foreign link is kept", (t) => {
   const { home, store, adoptedFile } = temp(t)
   mkdirSync(join(home, "managed", "a"), { recursive: true })
@@ -118,7 +130,7 @@ test("sync imports required local files and adopts the opted-in links together",
   mkdirSync(data)
   writeFileSync(join(data, "config.json"), JSON.stringify({ server: "https://example.test", token: "token" }))
   t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
-    if (url.pathname === "/api/device/unpair") return Response.json({})
+    if (url.pathname === "/api/device/unpair") return Response.json({ ok: true })
     assert.equal(url.pathname, "/api/device/sync")
     const body = JSON.parse(String(init.body))
     return Response.json({ revision: 1, items: body.since === -1 ? items : undefined })
@@ -160,7 +172,7 @@ test("a failed adoption receipt write leaves the original link in place", (t) =>
   assert.equal(readlinkSync(link), old)
   rmSync(adoptedFile, { recursive: true })
   sync()
-  detach(store, home)
+  detach(store)
   restoreAdopted(adoptedFile, () => {})
   assert.equal(readlinkSync(link), old)
 })
@@ -197,7 +209,7 @@ test("status and unpair continue when an adopted skills directory becomes a file
   assert.deepEqual(skillCounts(store, home), [{ agent: "codex", dir: "~/.agents/skills", mine: 2, elsewhere: 0 }])
   t.mock.method(globalThis, "fetch", async (url: URL) => {
     assert.equal(url.pathname, "/api/device/unpair")
-    return Response.json({})
+    return Response.json({ ok: true })
   })
   const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: data, PATH: "" }
   assert.equal(await main(["unpair"], { env, log: () => {} }), 0)
@@ -218,7 +230,7 @@ test("unpair preserves the original instruction file's exact trailing whitespace
     sync("First")
     sync("Second")
     assert.match(readFileSync(file, "utf8"), /Second/)
-    detach(store, home)
+    detach(store)
     assert.equal(readFileSync(file, "utf8"), before)
   }
 })
@@ -230,7 +242,7 @@ test("unpair separates user instruction lines on either side of the managed bloc
   writeFileSync(file, "- first")
   apply({ items: [{ ...item("i"), kind: "instruction", body: "Managed" }], home, store })
   writeFileSync(file, readFileSync(file, "utf8") + "- second\n")
-  detach(store, home)
+  detach(store)
   assert.equal(readFileSync(file, "utf8"), "- first\n- second\n")
 })
 
@@ -274,7 +286,7 @@ test("adopting links on the real home keeps user text, leaves a symlinked global
   const rows = skillCounts(store, home)
   assert.deepEqual(rows.map((row: { agent: string, mine: number, elsewhere: number }) => [row.agent, row.mine, row.elsewhere]), [["claude", 1, 0], ["codex", 1, 0], ["antigravity", 1, 0]])
 
-  detach(store, home)
+  detach(store)
   restoreAdopted(adoptedFile, () => {})
   assert.equal(readFileSync(claude, "utf8"), "my own rules\n")
   assert.ok(lstatSync(codex).isSymbolicLink())

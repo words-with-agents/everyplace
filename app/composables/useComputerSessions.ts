@@ -3,6 +3,8 @@ import { mergeSessions, sessionsOf, type ActivityList } from "../utils/link-sess
 import { answerActivity, questionPairing } from "../utils/link-activity"
 import type { LinkFailure } from "./useLinkMachines"
 
+type ReportedSession = ActivityList["sessions"][number]
+
 const REFUSALS: Record<string, string> = {
   question_closed: "The question is already closed.",
   scope_denied: "This pairing cannot send answers. Pair this browser again with send access.",
@@ -17,9 +19,8 @@ function sameQuestion(a: ComputerSession["question"], b: ComputerSession["questi
     && a.choices.every((choice, i) => choice === b.choices[i])
 }
 
-function sameSession(a: ComputerSession, b: ComputerSession) {
+function sameSession(a: ReportedSession, b: ReportedSession) {
   return a.id === b.id
-    && a.machineId === b.machineId
     && a.agent === b.agent
     && a.project === b.project
     && a.title === b.title
@@ -30,14 +31,19 @@ function sameSession(a: ComputerSession, b: ComputerSession) {
     && sameQuestion(a.question, b.question)
 }
 
+/** Ignores `checkedAt`, which moves on every read and is shown nowhere. */
+function sameSessions(a: ActivityList, b: ActivityList) {
+  return a.sessions.length === b.sessions.length && a.sessions.every((row, i) => sameSession(row, b.sessions[i]!))
+}
+
 /** The sessions of this workspace's computers, read live over the link pairings of this browser every 5 s. */
 export function useComputerSessions(machineIds: () => string[]) {
-  const { link, hosts, live, links, loaded, failures, refresh } = useLinkRead<ActivityList>("activity.list", machineIds, { every: 5000 })
+  const { link, hosts, live, links, loaded, failures, refresh } = useLinkRead<ActivityList>("activity.list", machineIds, { every: 5000, same: sameSessions })
   const answers = computed(() => new Map(live.value.map(({ id, answer }) => [id, answer])))
   const sessions = computed<ComputerSession[]>((previous) => {
     const ids = new Set(machineIds())
     const next = mergeSessions(live.value.map(({ answer }) => sessionsOf(answer, ids)))
-    if (previous && previous.length === next.length && next.every((row, i) => sameSession(row, previous[i]!))) {
+    if (previous && previous.length === next.length && next.every((row, i) => row.machineId === previous[i]!.machineId && sameSession(row, previous[i]!))) {
       return previous
     }
     return next

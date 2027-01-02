@@ -1,4 +1,4 @@
-import { MAX_ITEMS_BATCH, MAX_ITEMS_BATCH_BODY } from "../../shared/items-batch.ts"
+import { MAX_ITEM_BODIES, MAX_ITEMS_BATCH, MAX_ITEMS_BATCH_BODY } from "../../shared/items-batch.ts"
 import type { Row } from "@loadsheet/harnesses/workflows"
 import { distinctLimitationRows, type LimitationRow, validLimitationRow } from "../../cli/src/usage/limitations.mjs"
 import { label as usageLabel } from "../../cli/src/usage/label.mjs"
@@ -7,6 +7,7 @@ import { ModelDefaults, ModelReport, ModelTarget } from "../../shared/model-sett
 import { computerIcons } from "../../shared/computer-activity.ts"
 import { connectionUrlError } from "../../shared/connection-url.ts"
 import * as v from "valibot"
+import { hostedTools, serviceToolNames } from "../../shared/mcp-tools.ts"
 import { FILE_NAME, ImportProfile, MAX_BODY, SKILL_NAME } from "../../shared/item-rules.ts"
 import { agentIds } from "../../shared/agents.ts"
 import { AccountQuota, AccountSelection, accountAlias } from "../../shared/account-selection.ts"
@@ -52,6 +53,10 @@ export const ItemBody = v.pipe(
 )
 
 export { MAX_ITEMS_BATCH, MAX_ITEMS_BATCH_BODY, MAX_ITEMS_BATCH_REQUEST_BYTES } from "../../shared/items-batch.ts"
+
+export const ItemBodiesInput = v.strictObject({
+  ids: v.pipe(v.array(Id("it_")), v.minLength(1), v.maxLength(MAX_ITEM_BODIES), v.check(ids => new Set(ids).size === ids.length)),
+})
 
 export const saveItemsBatchInput = v.pipe(
   v.strictObject({
@@ -136,7 +141,7 @@ const SharedText = {
 /** One agent's global instruction file and memory on a computer (cli/src/agent-files.mjs). */
 const AgentFilesEntry = v.strictObject({
   agent: v.picklist(agentIds),
-  /** Why the computer couldn't read this agent's files, as an error code. */
+  /** Why the computer couldn't read this agent's files, as an error code. Beside `memory`, how many of them it skipped too. */
   error: v.optional(v.pipe(v.string(), v.maxLength(40))),
   instructions: v.optional(v.strictObject({
     path: SharedPath,
@@ -315,7 +320,7 @@ const UsagePluginName = v.pipe(v.string(), v.minLength(1), v.maxLength(64))
 export const UsageRouteQuery = v.pipe(
   v.strictObject({
     days: v.optional(v.picklist(["7", "30", "90"])),
-    format: v.optional(v.literal("snapshots")),
+    format: v.optional(v.picklist(["snapshots", "agents"])),
     summary: v.optional(v.picklist(["skills", "models", "plugin"])),
     machineId: v.optional(MachineParams.entries.machineId),
     kind: v.optional(v.picklist(["skill", "mcp"])),
@@ -395,14 +400,10 @@ export const ProductQuery = v.pick(LimitationQuery, ["days", "page"])
 export const Contribution = v.strictObject({
   ...WorkspaceParams.entries,
   tool: v.picklist([
-    "everyplace.search", "everyplace.describe", "everyplace.call", "everyplace.execute", "everyplace.skills",
-    "everyplace.get_local_usage", "everyplace.get_decisions", "everyplace.share_usage",
-    "everyplace.get_usage", "everyplace.get_workflows", "everyplace.get_tool_friction",
-    "everyplace.list_workspaces", "everyplace.list_computers", "everyplace.list_connections",
-    "everyplace.get_doctor", "everyplace.run_doctor", "everyplace.set_workspace_logo", "everyplace.set_computer_icon",
-    "everyplace.search_skills", "everyplace.get_skill", "everyplace.create_skill", "everyplace.update_skill",
-    "everyplace.propose_skill", "everyplace.get_skill_proposal_base",
-  ]),
+    // The local gateway's own tools, kept by hand, then every tool the hosted connector lists.
+    "search", "describe", "call", "execute", "skills", "write", "request_access", "get_local_usage", "get_decisions", "share_usage",
+    "get_my_actions", "get_claude_fallback", "set_claude_fallback", ...hostedTools, ...Object.values(serviceToolNames),
+  ].map(name => `everyplace.${name}` as const)),
   enabled: v.boolean(),
 })
 

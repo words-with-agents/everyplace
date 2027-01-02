@@ -1,17 +1,19 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
+import { refDebounced } from "@vueuse/core"
 import { transformSync } from "esbuild"
 import * as vue from "vue"
 import { compileScript, parse } from "vue/compiler-sfc"
 import { rankByLabel, rankEntries, rankMatches, type PaletteEntry } from "../shared/command-palette.ts"
 import { computersUsingAlias } from "../shared/account-selection.ts"
+import { currentLimitingQuota } from "../shared/teleproxy-quota.ts"
 import { limitingQuota, quotaStale, remainingTime, savedResets, type ProxyAccount } from "../shared/teleproxy.ts"
 import { formatPercent } from "../shared/usage-view.ts"
 import { appGroup, groupApps } from "../app/utils/app-groups.ts"
 import { connectionCatalog, searchCatalog, type CatalogApp } from "../app/utils/connection-catalog.ts"
 import { connectionSearchText, indexCatalog, pickerApps, type ConnectionInventoryApp, type ConnectionRow } from "../app/utils/connection-migration.ts"
-import { accountStates } from "../app/utils/quota-window.ts"
+import { accountStates, visibleLimit } from "../app/utils/quota-window.ts"
 import snapshot from "../public/executor-catalog.json" with { type: "json" }
 
 const readApp = (rel: string) => readFileSync(new URL(`../app/${rel}`, import.meta.url), "utf8")
@@ -481,7 +483,8 @@ test("TeleproxyView uses 60s clock bucket and precomputed account Maps with exac
         return computersUsingAlias(machines, provider, alias)
       },
     },
-    "../../../shared/teleproxy": {
+    "../../../shared/teleproxy-quota": {
+      currentLimitingQuota,
       limitingQuota(a: ProxyAccount) {
         limitCalls++
         return limitingQuota(a)
@@ -491,7 +494,7 @@ test("TeleproxyView uses 60s clock bucket and precomputed account Maps with exac
       savedResets,
     },
     "../../../shared/usage-view": { formatPercent },
-    "../../utils/quota-window": { accountStates },
+    "../../utils/quota-window": { accountStates, visibleLimit },
   })
 
   const renderer = makeRenderer()
@@ -533,10 +536,10 @@ test("TeleproxyView uses 60s clock bucket and precomputed account Maps with exac
   const refState = (a: ProxyAccount, at: number) => {
     if (a.state !== "ready") return accountStates[a.state]
     if (quotaStale(a, at)) return "Out of date"
-    const limit = limitingQuota(a)
-    if (limit?.renews && limit.renews <= at) return "Updating"
+    const limit = currentLimitingQuota(a, at)
+    if (!limit && limitingQuota(a)) return "Updating"
     if (a.provider !== "antigravity" && limit?.left === 0) return limit === a.week ? "Weekly limit" : "5h limit"
-    const blocked = a.models.find(m => m.left === 0)
+    const blocked = a.models.find(m => m.left === 0 && (m.renews === null || m.renews > at))
     return blocked ? blocked.name + " limited" : accountStates.ready
   }
 
@@ -649,6 +652,8 @@ test("CommandPalette splits sources so heartbeats skip library rebuilds and rank
   const CommandPalette = compileSfc("CommandPalette.vue", {
     nextTick: vue.nextTick,
   }, {
+    "@vueuse/core": { refDebounced },
+    "./AppLogo.vue": { render: () => null },
     "@ui-sdk/vue/command": {
       Command: CommandStub, CommandGroup: passthrough, CommandGroupLabel: passthrough,
       CommandInput: { render: () => null }, CommandItem: CommandItemStub, CommandList: passthrough,
@@ -665,10 +670,7 @@ test("CommandPalette splits sources so heartbeats skip library rebuilds and rank
       },
     },
     "../../../shared/command-palette": { rankByLabel, rankEntries },
-    "../../utils/connection-catalog": {
-      logoStyle: () => ({}),
-      searchCatalog,
-    },
+    "../../utils/connection-catalog": { searchCatalog },
     "../../utils/connection-migration": { connectionSearchText },
   })
 

@@ -6,10 +6,11 @@ import { claudeLine, codexLine, digest, label, proxyLine } from "./parse.mjs"
 import { hasT3, readT3, t3Home } from "../t3-threads.mjs"
 import { attribution } from "./attribution.mjs"
 import { aggregateUsage } from "./model-library.mjs"
-import { readNew } from "./read.mjs"
+import { isLocked, readNew, scanStat } from "./read.mjs"
+import { skippedText } from "./text.mjs"
 import {
-  clearDailyCacheOk, costAttribution, dailyCacheReady, dailyModelCostsQuery, dailySummaryFromQuery, dailySummaryQuery,
-  dailyTokensFromQuery, dailyTokensQuery, DAY, EVENT_KEEP_MS, groupedModelCostsQuery, hasher,
+  clearDailyCacheOk, costAttribution, dailyCacheReady, dailyModelCostsQuery, dailySourceCostsQuery, dailySummaryFromQuery, dailySummaryQuery,
+  dailyTokensCoverCostsQuery, dailyTokensFromQuery, dailyTokensQuery, DAY, EVENT_KEEP_MS, groupedModelCostsQuery, hasher,
   isDailyCacheOk, open, rebuildDailyCacheInTx, recentQuery, refreshDailyDays, setDailyCacheOk, skillSamplesQuery,
   summaryQuery, tokensQuery, utcDayRange, writer,
 } from "./store.mjs"
@@ -903,7 +904,8 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
   }
 
   const { db, hash, write, stmts } = handle
-  const stats = { files: 0, lines: 0, records: 0 }
+  const stats = { files: 0, lines: 0, records: 0, skipped: [] }
+  const onLocked = error => stats.skipped.push(error.code)
   const batchMap = new Map()
   const allDirtyDayNums = new Set()
   const getDataVersion = stmts.dataVersion
@@ -1154,7 +1156,7 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
       const maxDepth = source.depth ?? 8
 
       const checkFileSync = (path, cachedStamp) => {
-        const stat = statSync(path, { throwIfNoEntry: false })
+        const stat = scanStat(path, onLocked)
         if (!stat) return { done: true, stamp: null }
         if (!dbStamps && stampMatches(cachedStamp, stat, transcript)) return { done: true, stamp: cachedStamp }
         const id = hash("file", path)
@@ -1181,7 +1183,7 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
         // Reconstruct the old parser's keys for skipped rows without changing the live session.
         const legacy = transcript && !resume && { session: rollout ? digest(rollout) : undefined }
         sharedBuf ??= Buffer.allocUnsafe(1 << 20)
-        const next = readNew(path, stat, resume, (buf, start, end, ctx) => {
+        const readLines = () => readNew(path, stat, resume, (buf, start, end, ctx) => {
           stats.lines++
           if (!ctx.session && rollout) ctx.session = digest(rollout)
           let o = null
@@ -1214,6 +1216,13 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
             source.parse(o, legacy, discardCopy, projectCache)
           if (!copied) source.parse(o, ctx, emit, projectCache)
         }, { skipMissing: true, buffer: sharedBuf, raw: true })
+        let next
+        try {
+          next = readLines()
+        } catch (error) {
+          if (!isLocked(error)) throw error
+          stats.skipped.push(error.code)
+        }
         if (!next) return null
         for (const [sid, record] of sessions) {
           queueBatch(`session\0${sid}`, { ...record, rawKey: null, invocationKey: null, session: sid })
@@ -1236,7 +1245,7 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
       while (stack.length) {
         if (shouldYield()) await yieldNow()
         const { dir, depth } = stack.pop()
-        const dirStat = statSync(dir, { throwIfNoEntry: false })
+        const dirStat = scanStat(dir, onLocked)
         if (!dirStat || !dirStat.isDirectory()) {
           dropDir(dirMap, dir)
           continue
@@ -1280,7 +1289,8 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
           let entries
           try {
             entries = readdirSync(dir, { withFileTypes: true })
-          } catch {
+          } catch (error) {
+            if (isLocked(error)) stats.skipped.push(error.code)
             dropDir(dirMap, dir)
             continue
           }
@@ -1334,7 +1344,7 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
     dbStamps = null
     flush()
     commit(true)
-    result = onDb ? onDb(db) : stats
+    result = onDb ? onDb(db, stats.skipped) : stats
     endDataVersion = getDataVersion.get().data_version
   } catch (error) {
     if (inTransaction) {
@@ -1371,8 +1381,21 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
   return result
 }
 
+const skippedReport = skipped => skipped.length > 0 && { count: skipped.length, reasons: [...new Set(skipped)] }
+
+let warned
+/** For the callers whose result has no room for it. A watcher collects for days, so only a change is repeated. */
+function warnSkipped(skipped) {
+  const report = skippedReport(skipped)
+  const line = report && skippedText(report)
+  if (line && line !== warned) console.error(line)
+  warned = line
+}
+
 export async function collect(where) {
-  return collectWith(where)
+  const { skipped, ...stats } = await collectWith(where)
+  warnSkipped(skipped)
+  return stats
 }
 
 const read = (data, fn, empty = []) => {
@@ -1531,12 +1554,18 @@ export async function usageCosts(where, { groupBy = "actor", from, to, skipColle
   const end = to === undefined ? Math.floor((where.now ?? Date.now()) / DAY) * DAY + DAY : dayStart(to) + DAY
   const start = from === undefined ? end - 30 * DAY : dayStart(from)
   if (start >= end) throw new Error("Choose an end date on or after the start date.")
-  const runQuery = (db) => {
+  const runQuery = (db, skipped = []) => {
+    warnSkipped(skipped)
     const range = utcDayRange(start, end)
     const dailyDim = DAILY_COST_DIM.get(groupBy)
     if (dailyDim && range && range.endDay !== null && dailyCacheReady(db)) {
       const rows = db.prepare(dailyModelCostsQuery(dailyDim)).iterate(range.startDay, range.endDay)
       return aggregateGroupedCosts(rows, { groupBy, emptyToNull: true })
+    }
+    if (groupBy === "source" && range && range.endDay !== null && dailyCacheReady(db)
+      && db.prepare(dailyTokensCoverCostsQuery).get(range.startDay, range.endDay).covered) {
+      const rows = db.prepare(dailySourceCostsQuery).iterate(range.startDay, range.endDay)
+      return aggregateGroupedCosts(rows, { groupBy })
     }
     const links = groupBy === "pr" ? pullRequests(where, hasher(db)) : null
     const spec = EVENT_COST_SPEC.get(groupBy) ?? { dimExpr: "NULL", needAttr: false, needSession: false }
@@ -1592,7 +1621,9 @@ export async function localUsage(where, { from, to, page, sampleSkills = false, 
   if (typeof sampleSkills !== "boolean") throw new Error("Use a boolean for sampleSkills.")
   const size = 50
   const range = { start, end, offset: ((page ?? 1) - 1) * size }
-  const runQuery = (db) => {
+  let skipped = []
+  const runQuery = (db, locked = []) => {
+    skipped = locked
     if (sampleSkills) return db.prepare(skillSamplesQuery).all(start, end, size + 1, range.offset)
     return {
       days: querySummary(db, { ...range, limit: page ? size + 1 : -1 }),
@@ -1602,6 +1633,8 @@ export async function localUsage(where, { from, to, page, sampleSkills = false, 
   const result = skipCollect
     ? read(where.data, runQuery, sampleSkills ? [] : { days: [], events: [] })
     : await collectWith(where, runQuery)
+  const unread = skippedReport(skipped)
+  const missing = unread && { skipped: unread }
   if (sampleSkills) {
     const visible = result.slice(0, size)
     return {
@@ -1611,10 +1644,11 @@ export async function localUsage(where, { from, to, page, sampleSkills = false, 
         assessment: assess(r), error: r.error === 1, durationMs: r.dur, previous: r.previous, next: r.next,
       })),
       nextPage: result.length > size ? (page ?? 1) + 1 : null,
+      ...missing,
     }
   }
   const { days, events } = result
-  if (!page) return { days, recent: events }
+  if (!page) return { days, recent: events, ...missing }
   const nextPage = days.length > size || events.length > size ? page + 1 : null
-  return { days: days.slice(0, size), recent: events.slice(0, size), nextPage }
+  return { days: days.slice(0, size), recent: events.slice(0, size), nextPage, ...missing }
 }

@@ -120,9 +120,9 @@ async function ensureBody(item: Item | null) {
         hydratedBodies.value = next
         emit("hydrated", fetched.id, fetched.version, fetched.files, fetched.body)
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (selected.value && itemCacheKey(selected.value) === key) {
-          loadItemError.value = `Couldn't load ${props.kind === "script" ? "script" : "instructions"}. Try again.`
+          loadItemError.value = `Couldn't load ${props.kind === "script" ? "script" : "instructions"}. ${problemText(error)}`
         }
       })
       .finally(() => {
@@ -196,7 +196,7 @@ function deleted() {
   <div v-else class="explorer">
     <aside class="explorer-list" :class="(selected || machine) && !showList && 'max-lg:hidden'" :aria-label="copy.title">
       <div class="explorer-bar">
-        <NuxtLink :to="'/plugins?workspace=' + encodeURIComponent(workspace.id)" class="truncate text-muted hover:underline">Plugins</NuxtLink>
+        <NuxtLink :to="'/plugins?workspace=' + encodeURIComponent(workspace.id)" class="truncate text-muted hover:underline">Library</NuxtLink>
         <span aria-hidden="true" class="text-dimmed max-lg:hidden">/</span>
         <h1 tabindex="-1" class="font-semibold">{{ copy.title }}</h1>
         <UiButton v-if="!draft" class="ml-auto" variant="ghost" size="sm" icon="i-lucide-plus" :aria-label="copy.add" @click="create" />

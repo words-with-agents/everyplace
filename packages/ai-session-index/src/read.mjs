@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { closeSync, openSync, readdirSync, readSync } from "node:fs"
+import { closeSync, openSync, readdirSync, readSync, statSync } from "node:fs"
 import { join } from "node:path"
 
 const CHUNK = 1 << 20
@@ -7,17 +7,31 @@ export const MAX_LINE = 16 << 20
 export const HEAD = 1024
 const EMPTY_HASH = createHash("sha256").digest("hex")
 
-export function* walk(root, match, depth = 8, strict = false, skipMissing = false) {
+export const isLocked = error => error?.code === "EACCES" || error?.code === "EPERM"
+
+/** A directory can allow listing names but deny access to their metadata. */
+export function scanStat(path, onLocked) {
+  try {
+    return statSync(path, { throwIfNoEntry: false })
+  } catch (error) {
+    if (!onLocked || !isLocked(error)) throw error
+    onLocked(error)
+  }
+}
+
+/** Matching files under `root`. With `strict`, a folder that cannot be read throws, except a locked one when `onLocked` counts it. */
+export function* walk(root, match, depth = 8, strict = false, skipMissing = false, onLocked) {
   let entries
   try {
     entries = readdirSync(root, { withFileTypes: true })
   } catch (error) {
-    if (strict && !(skipMissing && error.code === "ENOENT")) throw error
+    if (onLocked && isLocked(error)) onLocked()
+    else if (strict && !(skipMissing && error.code === "ENOENT")) throw error
     return
   }
   for (const entry of entries) {
     const path = join(root, entry.name)
-    if (entry.isDirectory() && depth > 0) yield* walk(path, match, depth - 1, strict, skipMissing)
+    if (entry.isDirectory() && depth > 0) yield* walk(path, match, depth - 1, strict, skipMissing, onLocked)
     else if (entry.isFile() && match.test(entry.name)) yield path
   }
 }

@@ -106,7 +106,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     return { code, executor, status: row.status, auth: row.auth }
   }
   const calls = () => readFileSync(join(root, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line))
-  return { set, gateway, connection, calls, report }
+  return { home, set, gateway, connection, calls, report }
 }
 
 const request = (name: string, args: object) => ({ method: "tools/call", params: { name, arguments: args } })
@@ -245,6 +245,22 @@ test("scoped reads reject extra operations, other teams and mixed scripts before
   assert.throws(() => netlify.calls(), /ENOENT/)
   const [search] = await netlify.gateway([request("search", {})])
   assert.deepEqual(schema({ result: search }, granted[1]).inputSchema.const, projectsCall.input)
+})
+
+test("a server Codex already runs gets no setup step, though config.toml does not name it", async t => {
+  const netlify = profile(t)
+  netlify.set(signedIn)
+  const [search] = await netlify.gateway([request("search", {})], ["--allow", granted[0]!])
+  assert.deepEqual(paths(search), [granted[0]])
+})
+
+test("scoped mode shows the sign-in step for its own key, and no step for another saved connection", async t => {
+  const netlify = profile(t)
+  writeFileSync(join(netlify.home, "config.toml"), `[mcp_servers.linear]\nurl = "https://mcp.linear.app/mcp"\n[mcp_servers.netlify-other]\nurl = "${NETLIFY_URL}"\n[mcp_servers.netlify-work]\nurl = "${NETLIFY_URL}"\n`)
+  writeFileSync(join(netlify.home, "../workspace/connections.json"), JSON.stringify([{ name: "Netlify", url: NETLIFY_URL }, { name: "linear", url: "https://mcp.linear.app/mcp" }, { name: "notion", url: "https://mcp.notion.com/mcp" }]))
+  netlify.set({ runtimeStatus: "authenticationRequired", authStatus: "notLoggedIn" })
+  const [search] = await netlify.gateway([request("search", {})])
+  assert.deepEqual(JSON.parse(search.content[0].text).map((entry: any) => entry.setup.command), ["everyplace connections login netlify-work"])
 })
 
 test("scoped mode refuses broader grants, unsafe slugs and other servers", async t => {

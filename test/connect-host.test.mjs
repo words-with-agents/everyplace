@@ -14,9 +14,10 @@ import { route } from "../cli/src/automation.mjs"
 import { connectState } from "../cli/src/connect.mjs"
 import { connectDir, createHost, deliver, resolveSession, turnEnded, wakeText } from "../cli/src/connect-host.mjs"
 import { drop } from "../cli/src/drop.mjs"
+import { claudePool } from "../cli/src/files.mjs"
 import { startLink } from "../cli/src/link.mjs"
 import { createSender } from "../cli/src/link-send.mjs"
-import { createSessions, poolDir, sessionSources } from "../cli/src/link-sessions.mjs"
+import { createSessions, sessionSources } from "../cli/src/link-sessions.mjs"
 import { ANTIGRAVITY_ID, CLAUDE_ID, CODEX_ID, SITE, antigravity, fixtures } from "./link-fixtures.mjs"
 
 const EVENT = { id: "ev1", kind: "comment", dropId: "drop123", version: 2, messageId: "msg9" }
@@ -55,7 +56,7 @@ async function setup(t, okAt) {
   const logger = { info() {}, warn() {} }
   const recorder = createSpanRecorder({ sink() {} })
   const t3Dir = join(where.home, ".t3")
-  const sender = createSender({ env, home: where.home, pool: poolDir(env, where), t3Dir, recorder, logger })
+  const sender = createSender({ env, home: where.home, pool: claudePool(where.home, env), t3Dir, recorder, logger })
   const sessions = createSessions({ sources: sessionSources(env, where), events: createEventLog(), recorder, logger, t3Dir, sendable: sender.describe })
   t.after(() => {
     sessions.close()
@@ -220,7 +221,7 @@ appendFileSync(process.env.FAKE_LOG, JSON.stringify({ args: process.argv.slice(2
   const log = join(root, "claude.log")
   writeFileSync(log, "")
   const logger = { info() {}, warn() {} }
-  const sender = createSender({ env: { ...env, PATH: `${bin}:${process.env.PATH}`, FAKE_LOG: log }, home: where.home, pool: poolDir(env, where), t3Dir: join(where.home, ".t3"), recorder: createSpanRecorder({ sink() {} }), logger })
+  const sender = createSender({ env: { ...env, PATH: `${bin}:${process.env.PATH}`, FAKE_LOG: log }, home: where.home, pool: claudePool(where.home, env), t3Dir: join(where.home, ".t3"), recorder: createSpanRecorder({ sink() {} }), logger })
   const sessions = {
     async list() {},
     entry: id => ({ id, tool: "claude", folder: root, path: join(where.home, ".claude", "projects", "p", "abc.jsonl") }),
@@ -268,7 +269,7 @@ wait()
   const log = join(root, "turns.log")
   const release = join(root, "release")
   writeFileSync(log, "")
-  const sender = createSender({ env: { ...env, PATH: `${bin}:${process.env.PATH}`, FAKE_LOG: log, FAKE_RELEASE: release }, home: where.home, pool: poolDir(env, where), t3Dir: join(where.home, ".t3"), recorder: createSpanRecorder({ sink() {} }), logger: { info() {}, warn() {} } })
+  const sender = createSender({ env: { ...env, PATH: `${bin}:${process.env.PATH}`, FAKE_LOG: log, FAKE_RELEASE: release }, home: where.home, pool: claudePool(where.home, env), t3Dir: join(where.home, ".t3"), recorder: createSpanRecorder({ sink() {} }), logger: { info() {}, warn() {} } })
   const sessions = {
     async list() {},
     entry: id => ({ id, tool, folder: root, path: join(where.home, ".claude", "projects", "p", "abc.jsonl") }),
@@ -312,7 +313,7 @@ for (const tool of ["claude", "codex"]) {
 test("a Claude Code session that T3 runs keeps its turn until the T3 run the wake started has finished", async t => {
   const { options, count } = await setup(t, 1)
   const { env, where, t3Dir } = options
-  const sender = createSender({ env, home: where.home, pool: poolDir(env, where), t3Dir, recorder: createSpanRecorder({ sink() {} }), logger: { info() {}, warn() {} } })
+  const sender = createSender({ env, home: where.home, pool: claudePool(where.home, env), t3Dir, recorder: createSpanRecorder({ sink() {} }), logger: { info() {}, warn() {} } })
   const db = new DatabaseSync(join(t3Dir, "userdata", "statev2.sqlite"))
   t.after(async () => {
     db.close()
@@ -390,7 +391,7 @@ appendFileSync(process.env.FAKE_ROLLOUT, JSON.stringify({ timestamp: new Date().
   const logger = { info() {}, warn() {} }
   const recorder = createSpanRecorder({ sink() {} })
   const t3Dir = join(where.home, ".t3")
-  const sender = createSender({ env: { ...env, PATH: `${bin}:${env.PATH}`, FAKE_ROLLOUT: codex }, home: where.home, pool: poolDir(env, where), t3Dir, recorder, logger })
+  const sender = createSender({ env: { ...env, PATH: `${bin}:${env.PATH}`, FAKE_ROLLOUT: codex }, home: where.home, pool: claudePool(where.home, env), t3Dir, recorder, logger })
   const sessions = createSessions({ sources: sessionSources(env, where), events: createEventLog(), recorder, logger, t3Dir, sendable: sender.describe })
   t.after(async () => {
     sessions.close()
@@ -570,6 +571,47 @@ test("host.projects caches statev2 reads, invalidates on WAL/DELETE changes and 
   assert.deepEqual(host.projects(), ["reborn"])
   env.PATH = `${bin}:${emptyBin}`
   assert.deepEqual(host.projects(), [])
+})
+
+test("host.projects keeps its names across unrelated T3 writes and reads them again for a thread or project change", t => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-projects-key-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const bin = join(root, "bin")
+  const where = { data: join(root, "data"), home: join(root, "home") }
+  const dbDir = join(where.home, ".t3", "userdata")
+  mkdirSync(bin)
+  mkdirSync(dbDir, { recursive: true })
+  writeFileSync(join(bin, "t3"), "#!/bin/sh\nexit 0\n", { mode: 0o755 })
+  const db = new DatabaseSync(join(dbDir, "statev2.sqlite"))
+  t.after(() => db.close())
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title TEXT NOT NULL, deleted_at TEXT, archived_at TEXT);
+    CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, created_at TEXT NOT NULL, deleted_at TEXT);
+    CREATE TABLE messages (text TEXT);
+    INSERT INTO projection_projects VALUES ('p1', 'alpha', NULL, NULL), ('p2', 'beta', NULL, NULL);
+    INSERT INTO orchestration_v2_projection_threads VALUES ('t1', 'p1', '2026-12-10', NULL), ('t2', 'p2', '2026-12-12', NULL);
+  `)
+  const host = createHost({ dir: connectDir(where), where, env: { PATH: bin }, logger: { info() {} } })
+  const prepare = t.mock.method(DatabaseSync.prototype, "prepare")
+  /** The names after a write, with how many queries read the signature and how many read the names. */
+  const after = (sql) => {
+    if (sql) db.exec(sql)
+    prepare.mock.resetCalls()
+    const names = host.projects()
+    const queries = prepare.mock.calls.map(call => call.arguments[0])
+    const full = queries.filter(query => query.includes("GROUP BY p.project_id")).length
+    return { names, key: queries.length - full, full }
+  }
+  assert.deepEqual(after(), { names: ["beta", "alpha"], key: 1, full: 1 })
+  assert.deepEqual(after(), { names: ["beta", "alpha"], key: 0, full: 0 })
+  assert.deepEqual(after("INSERT INTO messages VALUES ('hello')"), { names: ["beta", "alpha"], key: 1, full: 0 })
+  // The hit saved the new file state, so the next read opens nothing.
+  assert.deepEqual(after(), { names: ["beta", "alpha"], key: 0, full: 0 })
+  assert.deepEqual(after("INSERT INTO orchestration_v2_projection_threads VALUES ('t3', 'p1', '2026-12-15', NULL)"), { names: ["alpha", "beta"], key: 1, full: 1 })
+  assert.deepEqual(after("UPDATE orchestration_v2_projection_threads SET deleted_at = '2026-12-16' WHERE thread_id = 't3'"), { names: ["beta", "alpha"], key: 1, full: 1 })
+  assert.deepEqual(after("UPDATE projection_projects SET title = 'renamed' WHERE project_id = 'p1'"), { names: ["beta", "renamed"], key: 1, full: 1 })
+  assert.deepEqual(after("UPDATE projection_projects SET archived_at = '2026-12-16' WHERE project_id = 'p2'"), { names: ["renamed"], key: 1, full: 1 })
 })
 
 for (const mode of ["WAL", "DELETE"]) {

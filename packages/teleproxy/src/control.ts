@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { logout, readAccounts, subscriptionEnded } from "./accounts.ts"
 import { built } from "./built.ts"
 import { claudeProfiles } from "./claude.ts"
-import { claudeCooldowns, closeClaudeRotation, selectClaudeAsync, type ClaudeSelection } from "./claude-rotation.ts"
+import { claudeCooldowns, closeClaudeRotation, selectClaude, type ClaudeSelection } from "./claude-rotation.ts"
 import type { Pool } from "./pool.ts"
 
 const socket = (dir: string) => join(dir, "control.sock")
@@ -17,7 +17,7 @@ export function control(pool: Pool) {
     try {
       if (req.method !== "POST") throw new Error()
       let body = ""
-      for await (const chunk of req) {
+      for await (const chunk of req.setEncoding("utf8")) {
         body += chunk
         if (body.length > 8192) throw new Error()
       }
@@ -49,7 +49,7 @@ export function control(pool: Pool) {
 }
 
 export async function manage(pool: Pool, path: string, input: ClaudeSelection & { failedAt?: string, auth_index?: string, operation?: string, requestId?: string }) {
-  if (path === "/claude" && pool.env.TELEPROXY_POOL_READ_ONLY !== "1") return await selectClaudeAsync(pool.dir, pool.router, input)
+  if (path === "/claude" && pool.env.TELEPROXY_POOL_READ_ONLY !== "1") return await selectClaude(pool.dir, pool.router, input)
   if (path === "/recover-codex") return { ready: pool.env.TELEPROXY_POOL_READ_ONLY !== "1" && pool.recoverCodex(input) }
   const accounts = pool.accounts
   // Routing retains limits until renewal. Reports use the desktop's 20-minute freshness window.
@@ -86,12 +86,13 @@ export async function manage(pool: Pool, path: string, input: ClaudeSelection & 
     id: profile.id, provider: profile.provider, note: "alias: " + profile.name, localQuota: profile,
   }))] }
   if (path === "/reload" && pool.env.TELEPROXY_POOL_READ_ONLY !== "1") {
-    const saved = readAccounts(pool.dir)
+    const damaged: string[] = []
+    const saved = readAccounts(pool.dir, damaged)
     let removed = 0
     let renewed = 0
     for (let index = accounts.length - 1; index >= 0; index--) {
       const account = accounts[index]
-      if (account.refreshing) continue
+      if (account.refreshing || damaged.includes(account.path)) continue
       const next = saved.find(a => a.id === account.id)
       // Requests in flight hold the record itself, so they finish on the grant they started with.
       if (!next) {
@@ -108,7 +109,7 @@ export async function manage(pool: Pool, path: string, input: ClaudeSelection & 
     }
     const added = saved.filter(a => !accounts.some(b => b.id === a.id))
     accounts.push(...added)
-    return { added: added.length, removed, renewed }
+    return { added: added.length, removed, renewed, ...(damaged.length > 0 && { damaged: damaged.length }) }
   }
   const account = accounts.find(a => a.id === input.auth_index)
   if (!account) throw new Error()
@@ -135,8 +136,10 @@ export function client(dir: string, path: string, input?: string | object) {
   return new Promise<string>((resolve, reject) => {
     const req = request({ socketPath: socket(dir), method: "POST", path, signal: AbortSignal.timeout(10000) }, res => {
       let body = ""
+      res.setEncoding("utf8")
       res.on("data", chunk => { body += chunk })
       res.on("end", () => res.statusCode === 200 ? resolve(body) : reject(new Error("Control operation refused")))
+      res.on("error", reject)
     })
     req.on("error", reject)
     req.end(JSON.stringify(typeof input === "string" ? { auth_index: input } : input ?? {}))

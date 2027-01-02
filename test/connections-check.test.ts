@@ -99,6 +99,15 @@ test("checks exact URLs across pages and separates local servers, without callin
   assert.match((await run()).text, /No tools were called/)
 })
 
+test("a tool description with U+2028 and U+2029 does not break the Codex connection", async t => {
+  const url = "https://app.invalid/mcp"
+  const tools = { read: { description: "before\u2028middle\u2029after" } }
+  const run = fixture(t, [{ name: "App", url }], [remote("app", url)], [[{ ...connected("app"), httpUrl: url, tools }]])
+  const { code, text } = await run("--json")
+  assert.equal(code, 0)
+  assert.equal(JSON.parse(text).connections[0].status, "discovered")
+})
+
 test("two accounts at the same URL keep separate registrations", async t => {
   const url = "https://app.invalid/mcp"
   const run = fixture(t, [{ name: "App", url }], [remote("work", url), remote("personal", url)], [[
@@ -179,6 +188,41 @@ test("reports the last complete inventory when startup does not settle", { timeo
   assert.equal(code, 2)
   assert.ok(existsSync(join(run.env.EVERYPLACE_HOME, "refresh-stalled")))
   assert.deepEqual(report(text).connections.map(({ name, status }) => [name, status]), [["busy", "unavailable"]])
+})
+
+test("keeps the row order and the first match for repeated names, addresses and origins", async t => {
+  const url = (path: string) => `https://app.invalid/${path}`
+  const run = fixture(t, [
+    { name: "One", url: url("one") }, { name: "Hinted", url: url("hinted") }, { name: "New", url: url("new") },
+    { name: "One again", url: url("one") }, { name: "Off", url: url("off") }, { name: "Moved", url: url("moved") },
+  ], [
+    remote("b", url("one")), remote("a", url("one")), { ...remote("a", url("new")), enabled: false },
+    remote("hinted", url("hinted")), remote("hinted-too", url("hinted")), { ...remote("off", url("off")), enabled: false },
+    remote("moved", url("moved")), { name: "shell", transport: { type: "stdio", command: "command-path" } },
+  ], [[
+    { ...connected("a"), httpUrl: url("one") }, { ...connected("a"), httpUrl: url("one"), authStatus: "bearerToken" },
+    connected("hinted"), { ...connected("moved"), httpUrl: url("moved"), httpOrigin: "https://other.invalid" },
+    { ...connected("plugin"), httpUrl: url("plugin") }, { ...connected("bare"), httpUrl: null },
+  ]])
+  const { code, text } = await run("--json")
+  assert.equal(code, 2)
+  assert.deepEqual(JSON.parse(text).connections.map((row: any) => [row.origin, row.name, row.server, row.status, row.auth]), [
+    ["workspace", "One", "a", "discovered", "oAuth"],
+    ["workspace", "One", "a", "discovered", "bearerToken"],
+    ["workspace", "One", "b", "unavailable", "unknown"],
+    ["workspace", "Hinted", "hinted-too", "unavailable", "unknown"],
+    ["workspace", "New", "a", "disabled", "unknown"],
+    ["workspace", "One again", "a", "discovered", "oAuth"],
+    ["workspace", "One again", "a", "discovered", "bearerToken"],
+    ["workspace", "One again", "b", "unavailable", "unknown"],
+    ["workspace", "Off", "off", "disabled", "unknown"],
+    ["workspace", "Moved", null, "missing", "unknown"],
+    ["local", "hinted", "hinted", "discovered", "oAuth"],
+    ["local", "moved", "moved", "discovered", "oAuth"],
+    ["local", "plugin", "plugin", "discovered", "oAuth"],
+    ["local", "bare", "bare", "discovered", "oAuth"],
+    ["local", "shell", "shell", "unavailable", "unknown"],
+  ])
 })
 
 test("an origin-only status cannot prove a workspace URL match", async t => {
@@ -541,6 +585,15 @@ test("a malformed config.toml fails with a fixed message that never quotes the s
   assert.throws(() => serversIn(text), (error: Error) => fixed.test(error.message) && !error.message.includes(secret))
   const env = { EVERYPLACE_HOME: root, EVERYPLACE_TEST_HOME: root, CODEX_HOME: join(root, "codex") }
   await assert.rejects(main(["connections", "login", "google_calendar"], { env, log: () => {} }), (error: Error) => fixed.test(error.message))
+})
+
+test("a 64-bit integer in config.toml does not make its servers unreadable", () => {
+  const text = `[mcp_servers.docs]
+url = "https://docs.example/mcp"
+startup_timeout_sec = 30
+limit = 9223372036854775807
+`
+  assert.deepEqual({ ...serversIn(text).docs }, { url: "https://docs.example/mcp", startup_timeout_sec: 30, limit: 9223372036854775807n })
 })
 
 test("offline access is appended to the address Codex printed without reserialising it", () => {

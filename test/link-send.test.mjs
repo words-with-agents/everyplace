@@ -7,6 +7,7 @@ import { join } from "node:path"
 import { test } from "node:test"
 import { isHostError } from "fleetlink"
 import { createSpanRecorder, newTrace } from "fleetlink/trace"
+import { claudePool } from "../cli/src/files.mjs"
 import { startLink } from "../cli/src/link.mjs"
 import { createSender } from "../cli/src/link-send.mjs"
 import { CLAUDE_ID, CODEX_ID, SITE, at, cli, fixtures, freePort, line, pairDevice, until } from "./link-fixtures.mjs"
@@ -44,24 +45,24 @@ function setup(root) {
   const base = fixtures(root, work)
   const { env, where, project, claude, codex } = base
   for (const folder of ["demo", "other"]) mkdirSync(join(work, folder), { recursive: true })
-  const account = join(where.data, "accounts", "claude", "work")
+  const account = join(claudePool(where.home, env), "claude", "work")
   copyFileSync(new URL("../packages/teleproxy/src/claude-launch.mjs", import.meta.url), join(account, "launch.mjs"))
   chmodSync(join(account, "launch.mjs"), 0o700)
   const plain = join(project, `${PLAIN_ID}.jsonl`)
   const claudeRecord = (id, uuid, role, content) => line({ sessionId: id, cwd: join(work, "demo"), version: "2.0.0", type: role, uuid, parentUuid: null, timestamp: at(0), message: { role, content } })
   writeFileSync(plain, claudeRecord(PLAIN_ID, "p1", "user", "Plain session"))
-  const signedOut = join(where.data, "accounts", "claude", "gone", "projects", "-work-demo")
+  const signedOut = join(claudePool(where.home, env), "claude", "gone", "projects", "-work-demo")
   mkdirSync(signedOut, { recursive: true })
   writeFileSync(join(signedOut, `${SIGNED_OUT_ID}.jsonl`), claudeRecord(SIGNED_OUT_ID, "s1", "user", "Signed out"))
   // An account that links its `projects` to the home folder, as `teleproxy claude --launcher` leaves it.
-  const linked = join(where.data, "accounts", "claude", "linked")
+  const linked = join(claudePool(where.home, env), "claude", "linked")
   const shared = join(where.home, ".claude", "projects", "-work-demo", `${SHARED_ID}.jsonl`)
   mkdirSync(join(where.home, ".claude", "projects", "-work-demo"), { recursive: true })
   mkdirSync(linked)
   copyFileSync(join(account, "launch.mjs"), join(linked, "launch.mjs"))
   symlinkSync(join(where.home, ".claude", "projects"), join(linked, "projects"))
   writeFileSync(shared, claudeRecord(SHARED_ID, "h1", "user", "Shared session"))
-  writeFileSync(join(where.data, "accounts", "claude", "auto.mjs"), FAKE, { mode: 0o755 })
+  writeFileSync(join(claudePool(where.home, env), "claude", "auto.mjs"), FAKE, { mode: 0o755 })
 
   const bin = join(root, "bin")
   const log = join(root, "log")
@@ -212,7 +213,7 @@ test("T3 gets a message while the session's transcript is still being read", asy
   const root = mkdtempSync(join(tmpdir(), "everyplace-link-send-t3-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const { env, where, calls } = setup(root)
-  const sender = createSender({ env, home: where.home, pool: join(where.data, "accounts"), t3Dir: join(where.home, ".t3"), recorder: createSpanRecorder({ sink() {} }), logger: { info() {}, warn() {} } })
+  const sender = createSender({ env, home: where.home, pool: claudePool(where.home, env), t3Dir: join(where.home, ".t3"), recorder: createSpanRecorder({ sink() {} }), logger: { info() {}, warn() {} } })
   const follows = []
   const sessions = {
     entry: id => ({ id, tool: "claude", t3: { threadId: "thread-1" } }),
@@ -313,4 +314,62 @@ test("describe.batch hoists pool and open-session scans across sessions without 
   // Freshness: a new batch sees pid-file removal immediately.
   unlinkSync(liveFile)
   assert.deepEqual(sender.describe.batch()(list[3]), { via: "claude" })
+})
+
+test("a send canceled before its command starts delivers nothing and frees the session", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-send-cancel-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where, work, claude, codex, calls } = setup(root)
+  const plain = join(claude, "..", `${PLAIN_ID}.jsonl`)
+  const sender = createSender({ env, home: where.home, pool: claudePool(where.home, env), t3Dir: join(where.home, ".t3"), recorder: createSpanRecorder({ sink() {} }), logger: { info() {}, warn() {} } })
+  t.after(() => sender.close())
+  const cases = [
+    { id: `claude:${CLAUDE_ID}`, tool: "claude", t3: { threadId: "thread-1" }, result: { accepted: true, via: "t3", threadId: "thread-1" } },
+    { id: `claude:${PLAIN_ID}`, tool: "claude", folder: join(work, "demo"), path: plain, result: { accepted: true, via: "claude" } },
+    { id: `codex:${CODEX_ID}`, tool: "codex", folder: join(work, "other"), path: codex, result: { accepted: true, via: "codex" } },
+  ]
+  for (const { result, ...session } of cases) {
+    const before = calls().length
+    for (const step of ["entry", "follow", "timeout"]) {
+      const request = new AbortController()
+      let started = 0
+      let stopped = 0
+      const sessions = {
+        async entry() {
+          if (step === "entry") request.abort()
+          return session
+        },
+        // T3 does not wait for the transcript, so the abort comes before the first await.
+        follow(_id, turn) {
+          started++
+          if (step === "timeout") turn.finish("timeout")
+          request.abort()
+          return Promise.resolve({ settle() {}, stop: () => stopped++ })
+        },
+      }
+      await assert.rejects(sender.send(sessions, { id: session.id, text: HOSTILE }, { signal: request.signal }), { code: "connection_closed", message: "The request was canceled before the message was sent." })
+      assert.equal(sender.turn(session.id), undefined)
+      assert.deepEqual([started, stopped], step === "entry" ? [0, 0] : [1, 1])
+    }
+
+    const sessions = { entry: async () => session, follow: async () => ({ settle() {}, stop() {} }) }
+    assert.deepEqual(await sender.send(sessions, { id: session.id, text: HOSTILE }, { signal: new AbortController().signal }), result)
+    await sender.turn(session.id)?.ended
+    assert.equal(calls().length, before + 1, `${result.via} runs only for the send nobody canceled`)
+  }
+  assert.deepEqual(calls().map(call => Buffer.from(call.stdin, "base64").toString("utf8")), cases.map(() => HOSTILE))
+})
+
+test("a session record that holds no object does not hide the sessions open elsewhere", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-send-null-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const config = join(root, ".claude")
+  const registry = join(config, "sessions")
+  mkdirSync(registry, { recursive: true })
+  for (const [pid, text] of [[1, "null"], [2, "42"], [3, "[]"], [4, "\"text\""]]) writeFileSync(join(registry, `${pid}.json`), text)
+  writeFileSync(join(registry, `${process.pid}.json`), JSON.stringify({ pid: process.pid, sessionId: "open", procStart: procStart(process.pid) }))
+  const sender = createSender({ env: {}, home: root, pool: join(root, "pool"), t3Dir: join(root, "t3"), recorder: createSpanRecorder({ sink() {} }), logger: { info() {}, warn() {} } })
+  const describe = id => sender.describe({ id: `claude:${id}`, tool: "claude", folder: root, path: join(config, "projects", "demo", `${id}.jsonl`) })
+  assert.deepEqual(describe("open"), { via: "claude", caveat: "open-elsewhere" })
+  assert.deepEqual(describe("idle"), { via: "claude" })
 })

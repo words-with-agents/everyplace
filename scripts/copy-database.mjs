@@ -9,9 +9,10 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs"
 const RENAMED = { usage: "usage_days" }
 const migrationTables = new Set(["d1_migrations", "__drizzle_migrations", "_hub_migrations", "__vitehub_d1_migration_identities"])
 // D1 refuses statements over 100 KB, so a long row goes in with empty text and then appended pieces.
-// A piece of 15,000 characters stays under the limit even when every character takes four bytes.
-const LIMIT = 90_000
+const D1_LIMIT = 100_000
 const PIECE = 15_000
+// Each NUL adds two concatenations. Switch to hex before D1 reaches 100 nested operators.
+const NULS = 40
 
 export function migrations(root = new URL("../server/databases/default/migrations/", import.meta.url)) {
   return readdirSync(root, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name).sort()
@@ -46,15 +47,57 @@ function literal(value) {
   if (value === null) return "NULL"
   if (typeof value === "number" || typeof value === "bigint") return String(value)
   if (value instanceof Uint8Array) return `X'${Buffer.from(value).toString("hex")}'`
-  return `'${value.replaceAll("'", "''")}'`
+  const quoted = `'${value.replaceAll("'", "''")}'`
+  if (!value.includes("\0")) return quoted
+  const compact = compactLiteral(value)
+  if (value.split("\0", NULS + 2).length > NULS + 1) return compact
+  const expanded = quoted.replaceAll("\0", "' || char(0) || '")
+  return Buffer.byteLength(compact) < Buffer.byteLength(expanded) ? compact : expanded
 }
 
-function* pieces(text) {
+function compactLiteral(value) {
+  // Quote each run that takes fewer bytes as text than as hex.
+  const hex = text => `CAST(X'${Buffer.from(text).toString("hex")}' AS TEXT)`
+  const parts = []
+  let at = 0
+  for (const { 0: text, index } of value.matchAll(/[^\0]+/g)) {
+    // Interior runs also split one hex literal into two.
+    const edge = index === 0 || index + text.length === value.length
+    const overhead = edge ? 6 : 10 + hex("").length
+    const savings = Buffer.byteLength(text.replaceAll("'", "")) - overhead
+    if (savings <= 0) continue
+    if (at < index) parts.push(hex(value.slice(at, index)))
+    parts.push(literal(text))
+    at = index + text.length
+  }
+  if (at < value.length) parts.push(hex(value.slice(at)))
+  if (parts.length <= 90) return parts.join(" || ")
+  // SQLite associates || to the left. Group longer expressions so each level
+  // adds at most 31 operators, leaving room for the surrounding UPDATE.
+  return concatenate(parts)
+}
+
+function concatenate(parts) {
+  if (parts.length <= 32) return parts.join(" || ")
+  const groups = []
+  for (let i = 0; i < parts.length; i += 32)
+    groups.push(`(${parts.slice(i, i + 32).join(" || ")})`)
+  return concatenate(groups)
+}
+
+function* appendStatements(text, update) {
   for (let at = 0; at < text.length;) {
     let end = Math.min(at + PIECE, text.length)
     // Keep both halves of a surrogate pair in one piece.
     if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--
-    yield text.slice(at, end)
+    let statement = update(text.slice(at, end))
+    while (Buffer.byteLength(statement) > D1_LIMIT) {
+      end = at + Math.floor((end - at) / 2)
+      if (end > at && /[\uD800-\uDBFF]/.test(text[end - 1])) end--
+      if (end === at) throw new Error("An update is too long for one D1 statement.")
+      statement = update(text.slice(at, end))
+    }
+    yield statement
     at = end
   }
 }
@@ -131,31 +174,40 @@ function copyRows(source, schema) {
     // An optional reference to a row that is not in yet is filled in after every insert.
     const later = new Set(foreignKeys(check, to).filter(fk => !fk.required && sorted.findIndex(plan => plan.to === fk.table) >= position).map(fk => fk.column))
     counts[to] = 0
-    for (const row of source.prepare(`SELECT * FROM "${from}"`).iterate()) {
+    // Node 24.15 truncates SQLite text at the first NUL. Escape text inside SQLite
+    // before reading it, leaving blobs, numbers and NULL in their native types.
+    const fields = present.map(column =>
+      `CASE typeof("${column}") WHEN 'text' THEN json_quote("${column}") ELSE "${column}" END AS "${column}"`)
+    for (const row of source.prepare(`SELECT ${fields.join(", ")} FROM "${from}"`).iterate()) {
+      for (const column of present) if (typeof row[column] === "string") row[column] = JSON.parse(row[column])
       counts[to]++
       const where = () => {
         if (!key.length) throw new Error(`"${to}" has no primary key to update a copied row.`)
+        if (key.some(column => row[column] == null || later.has(column))) throw new Error(`"${to}" needs a non-null primary key to update a copied row.`)
         return key.map(column => `"${column}" = ${literal(row[column])}`).join(" AND ")
       }
+      const appends = []
       const values = present.map(column => later.has(column) ? "NULL" : literal(row[column]))
       for (const column of present) if (later.has(column) && row[column] !== null) patches.push(`UPDATE "${to}" SET "${column}" = ${literal(row[column])} WHERE ${where()};`)
-      const appends = []
       const insert = () => `INSERT INTO "${to}" (${list}) VALUES (${values.join(", ")});`
-      const long = present.map((column, i) => [column, i]).filter(([column]) => typeof row[column] === "string")
+      const long = present.map((column, i) => [column, i]).filter(([column]) => typeof row[column] === "string" && !key.includes(column) && !later.has(column))
         .sort(([a], [b]) => row[b].length - row[a].length)
-      while (Buffer.byteLength(insert()) > LIMIT && long.length) {
+      while (Buffer.byteLength(insert()) > D1_LIMIT && long.length) {
         const [column, i] = long.shift()
         values[i] = "''"
         appends.push(column)
       }
-      if (Buffer.byteLength(insert()) > LIMIT) throw new Error(`A row of "${from}" is too long for one D1 statement.`)
+      if (Buffer.byteLength(insert()) > D1_LIMIT) throw new Error(`A row of "${from}" is too long for one D1 statement.`)
       statements.push(insert())
       for (const column of appends) {
-        for (const piece of pieces(row[column])) statements.push(`UPDATE "${to}" SET "${column}" = "${column}" || ${literal(piece)} WHERE ${where()};`)
+        const condition = where()
+        const update = piece => `UPDATE "${to}" SET "${column}" = "${column}" || ${literal(piece)} WHERE ${condition};`
+        for (const statement of appendStatements(row[column], update)) statements.push(statement)
       }
     }
   }
   statements.push(...patches, ...triggers.map(trigger => trigger.sql + ";"))
+  if (statements.some(statement => Buffer.byteLength(statement) > D1_LIMIT)) throw new Error("Generated SQL is too long for one D1 statement.")
   const sql = statements.join("\n") + "\n"
 
   // D1 may run each statement on its own, so check every one with foreign keys on.

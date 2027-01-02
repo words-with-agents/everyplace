@@ -56,8 +56,8 @@ const HELD = {
           />
         </label>
       </h3>
-      <p v-if="entry.error" class="mt-3 text-sm text-warning">Couldn't read this agent's files on this computer ({{ entry.error }}).</p>
-      <dl v-else class="mt-3 grid gap-3 text-sm">
+      <p v-if="entry.error" class="mt-3 text-sm text-warning">Couldn't read {{ entry.memory ? "all of " : "" }}this agent's files on this computer ({{ entry.error }}).</p>
+      <dl v-if="!entry.error || entry.memory" class="mt-3 grid gap-3 text-sm">
         <div v-if="entry.instructions">
           <dt class="text-dimmed">Instructions <code class="ml-1 text-xs">{{ entry.instructions.path }}</code></dt>
           <dd v-if="entry.instructions.held" class="text-warning">{{ HELD[entry.instructions.held] }}</dd>

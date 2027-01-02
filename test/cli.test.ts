@@ -6,6 +6,7 @@ import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { performance } from "node:perf_hooks"
+import { DatabaseSync } from "node:sqlite"
 import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
@@ -144,6 +145,38 @@ test("sync leaves a symlinked global file alone without a conflict, and unpair r
   }
 })
 
+test("unpair that can't remove its instructions says so and finishes when run again", async (t) => {
+  const db = testDb()
+  const [ws] = await initializeWorkspaces(db, "u1")
+  await saveItem(db, "u1", ws!.id, { kind: "instruction", name: "style.md", body: "Be brief." })
+  const { home } = temp(t)
+  mkdirSync(join(home, ".codex"))
+  const file = join(home, ".codex", "AGENTS.md")
+  writeFileSync(file, "Mine.\n")
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data"), PATH: "" }
+  const run = (...args: string[]) => main(args, { env, log: () => {} })
+  const server = await deviceServer(db)
+  const { renameSync } = fs
+  try {
+    server.approve("u1", ws!.id)
+    assert.equal(await run("pair", "--server", server.url), 0)
+    fs.renameSync = (from, to) => {
+      if (to === file) throw Object.assign(new Error("full"), { code: "ENOSPC" })
+      renameSync(from, to)
+    }
+    syncBuiltinESMExports()
+    await assert.rejects(run("unpair"), /still in .*AGENTS\.md.*ENOSPC.*Run unpair again/)
+    fs.renameSync = renameSync
+    syncBuiltinESMExports()
+    assert.equal(await run("unpair"), 0)
+    assert.equal(readFileSync(file, "utf8"), "Mine.\n")
+  } finally {
+    fs.renameSync = renameSync
+    syncBuiltinESMExports()
+    await server.close()
+  }
+})
+
 test("pair fetches everything, sync picks up changes, removal stops the computer", async (t) => {
   const db = testDb()
   const [ws] = await initializeWorkspaces(db, "u1")
@@ -199,6 +232,63 @@ test("pair fetches everything, sync picks up changes, removal stops the computer
     assert.equal(readFileSync(join(home, "data", backup!, "instructions", "style.md"), "utf8"), "Be brief.")
     assert.equal(existsSync(join(home, "data", "config.json")), false)
   } finally {
+    await server.close()
+  }
+})
+
+test("pair cut short while it saves the pairing can be run again", async (t) => {
+  const db = testDb()
+  const [ws] = await initializeWorkspaces(db, "u1")
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data"), PATH: "" }
+  const run = (...args: string[]) => main(args, { env, log: () => {} })
+  const server = await deviceServer(db)
+  const { linkSync, writeFileSync: write } = fs
+  // Some file systems, such as exFAT, have no hard links.
+  fs.linkSync = (from, to) => { if (!String(to).startsWith(home)) return linkSync(from, to); throw Object.assign(new Error("no hard links"), { code: "EPERM" }) }
+  try {
+    server.approve("u1", ws!.id)
+    fs.writeFileSync = (file, data, options) => {
+      if (!String(file).startsWith(join(home, "data", "config.json"))) return write(file, data, options)
+      write(file, String(data).slice(0, 20), options)
+      throw Object.assign(new Error("full"), { code: "ENOSPC" })
+    }
+    syncBuiltinESMExports()
+    await assert.rejects(run("pair", "--server", server.url), { code: "ENOSPC" })
+    fs.writeFileSync = write
+    syncBuiltinESMExports()
+    server.approve("u1", ws!.id)
+    assert.equal(await run("pair", "--server", server.url), 0)
+    assert.equal(await run("sync"), 0)
+    assert.deepEqual(readdirSync(join(home, "data")).filter(name => name.startsWith("config")), ["config.json"])
+  } finally {
+    Object.assign(fs, { linkSync, writeFileSync: write })
+    syncBuiltinESMExports()
+    await server.close()
+  }
+})
+
+test("pair keeps the pairing another command saved first", async (t) => {
+  const db = testDb()
+  const [ws] = await initializeWorkspaces(db, "u1")
+  const { home } = temp(t)
+  const data = join(home, "data")
+  mkdirSync(data)
+  const server = await deviceServer(db)
+  const lock = new DatabaseSync(join(data, "sync-revision.db"))
+  try {
+    lock.exec("BEGIN IMMEDIATE")
+    server.approve("u1", ws!.id)
+    const pairing = main(["pair", "--server", server.url], { env: { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: data, PATH: "" }, log: () => {} })
+    const failed = assert.rejects(pairing, /Another command paired this computer first/)
+    await sleep(300)
+    assert.equal(existsSync(join(data, "config.json")), false)
+    writeFileSync(join(data, "config.json"), "theirs")
+    lock.exec("ROLLBACK")
+    await failed
+    assert.equal(readFileSync(join(data, "config.json"), "utf8"), "theirs")
+  } finally {
+    lock.close()
     await server.close()
   }
 })
@@ -985,7 +1075,7 @@ test("sync accepts either hosted alias without changing the saved destination", 
   const requests: string[] = []
   t.mock.method(globalThis, "fetch", async (url: URL) => {
     requests.push(url.origin)
-    return Response.json({ revision: 1 })
+    return Response.json({ revision: 1, items: [] })
   })
   const sync = (server: string, id = "ws_demo") => main(["sync", "--workspace", id, "--server", server], { env, log() {} })
   const server = "https://everyplace.dev"
@@ -994,7 +1084,7 @@ test("sync accepts either hosted alias without changing the saved destination", 
   await assert.rejects(sync(server + ".example"), /does not match/)
   await assert.rejects(sync(server + ":8443"), /does not match/)
   assert.equal(await sync(server), 0)
-  assert.deepEqual(requests, [server])
+  assert.deepEqual(requests, [server, server])
 })
 
 test("sync acknowledges a disabled skill without its required local files", async (t) => {
@@ -1058,7 +1148,7 @@ test("skills-only pairing stops before sync on a server that ignores the option"
   const env = { EVERYPLACE_TEST_HOME: home }
   const fetch = t.mock.method(globalThis, "fetch", async (url: URL) => Response.json(url.pathname === "/api/auth/device/code"
     ? { device_code: "device-secret-1", user_code: "ABCD2345", verification_uri_complete: "https://everyplace.dev/device?user_code=ABCD2345", expires_in: 600, interval: 0 }
-    : { token: "old" }))
+    : { token: "old", workspaceId: "ws_one", machineId: "mc_one" }))
   await assert.rejects(main(["pair", "--skills-only"], { env, log() {} }), /did not confirm/)
   assert.equal(fetch.mock.callCount(), 2)
   await assert.rejects(main(["pair", "ABCD-EFGH"], { env }), /takes no code/)
@@ -1221,7 +1311,7 @@ test("a sync poll that got no answer leaves the revision in place, and one that 
   const timers = t.mock.timers
   timers.enable({ apis: ["setTimeout"] })
 
-  answers.push(() => Response.json({ revision: 3, items: [plan("Plan.")] }), () => Response.json({}))
+  answers.push(() => Response.json({ revision: 3, items: [plan("Plan.")] }), () => Response.json({ revision: 3 }))
   assert.equal(await poll(-1), 3)
 
   // No answer, a server error, a cut-off answer and a silent server all happen before anything is applied.

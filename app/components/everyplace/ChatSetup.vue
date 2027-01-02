@@ -11,6 +11,11 @@ const address = origin + "/mcp"
 const toast = useToast()
 const entries = computed(() => props.workspace.items.filter(item => item.kind !== "script"))
 const selected = ref<string[]>([])
+const checked = computed(() => new Set(selected.value))
+function check(id: string, on: boolean) {
+  if (!on) selected.value = selected.value.filter(other => other !== id)
+  else if (!checked.value.has(id)) selected.value = [...selected.value, id]
+}
 const hydrated = shallowRef(new Map<string, Item>())
 const loadError = ref<string | null>(null)
 const inFlight = new Map<string, Promise<void>>()
@@ -24,7 +29,7 @@ watch(entries, current => {
 
 const selectedEntries = computed(() =>
   entries.value
-    .filter(item => selected.value.includes(item.id))
+    .filter(item => checked.value.has(item.id))
     .map(item => {
       if (!item.bodyDeferred) return item
       return hydrated.value.get(itemCacheKey(item)) ?? item
@@ -65,9 +70,9 @@ async function hydrateSelected() {
             next.set(key, fetched)
             hydrated.value = next
           })
-          .catch(() => {
+          .catch((error: unknown) => {
             if (selected.value.includes(item.id)) {
-              loadError.value = "Couldn't load the selected items. Try again."
+              loadError.value = `Couldn't load the selected items. ${problemText(error)}`
             }
           })
           .finally(() => {
@@ -120,8 +125,11 @@ function copyPrompt(launch = false) {
         <fieldset v-if="entries.length">
           <legend class="mb-2 font-medium">Include in this chat</legend>
           <div class="max-h-36 overflow-y-auto rounded-lg border border-default">
-            <label v-for="entry in entries" :key="entry.id" class="flex cursor-pointer items-center gap-3 px-3 py-2 hover:bg-muted">
-              <input v-model="selected" type="checkbox" class="size-4 shrink-0 accent-current" :value="entry.id" />
+            <label
+              v-for="entry in entries" :key="entry.id" v-memo="[entry.id, entry.name, entry.kind, entry.version, checked.has(entry.id)]"
+              class="flex cursor-pointer items-center gap-3 px-3 py-2 hover:bg-muted"
+            >
+              <input type="checkbox" :checked="checked.has(entry.id)" class="size-4 shrink-0 accent-current" :value="entry.id" @change="check(entry.id, ($event.target as HTMLInputElement).checked)" />
               <span class="min-w-0 flex-1 truncate">{{ entry.name }}</span>
               <span class="text-xs text-muted">{{ entry.kind === 'connection' ? 'Name only' : entry.kind + ' · v' + entry.version }}</span>
             </label>

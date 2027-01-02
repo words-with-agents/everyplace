@@ -52,13 +52,19 @@ function checkTrailingComment(rest: string): boolean {
   return i === rest.length || rest[i] === "#"
 }
 
+// Linear trailing-blank trim: a scan from the end, so blanks inside the text are never revisited.
+function trimBlankEnd(text: string, end = text.length): string {
+  while (end > 0 && (text[end - 1] === " " || text[end - 1] === "\t")) end--
+  return text.slice(0, end)
+}
+
 function stripInlineComment(text: string): string {
   for (let i = 0; i < text.length; i++) {
     if (text[i] === "#" && (i === 0 || text[i - 1] === " " || text[i - 1] === "\t")) {
-      return text.slice(0, i).replace(/[ \t]+$/, "")
+      return trimBlankEnd(text, i)
     }
   }
-  return text.replace(/[ \t]+$/, "")
+  return trimBlankEnd(text)
 }
 
 function resolvePlain(raw: string, tag?: string): unknown {
@@ -79,11 +85,12 @@ function parseQuoted(lines: string[], startLine: number, startCol: number): { va
   const quote = lines[startLine]![startCol]!
   let line = startLine
   let col = startCol + 1
+  const parts: string[] = []
   let out = ""
   while (line < lines.length) {
     const text = lines[line]!
     if (col >= text.length) {
-      out = out.replace(/[ \t]+$/, "")
+      parts.push(trimBlankEnd(out))
       let empty = 0
       line++
       while (line < lines.length && isBlank(lines[line]!)) {
@@ -91,7 +98,7 @@ function parseQuoted(lines: string[], startLine: number, startCol: number): { va
         line++
       }
       if (line >= lines.length) return null
-      out += empty > 0 ? "\n".repeat(empty) : " "
+      out = empty > 0 ? "\n".repeat(empty) : " "
       col = 0
       while (col < lines[line]!.length && (lines[line]![col] === " " || lines[line]![col] === "\t")) col++
       continue
@@ -103,7 +110,7 @@ function parseQuoted(lines: string[], startLine: number, startCol: number): { va
         col += 2
         continue
       }
-      return { value: out, line, col: col + 1 }
+      return { value: parts.join("") + out, line, col: col + 1 }
     }
     if (quote === "\"" && ch === "\\") {
       col++
@@ -313,6 +320,120 @@ function scanFlow(lines: string[], startLine: number, startCol: number): { endLi
   return null
 }
 
+const FLOW_ANCHOR_Y = /&([^\s,[\]{}]+)/y
+const FLOW_TAG_Y = /(!{1,2}[^\s,[\]{}]*)/y
+const FLOW_ALIAS_Y = /\*([^\s,[\]{}]+)/y
+const HEX_ONLY = /^[0-9a-fA-F]+$/
+
+function parseQuotedInSrc(src: string, start: number): { value: string; next: number } | null {
+  const quote = src[start]!
+  let pos = start + 1
+  const parts: string[] = []
+  let out = ""
+  while (pos < src.length) {
+    const ch = src[pos]!
+    if (ch === "\n") {
+      parts.push(trimBlankEnd(out))
+      let empty = 0
+      pos++
+      let found = false
+      while (pos < src.length) {
+        let scan = pos
+        while (scan < src.length && (src[scan] === " " || src[scan] === "\t")) scan++
+        if (scan >= src.length) return null
+        if (src[scan] === "\n") {
+          empty++
+          pos = scan + 1
+          continue
+        }
+        out = empty > 0 ? "\n".repeat(empty) : " "
+        pos = scan
+        found = true
+        break
+      }
+      if (!found) return null
+      continue
+    }
+    if (ch === quote) {
+      if (quote === "'" && src[pos + 1] === "'") {
+        out += "'"
+        pos += 2
+        continue
+      }
+      return { value: parts.join("") + out, next: pos + 1 }
+    }
+    if (quote === "\"" && ch === "\\") {
+      pos++
+      if (pos >= src.length) return null
+      if (src[pos] === "\n") {
+        pos++
+        if (pos >= src.length) return null
+        while (pos < src.length && (src[pos] === " " || src[pos] === "\t")) pos++
+        continue
+      }
+      const esc = src[pos]!
+      if (esc in SIMPLE_ESCAPES) {
+        out += SIMPLE_ESCAPES[esc]
+        pos++
+      } else if (esc === "x" || esc === "u" || esc === "U") {
+        const len = esc === "x" ? 2 : esc === "u" ? 4 : 8
+        const hex = src.slice(pos + 1, pos + 1 + len)
+        if (hex.length !== len || !HEX_ONLY.test(hex)) return null
+        const cp = Number.parseInt(hex, 16)
+        if (cp > 0x10ffff) return null
+        out += String.fromCodePoint(cp)
+        pos += 1 + len
+      } else {
+        return null
+      }
+      continue
+    }
+    const runStart = pos
+    pos++
+    while (pos < src.length) {
+      const c = src[pos]!
+      if (c === quote || c === "\n" || (quote === "\"" && c === "\\")) break
+      pos++
+    }
+    out += src.slice(runStart, pos)
+  }
+  return null
+}
+
+function scanFlowInSrc(src: string, start: number): number | null {
+  const stack: string[] = []
+  let expectingEntry = true
+  let pos = start
+  while (pos < src.length) {
+    const ch = src[pos]!
+    if (ch === "\"" || ch === "'") {
+      const q = parseQuotedInSrc(src, pos)
+      if (!q) return null
+      expectingEntry = false
+      pos = q.next
+      continue
+    }
+    if (ch === "#" && (pos === start || src[pos - 1] === " " || src[pos - 1] === "\t" || src[pos - 1] === "\n")) {
+      const nl = src.indexOf("\n", pos)
+      if (nl < 0) return null
+      pos = nl + 1
+      continue
+    }
+    if (ch === "," && expectingEntry) return null
+    if (ch !== " " && ch !== "\t" && ch !== "\n" && !/\s/.test(ch)) {
+      expectingEntry = ch === "," || ch === "[" || ch === "{"
+    }
+    if (ch === "[" || ch === "{") {
+      stack.push(ch === "[" ? "]" : "}")
+    } else if (ch === "]" || ch === "}") {
+      if (stack.pop() !== ch) return null
+      if (stack.length === 0) return pos + 1
+    }
+    pos++
+  }
+  return null
+}
+
 function parseTopFlowMap(lines: string[], startLine: number, startCol: number): ParsedFields | null {
   const end = scanFlow(lines, startLine, startCol)
   if (!end) return null
@@ -352,56 +473,53 @@ function parseTopFlowMap(lines: string[], startLine: number, startCol: number): 
     let tag: string | undefined
     while (src[i] === "&" || src[i] === "!") {
       if (src[i] === "&") {
-        const m = src.slice(i).match(/^&([^\s,[\]{}]+)/)
+        FLOW_ANCHOR_Y.lastIndex = i
+        const m = FLOW_ANCHOR_Y.exec(src)
         if (!m || anchor) return null
         anchor = m[1]
-        i += m[0].length
+        i = FLOW_ANCHOR_Y.lastIndex
       } else if (src.startsWith("!<", i)) {
         const close = src.indexOf(">", i)
         if (close < i + 3 || tag) return null
         tag = src.slice(i, close + 1)
         i = close + 1
       } else {
-        const m = src.slice(i).match(/^(!{1,2}[^\s,[\]{}]*)/)
+        FLOW_TAG_Y.lastIndex = i
+        const m = FLOW_TAG_Y.exec(src)
         if (!m || tag) return null
         tag = m[1]
-        i += m[0].length
+        i = FLOW_TAG_Y.lastIndex
       }
       skipWs()
     }
     const ch = src[i]
     if (ch === "*") {
-      const m = src.slice(i).match(/^\*([^\s,[\]{}]+)/)
+      FLOW_ALIAS_Y.lastIndex = i
+      const m = FLOW_ALIAS_Y.exec(src)
       if (!m) return null
-      i += m[0].length
+      i = FLOW_ALIAS_Y.lastIndex
       return { value: anchors.get(m[1]!), anchor, tag }
     }
     if (ch === "\"" || ch === "'") {
-      const subLines = src.slice(i).split("\n")
-      const q = parseQuoted(subLines, 0, 0)
+      const q = parseQuotedInSrc(src, i)
       if (!q) return null
-      let consumed = 0
-      for (let l = 0; l < q.line; l++) consumed += subLines[l]!.length + 1
-      consumed += q.col
-      i += consumed
+      i = q.next
       const value = applyTag(q.value, tag)
       if (anchor) anchors.set(anchor, value)
       return { value, anchor, tag }
     }
     if (ch === "[" || ch === "{") {
-      const subLines = src.slice(i).split("\n")
-      const sub = scanFlow(subLines, 0, 0)
-      if (!sub) return null
-      let consumed = 0
-      for (let l = 0; l < sub.endLine; l++) consumed += subLines[l]!.length + 1
-      consumed += sub.endCol
-      i += consumed
+      const next = scanFlowInSrc(src, i)
+      if (next === null) return null
+      i = next
       if (anchor) anchors.set(anchor, null)
       return { value: null, anchor, tag }
     }
     const start = i
-    while (i < src.length && !/[:,[\]{}\n]/.test(src[i]!)) {
-      if (src[i] === "#" && (i === start || src[i - 1] === " " || src[i - 1] === "\t")) break
+    while (i < src.length) {
+      const c = src[i]!
+      if (c === ":" || c === "," || c === "[" || c === "]" || c === "{" || c === "}" || c === "\n") break
+      if (c === "#" && (i === start || src[i - 1] === " " || src[i - 1] === "\t")) break
       i++
     }
     const raw = src.slice(start, i).trim()

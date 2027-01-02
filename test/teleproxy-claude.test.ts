@@ -291,6 +291,22 @@ test("linked Claude settings stay untouched while automatic launches report owne
   assert.equal(readFileSync(override, "utf8"), '{"language":"english"}')
 })
 
+test("a Claude account choice that cannot be read is named on stderr, and Claude still starts", { skip: process.platform !== "linux" || process.getuid?.() === 0 }, async t => {
+  const { dir, env, launcher } = await rotation(t)
+  const file = join(dir, "selection.json")
+  const start = async () => {
+    const { status, stdout, stderr } = await spawnAsync(launcher, ["--help"], { env, input: "" })
+    assert.equal(status, 3, stderr)
+    assert.deepEqual(JSON.parse(stdout).args, ["--help"])
+    return stderr
+  }
+  assert.equal(await start(), "")
+  writeFileSync(file, "{")
+  assert.equal(await start(), "")
+  chmodSync(file, 0)
+  assert.equal(await start(), `Could not read ${file}, so Claude ignores any account chosen there and uses automatic account rotation. Check the file's permissions.\n`)
+})
+
 test("one Claude launcher rotates fresh CLI and SDK work and keeps session ownership across restarts", { skip: process.platform !== "linux" }, async t => {
   const { dir, launch, auth, server, start } = await rotation(t)
   const session = crypto.randomUUID()
@@ -682,7 +698,7 @@ test("a reset-less hook report cannot replace a known active reset", { skip: pro
   const { Router } = await import(new URL("../packages/teleproxy/src/routing.ts", import.meta.url).href)
   const readCooldown = () => db.prepare("SELECT cooldown FROM cooldowns WHERE profile = ?").get(registration)?.cooldown
   assert.equal(readCooldown(), resetsAt * 1000)
-  selectClaude(dir, new Router(), { event: "limited", registration })
+  await selectClaude(dir, new Router(), { event: "limited", registration })
   assert.equal(readCooldown(), resetsAt * 1000)
 })
 
@@ -817,6 +833,35 @@ test("partial Claude status-line updates retain active polled quota without refr
   assert.equal(report.accounts[0].week.left, 80)
   assert.deepEqual(report.accounts[0].session, session)
   assert.deepEqual(report.accounts[0].models, [])
+})
+
+test("an idle session's older status line does not replace a newer quota reading", async t => {
+  const home = mkdtempSync(join(tmpdir(), "claude-idle-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const launcher = join(home, "launch.mjs")
+  copyFileSync(new URL("../packages/teleproxy/src/claude-launch.mjs", import.meta.url), launcher)
+  const file = join(home, "everyplace-quota.json")
+  const now = Math.floor(Date.now() / 1000)
+  const record = async (used_percentage: number, resets_at: number) => {
+    const line = await spawnAsync(process.execPath, [launcher, "--teleproxy-status-line"], { input: JSON.stringify({ rate_limits: { seven_day: { used_percentage, resets_at } } }) })
+    assert.equal(line.status, 0, line.stderr)
+    return { shown: line.stdout.trim().split(" · ").at(-1), week: JSON.parse(readFileSync(file, "utf8")).week }
+  }
+  const soon = now + 86400
+  // The usage poll records the same reset with milliseconds.
+  const spent = { left: 0, renews: soon * 1000 + 400 }
+  writeFileSync(file, JSON.stringify({ checked: Date.now(), week: spent }))
+  assert.deepEqual(await record(40, soon), { shown: "7d 0% left", week: spent })
+
+  writeFileSync(file, JSON.stringify({ checked: Date.now(), clearedWeek: spent.renews }))
+  assert.equal((await record(100, soon)).week, undefined)
+
+  // The week started over early. A session that has not replied since still has the old one.
+  const later = now + 7 * 86400
+  const fresh = { left: 99, renews: later * 1000 }
+  assert.deepEqual(await record(1, later), { shown: "7d 99% left", week: fresh })
+  assert.deepEqual(await record(100, soon), { shown: "7d 99% left", week: fresh })
+  assert.deepEqual(await record(3, later), { shown: "7d 97% left", week: { ...fresh, left: 97 } })
 })
 
 test("the installed status line shares only current Claude limits and never calls provider management", { skip: process.platform !== "linux" }, async t => {

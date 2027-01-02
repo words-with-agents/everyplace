@@ -100,7 +100,8 @@ function detect(before, account, now, source) {
       add({ kind: "window_reset", window, delta: left - earlier })
   }
   if (account.state !== before.state) add({ kind: "state_changed" })
-  if ((account.plan ?? null) !== before.plan) add({ kind: "plan_changed" })
+  // A failed quota read has no plan. Only two known plans can differ.
+  if (account.plan != null && before.plan !== null && account.plan !== before.plan) add({ kind: "plan_changed" })
   return events
 }
 
@@ -126,7 +127,7 @@ export function recordReport(db, accounts, { now = Date.now(), resetAccount } = 
       snapshot.run(account.id, hour, account.provider, account.name, account.state,
         account.session?.left ?? null, account.session?.renews ?? null, account.week?.left ?? null, account.week?.renews ?? null,
         Number.isFinite(worst) ? worst : null, account.plan ?? null, account.credits, account.creditKind ?? null, expiries.length ? Math.min(...expiries) : null)
-      state.run(account.id, account.state, account.plan ?? null, account.session?.left ?? null, account.session?.renews ?? null,
+      state.run(account.id, account.state, account.plan ?? before?.plan ?? null, account.session?.left ?? null, account.session?.renews ?? null,
         account.week?.left ?? null, account.week?.renews ?? null, account.credits ?? before?.credits ?? null,
         account.credits == null ? before?.credit_kind ?? null : account.creditKind ?? null,
         account.credits == null ? before?.expiries ?? "[]" : JSON.stringify(expiries))
@@ -194,7 +195,7 @@ export function compact(db, now = Date.now()) {
 
 export const clampLimit = (value, max) => Math.min(Math.max(1, Math.floor(value)), max)
 
-function readSnapshotDays(db, { account, start, to, after, afterAccount, limit }) {
+function rollUpDays(db, { account, start, to, after, afterAccount, limit }) {
   // Single-account seeks PK (account_id, hour); wide multi-account scans WITHOUT ROWID PK
   // sequentially (+hour bypasses snapshots_hour); narrow windows use snapshots_hour.
   const where = account
@@ -221,6 +222,24 @@ function readSnapshotDays(db, { account, start, to, after, afterAccount, limit }
     JOIN snapshots s ON s.account_id = g.account_id AND s.hour = g.last_hour
     ORDER BY g.day, g.account_id
   `).all(...whereArgs, after, afterAccount, limit)
+}
+
+function readSnapshotDays(db, query) {
+  if (query.account) return rollUpDays(db, query)
+  const { start, to, after, afterAccount, limit } = query
+  // Skip gaps and use the first populated day to estimate how many more days fit on the page.
+  const next = db.prepare("SELECT hour FROM snapshots WHERE hour >= ? AND hour <= ? ORDER BY hour LIMIT 1")
+  const rows = []
+  for (let from = start, days = 1; rows.length < limit;) {
+    const first = next.get(from, to)?.hour
+    if (first === undefined) break
+    from = (Math.floor(first / DAY) + days) * DAY
+    const found = rollUpDays(db, { start: first, to: Math.min(to, from - 1), after, afterAccount, limit: limit - rows.length })
+    rows.push(...found)
+    // The cursor can leave a single account in the first day, so never grow more than four times at once.
+    days = Math.min(days * 4, Math.ceil((limit - rows.length) * days / Math.max(1, found.length)))
+  }
+  return rows
 }
 
 /** Rows between `from` and `to` (ms). `hour` reads the hourly table; `day` also folds in the hours not yet compacted. */
@@ -251,6 +270,48 @@ export function readHistory(db, { account, from = 0, to = Date.now(), resolution
     account: r.account_id, at: r.day, session: r.session_left, week: r.week_left, limit: r.limit_left,
     sessionMin: r.session_min, weekMin: r.week_min, limitMin: r.limit_min, plan: r.plan, credits: r.credits, creditKind: r.credit_kind,
   }))
+}
+
+function* dailyReadings(db, from, to) {
+  for (let after = -1, afterAccount = "";;) {
+    const page = readHistory(db, { from, to, resolution: "day", after, afterAccount })
+    yield* page
+    if (page.length < ROW_LIMIT) return
+    ;({ at: after, account: afterAccount } = page.at(-1))
+  }
+}
+
+/**
+ * One row per account, sorted by account: `week[i]` and `limit[i]` are the readings at `from + i * step`, null where
+ * there is none. Slots fill the gaps, so the range never goes past now or spans more than its table keeps.
+ */
+export function readSeries(db, { resolution = "hour", from = 0, to = Date.now(), afterAccount = "" } = {}) {
+  const hourly = resolution === "hour"
+  const step = hourly ? HOUR : DAY
+  const end = Math.min(to, Date.now())
+  const start = Math.max(from, end - (hourly ? HOURLY_DAYS : DAILY_DAYS) * DAY)
+  const readings = hourly
+    ? db.prepare(`SELECT account_id AS account, hour AS at, week_left AS week, limit_left AS "limit"
+        FROM snapshots WHERE hour >= ? AND hour <= ? ORDER BY hour`).iterate(start, end)
+    : dailyReadings(db, start, end)
+  const series = new Map()
+  for (const { account, at, week, limit } of readings) {
+    if (account <= afterAccount) continue
+    const slot = Math.floor(at / step)
+    let row = series.get(account)
+    if (!row) series.set(account, row = { account, from: slot * step, step, week: [], limit: [] })
+    // Readings come oldest first, so a slot is never before the first one. The last reading of a slot wins.
+    const i = slot - row.from / step
+    while (row.week.length <= i) {
+      row.week.push(null)
+      row.limit.push(null)
+    }
+    row.week[i] = week ?? row.week[i]
+    row.limit[i] = limit ?? row.limit[i]
+  }
+  const rows = [...series.values()].sort((a, b) => a.account < b.account ? -1 : 1)
+  for (const row of rows) if (row.limit.every(value => value === null)) delete row.limit
+  return rows
 }
 
 /** Newest first. `before` and `beforeId` identify the last event on the previous page. */
