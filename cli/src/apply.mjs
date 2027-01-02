@@ -328,17 +328,20 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
     return [join(store, rel), ...links].some(path => commands.split(plain(path))
       .some((after, i, parts) => i > 0 && !/[\w./-]$/.test(parts[i - 1]) && !/^[\w./~+@-]/.test(after)))
   }
-  const waits = (rels, removed = false, imported) => {
-    const rel = rels.find(rel => lexists(join(store, rel)) && named(rel))
-    const item = rel?.split("/").slice(0, 2).join("/")
-    if (!rel) return false
+  const waits = (rels, removed = false, desired, imported = false) => {
+    const matches = rels.filter(rel => lexists(join(store, rel)) && named(rel))
+    if (!matches.length) return false
+    const item = matches[0].split("/").slice(0, 2).join("/")
     // A local import can change independently of the profile while the store is unlocked.
-    const approval = imported ? item + ":" + hash(JSON.stringify([...imported].map(([path, [, mode, digest]]) => [path, mode, digest]))) : item
+    const approval = imported ? item + ":" + hash(JSON.stringify([...desired].map(([path, [, mode, digest]]) => [path, mode, digest]))) : item
     if (accept.includes(approval)) return false
-    const source = imported?.has(rel) ? join(sidecars, rel.slice(7)) : undefined
-    report.waiting.push({ path: join(store, rel), item, removed, approval, source, settings: hookFiles(home, env) })
-    nextFiles[rel] = previousFiles[rel]
-    if (oldModes[rel] !== undefined) nextModes[rel] = oldModes[rel]
+    const settings = hookFiles(home, env)
+    for (const rel of matches) {
+      const source = imported && desired.has(rel) ? join(sidecars, rel.slice(7)) : undefined
+      report.waiting.push({ path: join(store, rel), item, removed, approval, source, deleted: desired && !desired.has(rel), settings })
+      nextFiles[rel] = previousFiles[rel]
+      if (oldModes[rel] !== undefined) nextModes[rel] = oldModes[rel]
+    }
     return true
   }
   // A skill's files kept on this computer (see sidecars.mjs) join it only while its SKILL.md matches.
@@ -511,7 +514,7 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
       ...extra.map(([rel, data, mode, digest, byteLength]) => [rel, [data, mode, digest ?? hash(data), byteLength]]),
     ])
     const plan = !importConflict && refreshSkill({ store, prefix, desired, previous: previousFiles, previousModes: oldModes, report, dirCache: storeDirs,
-      waits: rels => waits(rels, false, published.has(name) ? undefined : desired),
+      waits: rels => waits(rels, false, desired, !published.has(name)),
     })
     if (plan?.waiting) {
       preserveSkill(name, previous)

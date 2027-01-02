@@ -206,11 +206,12 @@ test("approval follows the imported files shown in the terminal even at the same
   pc.write("import/notes/SKILL.md", published.body)
   const refresh = (body: string) => {
     pc.write("import/notes/scripts/check.sh", body)
+    pc.write("import/notes/scripts/lib.sh", body)
     assert.deepEqual(importSidecars({ from, home: pc.home, store: pc.store, dir, refresh: true }).imported, ["notes"])
   }
   refresh("local\n")
   assert.equal(await pc.service(), 0)
-  pc.hook("sh ~/.claude/skills/notes/scripts/check.sh")
+  pc.hook("sh ~/.claude/skills/notes/scripts/check.sh && sh ~/.claude/skills/notes/scripts/lib.sh")
   Object.assign(pc.profile, { revision: 2, items: [skill("", { files: undefined })] })
   const questions: string[] = []
   assert.equal(await pc.terminal(question => {
@@ -219,7 +220,8 @@ test("approval follows the imported files shown in the terminal even at the same
     return "yes"
   }), 2)
   assert.equal(pc.read(CHECK), "published\n")
-  assert.deepEqual(questions, [`Read the imported version of notes at ${join(dir, "notes/scripts/check.sh")}. Take it? [y/N] `])
+  assert.equal(questions.length, 1)
+  for (const file of ["check.sh", "lib.sh"]) assert.ok(questions[0]!.includes(join(dir, "notes/scripts", file)))
   assert.equal(await pc.terminal(() => "yes"), 0)
   assert.equal(pc.read(CHECK), "refreshed\n")
 })
@@ -260,6 +262,17 @@ test("an update reads the installed script once", (t) => {
     assert.equal(pc.read("scripts/guard.sh"), body)
     assert.equal(reads, body === "one\n" ? 0 : 1)
   }
+})
+
+test("accepting a script keeps an unrelated local edit in the conflict report", async (t) => {
+  const pc = paired(t, [script("one"), script("old", "other.sh")])
+  assert.equal(await pc.service(), 0)
+  pc.write("data/workspace/scripts/other.sh", "edited")
+  pc.hook(`sh "${pc.store}/scripts/guard.sh"`)
+  Object.assign(pc.profile, { revision: 2, items: [script("two")] })
+  assert.equal(await pc.terminal(() => "yes"), 2)
+  assert.equal(pc.read("scripts/guard.sh"), "two")
+  assert.equal(pc.read("scripts/other.sh"), "edited")
 })
 
 test("a terminal asks, and a yes takes the version that sync fetched while other syncs go on", async (t) => {

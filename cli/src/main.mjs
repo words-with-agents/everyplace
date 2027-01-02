@@ -558,17 +558,22 @@ export async function syncOnce({ config, where, since, applied, log, requireSkil
     const applyAnswer = accept => applySyncRevision(where.data, config, res.revision,
       () => noteWrites(unfinishedWrites(where.data), () => applySyncResponse({ config, where, res, log, adopt, accept, prefetched, pairingKey, manifestFile, sidecarWatch: watchCache ? { paths: [] } : undefined })))
     result = await applyAnswer()
-    const waiting = new Map(result?.waiting?.map(entry => [entry.item, entry]))
+    const waiting = Map.groupBy(result?.waiting ?? [], entry => entry.item)
     if (waiting.size && !terminal) log("To take what the profile has, run everyplace sync in a terminal and answer yes.")
     else if (waiting.size) {
       // The store is unlocked while the person reads, and a closed input is a no. The page shows the profile's newest
       // version, so a yes takes the answer fetched above only while the profile is still at that revision.
       const accept = []
-      for (const [item, { removed, approval, source }] of waiting) {
+      for (const [item, entries] of waiting) {
+        const { removed, approval } = entries[0]
         const [section, name] = item.split("/")
         const page = new URL(`/${section}?` + new URLSearchParams({ workspace: config.workspaceId }), config.server)
-        if (source) terminal.output.write(`Read the imported version of ${name} at ${source}. Take it? [y/N] `)
-        else terminal.output.write(removed ? `Remove ${name} here too? [y/N] ` : `Read the new version of ${name} at ${page}. Take it? [y/N] `)
+        if (section === "skills") {
+          const changes = entries.map(({ path, source, deleted }) => removed || deleted
+            ? `Remove ${path}`
+            : `Replace ${path} with the version at ${source ?? page}`)
+          terminal.output.write(`${changes.join("\n")}\nApply these changes to ${name}? [y/N] `)
+        } else terminal.output.write(removed ? `Remove ${name} here too? [y/N] ` : `Read the new version of ${name} at ${page}. Take it? [y/N] `)
         const answer = await readStdinLine(terminal.input)
         if (answer === undefined) {
           terminal.output.write("\n")
@@ -576,7 +581,16 @@ export async function syncOnce({ config, where, since, applied, log, requireSkil
         }
         if (/^y(es)?$/i.test(answer)) accept.push(approval)
       }
-      if (accept.length) result = (await ask({ revision: res.revision })).revision === res.revision ? await applyAnswer(accept) : undefined
+      if (accept.length) {
+        const first = result
+        result = (await ask({ revision: res.revision })).revision === res.revision ? await applyAnswer(accept) : undefined
+        // The first pass may have stopped tracking a locally edited file removed by the profile.
+        if (result && first.otherConflict) {
+          result.conflict = true
+          result.revision = -1
+          result.conflictPaths = undefined
+        }
+      }
       if (!result) log("The profile changed while you were reading, so nothing was taken. Run everyplace sync again.")
     }
   } finally {
@@ -661,7 +675,7 @@ async function applySyncResponse({ config, where, res, log, adopt, accept, prefe
     if (res.skillsOnly) log("Syncing skills only.")
     applyReport = apply({ items: res.items, skillsOnly: res.skillsOnly, store, home, env: where.agentEnv, project: where.project, sidecars: where.sidecars, sidecarWatch, adopt, adoptedFile: where.adopted, accept })
     for (const line of describe(applyReport, store, home)) log(line)
-    conflict = applyReport.kept.length > 0 || applyReport.skipped.length > 0 || applyReport.conflicts.length > 0 || applyReport.waiting.length > 0
+    conflict = applyReport.kept.length > 0 || applyReport.skipped.length > 0 || applyReport.conflicts.length > 0
   }
   const models = res.modelRules && await import("./models.mjs")
   checkSyncPairing(file, config)
@@ -678,12 +692,14 @@ async function applySyncResponse({ config, where, res, log, adopt, accept, prefe
     log("Agent settings differ. Review agent-settings.json and the enrolled preferences on this computer.")
     if (res.items) conflict = true
   }
+  const otherConflict = conflict
+  if (applyReport?.waiting.length) conflict = true
   const applyMutated = Boolean(applyReport && (applyReport.written.length || applyReport.removed.length || applyReport.linked.length || applyReport.adopted.length))
   const settingsMutated = Boolean(report.changed)
   const conflictPaths = conflict && sidecarWatch && !sidecarWatch.unsafe
     ? collectConflictPaths({ where, config, applyReport, settings, pairingKey, manifestFile, sidecarWatch, settingsConflictPaths: settingsMod?.settingsConflictPaths })
     : undefined
-  return { revision: conflict ? -1 : res.revision, waiting: applyReport?.waiting, conflict, conflictPaths, settings, historyDays: report.historyDays, modelReport, digest, applyMutated, settingsMutated }
+  return { revision: conflict ? -1 : res.revision, waiting: applyReport?.waiting, otherConflict, conflict, conflictPaths, settings, historyDays: report.historyDays, modelReport, digest, applyMutated, settingsMutated }
 }
 
 export async function uploadUsage(where, config, usageDays, cache, now = Date.now()) {
