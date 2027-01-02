@@ -8,6 +8,7 @@ import { join } from "node:path"
 import { PassThrough } from "node:stream"
 import test from "node:test"
 import { promisify } from "node:util"
+import { Worker } from "node:worker_threads"
 // @ts-expect-error plain JavaScript package
 import { serveGateway } from "../cli/src/gateway.mjs"
 // @ts-expect-error plain JavaScript package
@@ -780,4 +781,23 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     assert.ok(result.isError)
     assert.match(result.content[0].text, /changed during search/)
   })
+})
+
+test("a script whose thread waits for a CPU keeps its running time and still ends at the request's deadline", async t => {
+  await closeWarm()
+  t.after(closeWarm)
+  const code = `let sum = 0; for (let i = 0; i < 3; i++) sum += (await call("docs.read", { i })).i; return sum`
+  const echo = async (_path: string, input: object) => ({ result: input })
+  const post = Worker.prototype.postMessage
+  // The engine's thread gets each message late and uses no CPU meanwhile, as when other processes hold every core.
+  t.mock.method(Worker.prototype, "postMessage", function (this: Worker, message: unknown) {
+    setTimeout(() => post.call(this, message), 400)
+  })
+  assert.deepEqual(await runScript(code, echo, { runMs: 250 }), { text: "3" })
+
+  // A thread that never gets a CPU cannot say how much it used either.
+  t.mock.method(Worker.prototype, "postMessage", () => {})
+  t.mock.method(Worker.prototype, "cpuUsage", () => new Promise(() => {}))
+  const starved = await runScript(code, echo, { runMs: 250, deadline: performance.now() + 600 })
+  assert.match(starved.stopped, /did not finish within the 45 seconds/)
 })

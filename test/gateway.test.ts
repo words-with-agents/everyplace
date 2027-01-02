@@ -1887,7 +1887,7 @@ test("a script stops at its limits for time, memory, reads and output", async t 
     // One call into the engine's own string search, which never checks back with the script.
     script(`${named}const text = "a".repeat(120_000)\nreturn text.indexOf("a".repeat(60_000) + "b")`),
     script(`Object.defineProperty(Object.prototype, "then", { get() { const end = Date.now() + 100; while (Date.now() < end); } })\n`
-      + `for (let count = 0; count < 8; count++) ${page("slow")}`),
+      + `for (let count = 0; count < 28; count++) ${page("slow")}`),
   ], 250)
   const [memory, deep, nested, flood, many, large, after] = await runWithLimit([
     script(`${named}const kept = []\nwhile (true) kept.push("x".repeat(1_000_000) + kept.length)`),
@@ -1904,7 +1904,7 @@ test("a script stops at its limits for time, memory, reads and output", async t 
   assert.match(large.result.content[0].text, /returned 65537 characters; the limit is 65536/)
   assert.equal(after.result.content[0].text, '"after"')
   const made = calls()
-  assert.ok(made.filter(name => name === "slow").length < 8)
+  assert.ok(made.filter(name => name === "slow").length < 28)
   assert.deepEqual(made.filter(name => name !== "slow").sort(), [...Array(30).fill("n"), "x", "after"].sort())
 })
 

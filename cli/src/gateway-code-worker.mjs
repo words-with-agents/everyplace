@@ -112,6 +112,9 @@ const nextMessage = () => incoming.length
   ? Promise.resolve(incoming.shift())
   : new Promise(resolve => { waiter = resolve })
 
+// The gateway limits a script by its thread's CPU time, so each message says how much that is so far.
+const send = message => parentPort.postMessage({ ...message, cpu: process.threadCpuUsage() })
+
 const engine = await newQuickJSWASMModuleFromVariant(newVariant(variant, { wasmMemory }))
 
 async function runOne(code, runId) {
@@ -347,7 +350,7 @@ async function runOne(code, runId) {
         if (next.path === undefined || input === null || typeof input !== "object" || Array.isArray(input)) {
           return stopped(`Read ${reads} needs call(path, input) with a string path and a JSON object input of at most ${MAX_INPUT} characters. No further calls were made.`)
         }
-        parentPort.postMessage({ id: runId, read: { path: next.path, input } })
+        send({ id: runId, read: { path: next.path, input } })
         const reply = await nextMessage()
         if (!reply || reply.id !== runId || reply.cancel) return { cancelled: true }
         if (reply.split) {
@@ -413,7 +416,8 @@ parentPort.postMessage({ ready: true })
 while (true) {
   const message = await nextMessage()
   if (!message || typeof message.code !== "string") continue
+  send({ id: message.id, started: true })
   const result = await runOne(message.code, message.id)
   const recycle = wasmMemory.buffer.byteLength > RECYCLE_BYTES
-  parentPort.postMessage({ id: message.id, ...result, ...(recycle && { recycle: true }) })
+  send({ id: message.id, ...result, ...(recycle && { recycle: true }) })
 }

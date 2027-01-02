@@ -1177,6 +1177,7 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
       const wait = calls
         ? { ...waitTarget(aliases), fresh }
         : { ...waitTarget(aliases), search: true, broad: !exact, publicOnly: Boolean(prepared) }
+      const deadline = performance.now() + REQUEST_TIMEOUT_MS
       let subject = name === "execute" ? "Listing the connections" : `The ${name} request`
       let stopped = false
       let reading
@@ -1263,7 +1264,7 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
             steps.push(planned(target))
             reading = { step: steps.at(-1), before: position - 1 }
             return readOne(invoke, target, input, reading.step, subject)
-          }, runMs === undefined ? undefined : { runMs })
+          }, { runMs, deadline })
           if (run.reply) {
             if (run.reply.result?.isError) invalidateSearch()
             return run.reply
