@@ -505,15 +505,17 @@ function expireQueued(db: Db, scope: SQL | undefined, now: number) {
 // --- Computers pick work up ----------------------------------------------------------------
 
 const targeted = (machineId: string) => or(eq(webhooks.machineId, machineId), eq(webhooks.anyComputer, true))
+// SQLite matches the partial dispatch index at prepare time when a query repeats its predicate literally.
+const enabledHook = sql`${webhooks.enabled} = 1`
 
 /** Part of the sync poll's own UPDATE: is a delivery waiting, or a task due, that this computer could take? */
 export function waitingDeliveries(db: Db, machine: Pick<DeviceMachine, "id" | "workspaceId" | "skillsOnly">, now: number) {
   if (machine.skillsOnly) return sql<number>`0`
-  const mine = and(eq(webhooks.workspaceId, machine.workspaceId), eq(webhooks.enabled, true), targeted(machine.id))
+  const mine = and(eq(webhooks.workspaceId, machine.workspaceId), enabledHook, targeted(machine.id))
   return sql<number>`${or(
-    exists(db.select({ id: deliveries.id }).from(deliveries).innerJoin(webhooks, eq(webhooks.id, deliveries.webhookId))
+    exists(db.select({ one: sql`1` }).from(deliveries).innerJoin(webhooks, eq(webhooks.id, deliveries.webhookId))
       .where(and(mine, waiting, or(eq(deliveries.state, "queued"), lt(deliveries.claimedAt, now - CLAIM_LEASE_MS))))),
-    exists(db.select({ id: webhooks.id }).from(webhooks).where(and(mine, lte(webhooks.nextRunAt, now)))),
+    exists(db.select({ one: sql`1` }).from(webhooks).where(and(mine, lte(webhooks.nextRunAt, now)))),
   )}`
 }
 
@@ -521,17 +523,17 @@ export function waitingDeliveries(db: Db, machine: Pick<DeviceMachine, "id" | "w
 export function waitingDeliveriesForRow(db: Db, now: number) {
   const mine = and(
     eq(webhooks.workspaceId, everyplaceMachines.workspaceId),
-    eq(webhooks.enabled, true),
+    enabledHook,
     or(eq(webhooks.machineId, everyplaceMachines.id), eq(webhooks.anyComputer, true)),
   )
   return sql<number>`CASE WHEN ${everyplaceMachines.skillsOnly} THEN 0 ELSE (${or(
-    exists(db.select({ id: deliveries.id }).from(deliveries).innerJoin(webhooks, eq(webhooks.id, deliveries.webhookId))
+    exists(db.select({ one: sql`1` }).from(deliveries).innerJoin(webhooks, eq(webhooks.id, deliveries.webhookId))
       .where(and(mine, waiting, or(eq(deliveries.state, "queued"), lt(deliveries.claimedAt, now - CLAIM_LEASE_MS))))),
-    exists(db.select({ id: webhooks.id }).from(webhooks).where(and(mine, lte(webhooks.nextRunAt, now)))),
+    exists(db.select({ one: sql`1` }).from(webhooks).where(and(mine, lte(webhooks.nextRunAt, now)))),
   )}) END`.as("hooks")
 }
 
-// Keep multi-row INSERT and batched CASE UPDATE statements well under D1's 100-parameter limit.
+// Each cleanup statement deletes at most 100 old runs, so it covers few tasks and every task's backlog keeps shrinking.
 const DUE_TASK_BATCH_SIZE = 15
 
 /**
@@ -553,28 +555,22 @@ function dueTaskStatements(db: Db, due: { id: string; rowVersion: number; schedu
     return slot
   }
   for (let i = 0; i < due.length; i += DUE_TASK_BATCH_SIZE) {
-    const chunk = due.slice(i, i + DUE_TASK_BATCH_SIZE)
-    // An edit since eligibility was checked must neither queue a run nor consume its slot.
-    const guards = chunk.map(({ id, rowVersion, nextRunAt }) =>
-      and(eq(webhooks.id, id), eq(webhooks.rowVersion, rowVersion), eq(webhooks.nextRunAt, nextRunAt!)))
-    const rows = chunk.map(({ nextRunAt }, index) =>
-      sql`SELECT ${newId("wd_")}, ${webhooks.id}, ${now}, 'accepted', 'queued', ${`schedule:${nextRunAt}`}
-          FROM ${webhooks} WHERE ${guards[index]}`)
-    const ids = chunk.map(task => task.id)
-    statements.push(
-      () => db.delete(deliveries).where(
-        sql`rowid IN (SELECT rowid FROM ${deliveries} WHERE ${inArray(deliveries.webhookId, ids)} AND ${deliveries.at} < ${cutoff} LIMIT 100)`,
-      ),
-      () => db.run(sql`INSERT INTO ${deliveries} (id, webhook_id, at, outcome, state, replay_key)
-        ${sql.join(rows, sql` UNION ALL `)} ON CONFLICT DO NOTHING`),
-    )
-    const cases = chunk.map(({ id, schedule }) => sql`WHEN ${id} THEN ${nextSlot(schedule!)}`)
-    statements.push(
-      () => db.update(webhooks)
-        .set({ nextRunAt: sql`CASE ${webhooks.id} ${sql.join(cases, sql` `)} END` })
-        .where(or(...guards)),
-    )
+    const ids = due.slice(i, i + DUE_TASK_BATCH_SIZE).map(task => task.id)
+    statements.push(() => db.delete(deliveries).where(
+      sql`rowid IN (SELECT rowid FROM ${deliveries} WHERE ${inArray(deliveries.webhookId, ids)} AND ${deliveries.at} < ${cutoff} LIMIT 100)`,
+    ))
   }
+  // One JSON parameter for all tasks: D1 allows 5 SELECTs in a UNION ALL and 100 parameters in a statement.
+  const tasks = JSON.stringify(due.map(({ id, rowVersion, nextRunAt, schedule }) => [id, rowVersion, nextRunAt, nextSlot(schedule!), newId("wd_")]))
+  const field = (index: number) => sql`json_extract(due.value, ${sql.raw(`'$[${index}]'`)})`
+  // An edit since eligibility was checked must neither queue a run nor consume its slot.
+  const unedited = sql`${webhooks.id} = ${field(0)} AND ${webhooks.rowVersion} = ${field(1)} AND ${webhooks.nextRunAt} = ${field(2)}`
+  statements.push(
+    () => db.run(sql`INSERT INTO ${deliveries} (id, webhook_id, at, outcome, state, replay_key)
+      SELECT ${field(4)}, ${webhooks.id}, ${now}, 'accepted', 'queued', 'schedule:' || ${field(2)}
+      FROM json_each(${tasks}) AS due CROSS JOIN ${webhooks} WHERE ${unedited} ON CONFLICT DO NOTHING`),
+    () => db.run(sql`UPDATE ${webhooks} SET next_run_at = ${field(3)} FROM json_each(${tasks}) AS due WHERE ${unedited}`),
+  )
   return statements
 }
 
@@ -737,7 +733,7 @@ export async function claimDeliveriesFromToken(
     () => expireQueued(db, inWorkspace, now),
     () => db.select(claimColumns).from(webhooks)
       .innerJoin(everyplaceMachines, eq(everyplaceMachines.workspaceId, webhooks.workspaceId))
-      .where(and(fullMachine, eq(webhooks.enabled, true), or(eq(webhooks.machineId, everyplaceMachines.id), eq(webhooks.anyComputer, true)))),
+      .where(and(fullMachine, enabledHook, or(eq(webhooks.machineId, everyplaceMachines.id), eq(webhooks.anyComputer, true)))),
     () => db.select({ accounts: teleproxyReports.accounts }).from(everyplaceMachines)
       .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, everyplaceMachines.workspaceId))
       .innerJoin(teleproxyReports, eq(teleproxyReports.machineId, everyplaceWorkspaces.primaryMachineId))

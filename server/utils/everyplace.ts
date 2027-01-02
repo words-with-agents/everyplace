@@ -372,7 +372,7 @@ export function listWorkspacesWithLogoTags(db: Db, userId: string) {
     .select({
       id: everyplaceWorkspaces.id,
       name: everyplaceWorkspaces.name,
-      logo: sql<string | null>`CASE WHEN ${warmLogoTag} THEN NULL ELSE ${everyplaceWorkspaces.logo} END`.as("logo"),
+      logo: sql<string | null>`CASE WHEN ${warmLogoTag} THEN NULL ELSE (SELECT w2.logo FROM ${everyplaceWorkspaces} AS w2 WHERE w2.id = "workspaces"."id") END`.as("logo"),
       logoTag: everyplaceWorkspaces.logoTag,
       personal: sql<boolean>`${everyplaceWorkspaces.importProfile} = 'Personal'`.mapWith(Boolean),
     })
@@ -1501,7 +1501,11 @@ export async function getDoctorWorkspace(db: Db, userId: string, workspaceId: st
       id: everyplaceMachines.id, name: everyplaceMachines.name, revision: everyplaceMachines.revision,
       lastSeen: everyplaceMachines.lastSeen, conflict: everyplaceMachines.conflict,
       diskFree: everyplaceMachines.diskFree, memoryFree: everyplaceMachines.memoryFree,
-      setup: everyplaceMachines.setup, doctor: everyplaceMachines.doctor, agentFiles: everyplaceMachines.agentFiles,
+      setup: everyplaceMachines.setup, doctor: everyplaceMachines.doctor,
+      // Doctor never reads shared file text, which can reach 100 KB per computer, so it stays in the database.
+      agentFiles: sql<Machine["agentFiles"]>`CASE WHEN ${everyplaceMachines.agentFiles} IS NOT NULL THEN (
+        SELECT json_group_array(json_remove(value, '$.instructions.text', '$.memory.indexes')) FROM json_each(${everyplaceMachines.agentFiles})
+      ) END`.mapWith(everyplaceMachines.agentFiles).as("agent_files"),
     }).from(everyplaceMachines)
       .where(eq(everyplaceMachines.workspaceId, workspaceId))
       .orderBy(asc(everyplaceMachines.createdAt)),

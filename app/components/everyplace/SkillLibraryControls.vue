@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { skillFiles } from "../../utils/skill-review"
-import type { SkillLibrary, SkillRelease } from "../../../shared/skill-releases"
+import type { SkillLibrary, SkillRelease, SkillUpdates } from "../../../shared/skill-releases"
 import { cliPrefix } from "../../utils/action-prompt"
 import type { WorkspaceDetail } from "../../../shared/workspace"
 
 const props = defineProps<{ workspace: WorkspaceDetail }>()
-const emit = defineEmits<{ refresh: []; accepted: [itemId: string]; loaded: [skills: SkillLibrary["skills"]] }>()
+const emit = defineEmits<{ refresh: []; accepted: [itemId: string]; loaded: [skills: SkillUpdates["skills"]] }>()
 const { run, pending, error } = useSkillActions(props.workspace.id)
 const preview = shallowRef<{ id: string; release: SkillRelease }>()
 const origin = useRequestURL().origin
@@ -17,18 +17,30 @@ const issued = shallowRef<{ token: string; id: string }>()
 const revoking = ref("")
 const skill = computed(() => library.value?.skills.find(s => s.itemId === scope.value))
 
-const count = computed(() => library.value?.invitations.length ?? 0)
+const count = ref(0)
+let asked = 0
+/** The badge and the update marks. The whole library loads with the dialog. */
+async function check() {
+  if (open.value) return load()
+  const turn = ++asked
+  const result = await $fetch<SkillUpdates>(`/api/workspaces/${props.workspace.id}/skills`).catch(() => undefined)
+  if (!result || turn !== asked) return
+  count.value = result.invitations
+  emit("loaded", result.skills)
+}
 async function load() {
   const result = await run<SkillLibrary>({ action: "list" })
   if (result) {
+    asked++
     library.value = result
+    count.value = result.invitations.length
     emit("loaded", result.skills)
   }
 }
-onMounted(load)
+onMounted(check)
 // Invitations and upstream releases can change outside this workspace.
-useEventListener("focus", load)
-watch(() => `${props.workspace.id}:${props.workspace.revision}`, () => { if (!open.value) load() })
+useEventListener("focus", check)
+watch(() => `${props.workspace.id}:${props.workspace.revision}`, () => { if (!open.value) check() })
 watch(open, visible => {
   issued.value = undefined
   preview.value = undefined
@@ -102,7 +114,7 @@ async function revoke() {
 
         <section class="space-y-2 border-t border-default pt-4">
           <h3 class="font-medium">CLI and agent access</h3>
-          <form v-if="!issued" class="space-y-2" @submit.prevent="issue">
+          <form v-if="!issued" v-memo="[library, scope, workspace.name, pending]" class="space-y-2" @submit.prevent="issue">
             <label class="block text-xs text-muted" for="skill-scope">Token permissions</label>
             <select id="skill-scope" v-model="scope" data-slot="select-trigger" class="pointer-coarse:min-h-11">
               <option value="">Manage all skills in {{ workspace.name }}</option>
@@ -124,7 +136,7 @@ async function revoke() {
 
         <section v-if="library.tokens.length">
           <h3 class="font-medium">Active tokens</h3>
-          <div v-for="token in library.tokens" :key="token.id" class="flex flex-wrap items-center gap-2 py-2">
+          <div v-for="token in library.tokens" :key="token.id" v-memo="[token, library, revoking === token.id]" class="flex flex-wrap items-center gap-2 py-2">
             <div class="min-w-32 flex-1">
               <p>{{ token.itemId ? library.skills.find(s => s.itemId === token.itemId)?.name ?? "Read only" : "Manage skills" }}</p>
               <p class="text-xs text-muted">{{ new Date(token.createdAt).toLocaleDateString() }} · {{ token.id.slice(-8) }}</p>

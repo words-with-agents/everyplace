@@ -31,27 +31,47 @@ async function retained(run: () => Promise<HarnessEvent[]>) {
 
 const texts = (events: HarnessEvent[]) => events.flatMap(event => event.type === "text" || event.type === "reasoning" ? [event.text] : [])
 
-test("OpenCode reasoning events do not keep their snapshots alive", async () => {
-  const { events, bytes } = await retained(() => {
-    async function* stream() {
-      const encoder = new TextEncoder()
-      let text = ""
-      for (const delta of steps) {
-        text += delta
-        yield encoder.encode(`data: ${JSON.stringify({ type: "message.part.updated", properties: { part: { sessionID: "s1", messageID: "m1", id: "r1", type: "reasoning", text } } })}\n\n`)
-      }
-      yield encoder.encode(`data: ${JSON.stringify({ type: "session.idle", properties: { sessionID: "s1" } })}\n\n`)
+/** Streams a reasoning part that grows by each delta, as OpenCode does: every update repeats the text so far. */
+function openCodeReasoning(deltas: readonly string[]) {
+  async function* stream() {
+    const encoder = new TextEncoder()
+    let text = ""
+    for (const delta of deltas) {
+      text += delta
+      yield encoder.encode(`data: ${JSON.stringify({ type: "message.part.updated", properties: { part: { sessionID: "s1", messageID: "m1", id: "r1", type: "reasoning", text } } })}\n\n`)
     }
-    const api = {
-      close: async () => {}, v2: false, external: undefined, prefix: "",
-      async json() { return {} },
-      async subscribe() { return stream() },
-    } as unknown as Server
-    return collect(openCodeTurn(api, "s1", undefined, "hi", [], true).events)
-  })
+    yield encoder.encode(`data: ${JSON.stringify({ type: "session.idle", properties: { sessionID: "s1" } })}\n\n`)
+  }
+  const api = {
+    close: async () => {}, v2: false, external: undefined, prefix: "",
+    async json() { return {} },
+    async subscribe() { return stream() },
+  } as unknown as Server
+  return collect(openCodeTurn(api, "s1", undefined, "hi", [], true).events)
+}
+
+test("OpenCode reasoning events do not keep their snapshots alive", async () => {
+  const { events, bytes } = await retained(() => openCodeReasoning(steps))
   expect(texts(events)).toEqual(steps)
   expect(events.at(-1)).toMatchObject({ type: "terminal", outcome: "completed" })
   expect(bytes).toBeLessThan(5 * MIB)
+})
+
+// Each delta starts with the second half of an emoji and ends with the first half of the next one.
+const split = (width: number) => `\udd14é\ud800 `.padEnd(width - 1, "abcdefg") + "\ud83d"
+
+test.each([
+  ["512 short deltas below 16 KiB", 512, "x".repeat(32), 1],
+  ["512 short deltas that split emoji", 512, split(32), 1],
+  ["160 deltas of 1,024 characters", 160, "x".repeat(1024), 2],
+  ["160 deltas of 1,024 characters that split emoji", 160, split(1024), 2],
+])("OpenCode reasoning events do not keep their snapshots alive with %s", async (_, count, delta, mib) => {
+  const deltas = Array.from({ length: count }, () => delta)
+  await openCodeReasoning(deltas.slice(0, 20))
+  const { events, bytes } = await retained(() => openCodeReasoning(deltas))
+  expect(texts(events).every((text, i) => text === deltas[i])).toBe(true)
+  expect(texts(events)).toHaveLength(count)
+  expect(bytes).toBeLessThan(mib * MIB)
 })
 
 test.each(["agentMessage", "reasoning"])("Muse %s events do not keep their snapshots alive", async kind => {

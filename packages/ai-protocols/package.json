@@ -1,7 +1,7 @@
 {
   "name": "ai-protocols",
   "version": "0.0.0",
-  "description": "Translate Anthropic Messages, OpenAI Responses, Gemini GenerateContent and Pi events in TypeScript.",
+  "description": "Translate between Anthropic Messages and OpenAI Responses in TypeScript.",
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -11,14 +11,12 @@
   },
   "files": ["dist", "NOTICE"],
   "exports": {
-    "./gemini": { "types": "./dist/gemini.d.ts", "import": "./dist/gemini.js" },
-    "./pi": { "types": "./dist/pi.d.ts", "import": "./dist/pi.js" },
     "./messages": { "types": "./dist/messages.d.ts", "import": "./dist/messages.js" },
     "./responses": { "types": "./dist/responses.d.ts", "import": "./dist/responses.js" },
     "./translate": { "types": "./dist/translate.d.ts", "import": "./dist/translate.js" }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json",
     "prepack": "pnpm build",
     "test:package": "node test/package.mjs",
     "typecheck": "tsc -p tsconfig.test.json",
