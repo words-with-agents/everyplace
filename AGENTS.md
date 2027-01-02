@@ -76,6 +76,7 @@ These hold for D1 and local SQLite alike. The profile's event history follows it
 | `machines.cua`, local `cua-enabled` | one preference per computer until disabled or removed, one discovery marker per profile replaced on sync |
 | local `services-enabled` | one discovery marker per profile, replaced on sync. It holds no service, tool or key: the gateway reads those live and keeps none |
 | `machines.load`, local `load.json` | the latest reading and day peaks per computer, overwritten on sync; the hourly readings behind them stay on the computer for 24 hours |
+| local `agent-memory.json` | one entry per agent config file that Agent memory turned off, removed when the setting is given back |
 | local `unfinished-writes` | one line per temporary path the running sync or unpair creates under the store lock, removed when it ends; after a power cut, the next one removes those temporary files and removes it |
 | local `codex-provider-*.json` | one probe config and provider hash pair per catalog, with models only for probe snapshots, overwritten on refresh and removed when rules are disabled |
 | local `codex-bundled-cache.json` | one file per computer holding `codex debug models --bundled`, overwritten when the `codex` binary changes |

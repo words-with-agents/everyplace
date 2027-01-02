@@ -2,37 +2,26 @@
 import AgentAccessSelect from "./AgentAccessSelect.vue"
 import type { WorkspaceDetail } from "../../../shared/workspace"
 
-const props = defineProps<{ workspace: { id: string; name: string; logo: string | null }; agentAccess?: WorkspaceDetail["agentAccess"]; shareSessions?: boolean; agentMemory?: boolean }>()
-const emit = defineEmits<{ saved: []; close: []; access: [] }>()
+const props = defineProps<{ workspace: { id: string; name: string; logo: string | null }; agentAccess?: WorkspaceDetail["agentAccess"]; shareSessions?: boolean; agentMemory?: boolean; refresh: () => Promise<void> }>()
+const emit = defineEmits<{ saved: []; close: [] }>()
 const name = ref(props.workspace.name)
 const logo = ref(props.workspace.logo)
 const { choose, busy, error } = useImageUpload(image => { logo.value = image })
 const toast = useToast()
-const savingSessions = ref(false)
-const savingMemory = ref(false)
+// The switch being saved. It shows its new state at once, until the profile is read again.
+const saving = ref<{ path: string; enabled: boolean }>()
+const shown = (path: string, saved: boolean) => saving.value?.path === path ? saving.value.enabled : saved
 
-async function toggleSessions() {
-  savingSessions.value = true
+async function change(path: string, setting: string, enabled: boolean) {
+  saving.value = { path, enabled }
   try {
-    await $fetch(`/api/workspaces/${props.workspace.id}/share-sessions`, { method: "POST", body: { enabled: !props.shareSessions } })
-    emit("access")
+    await $fetch(`/api/workspaces/${props.workspace.id}/${path}`, { method: "POST", body: { enabled } })
   } catch (e) {
-    toast.add({ title: "Couldn't change session sharing", description: problemText(e), color: "error" })
-  } finally {
-    savingSessions.value = false
+    toast.add({ title: `Couldn't change ${setting}`, description: problemText(e), color: "error" })
   }
-}
-
-async function setMemory(enabled: boolean) {
-  savingMemory.value = true
-  try {
-    await $fetch(`/api/workspaces/${props.workspace.id}/agent-memory`, { method: "POST", body: { enabled } })
-    emit("access")
-  } catch (e) {
-    toast.add({ title: "Couldn't change agent memory", description: problemText(e), color: "error" })
-  } finally {
-    savingMemory.value = false
-  }
+  // After a failure too: the change can be saved even when its answer is lost.
+  await props.refresh()
+  saving.value = undefined
 }
 
 async function save() {
@@ -69,23 +58,23 @@ async function save() {
         <p v-if="error" role="alert" class="text-sm text-error">{{ error }}</p>
       </form>
       <section class="mt-6 flex flex-col gap-2 border-t border-default pt-4 text-sm">
-        <AgentAccessSelect v-if="agentAccess !== undefined" description-id="workspace-access-help" :workspace-id="workspace.id" :access="agentAccess" @saved="emit('access')" />
+        <AgentAccessSelect v-if="agentAccess !== undefined" description-id="workspace-access-help" :workspace-id="workspace.id" :access="agentAccess" @saved="refresh()" />
         <p v-else role="status" class="text-muted">The current Agent access level is unavailable.</p>
         <p id="workspace-access-help" class="text-xs text-muted">Read and publish includes changing the library logo and computer images. Access changes apply immediately to all authorized agents. Cancel only discards name and logo edits.</p>
       </section>
-      <section v-if="shareSessions !== undefined" class="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-default pt-4 text-sm">
-        <div class="space-y-1">
-          <h3 class="font-medium">Session sharing {{ shareSessions ? "on" : "off" }}</h3>
-          <p class="text-xs text-muted">Paired browsers read sessions live from your computers. Sessions are never uploaded. This applies to every computer on your account, on its next sync.</p>
+      <section v-if="shareSessions !== undefined" class="mt-4 flex items-center justify-between gap-3 border-t border-default pt-4 text-sm">
+        <div class="flex flex-col items-start gap-1">
+          <label for="session-sharing" class="font-medium">Session sharing</label>
+          <p id="session-sharing-help" class="text-xs text-muted">Paired browsers read sessions live from your computers. Sessions are never uploaded. This applies to every computer on your account, on its next sync.</p>
         </div>
-        <UiButton variant="outline" :label="shareSessions ? 'Turn off' : 'Turn on'" :loading="savingSessions" :disabled="savingSessions" @click="toggleSessions" />
+        <UiSwitch id="session-sharing" :model-value="shown('share-sessions', shareSessions)" aria-describedby="session-sharing-help" :read-only="!!saving" @update:model-value="change('share-sessions', 'session sharing', $event!)" />
       </section>
       <section v-if="agentMemory !== undefined" class="mt-4 flex items-center justify-between gap-3 border-t border-default pt-4 text-sm">
-        <div class="space-y-1">
-          <h3 id="agent-memory" class="font-medium">Agent memory</h3>
-          <p id="agent-memory-help" class="text-xs text-muted">On keeps the memory setting each computer already has. Off stops Claude Code and Codex from using or saving memories on every computer in this library. Saved memories are kept. Applies to new agent sessions after the next sync, on computers with the current CLI.</p>
+        <div class="flex flex-col items-start gap-1">
+          <label for="agent-memory" class="font-medium">Agent memory</label>
+          <p id="agent-memory-help" class="text-xs text-muted">Off stops Claude Code and Codex from using or saving memories. On keeps each computer’s own setting. Saved memories are kept. New sessions follow after the next sync. Computers set to Skills only or with an older CLI don’t change.</p>
         </div>
-        <UiSwitch :model-value="agentMemory" aria-labelledby="agent-memory" aria-describedby="agent-memory-help" :disabled="savingMemory" @update:model-value="setMemory($event === true)" />
+        <UiSwitch id="agent-memory" :model-value="shown('agent-memory', agentMemory)" aria-describedby="agent-memory-help" :read-only="!!saving" @update:model-value="change('agent-memory', 'agent memory', $event!)" />
       </section>
     </template>
     <template #footer>

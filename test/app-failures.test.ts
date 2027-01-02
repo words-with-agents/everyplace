@@ -260,8 +260,8 @@ const refusals: [what: string, file: string, props: object, modules: object, act
   ["computer removal", "ComputerSettings.vue", { workspace: profile, machine, links: new Map() }, {}, page => page.remove!()],
   ["computer scope", "ComputerSettings.vue", { workspace: profile, machine, links: new Map() }, {}, page => page.changeScope!(true as never)],
   ["computer edit", "ComputerEdit.vue", { workspace: profile, machine }, { "../../../shared/computer-activity": { computerIcons: {}, isComputerIconUrl: () => false } }, page => page.save!()],
-  ["session sharing change", "WorkspaceSettings.vue", { workspace: profile }, {}, page => page.toggleSessions!()],
-  ["agent memory change", "WorkspaceSettings.vue", { workspace: profile }, {}, page => page.setMemory!(false)],
+  ["session sharing change", "WorkspaceSettings.vue", { workspace: profile, refresh: async () => {} }, {}, page => page.change!("share-sessions" as never, "session sharing" as never, false as never)],
+  ["agent memory change", "WorkspaceSettings.vue", { workspace: profile, refresh: async () => {} }, {}, page => page.change!("agent-memory" as never, "agent memory" as never, false as never)],
   ["profile edit", "WorkspaceSettings.vue", { workspace: profile }, {}, page => page.save!(), page => page.error!.value],
   ["access change", "AgentAccessSelect.vue", { workspaceId: "ws", access: "read" }, { "~/utils/consent-access": consentAccess }, page => page.change!({ target: {} } as never)],
   ["sync request", "SyncButton.vue", { workspaceId: "ws" }, {}, page => page.sync!()],
@@ -284,6 +284,37 @@ for (const [what, file, props, modules, act, shown] of refusals)
     assert.ok(text.includes(refusal), text)
     assert.doesNotMatch(text, /try again/i)
   })
+
+test("a settings switch moves at once and ends on what the profile says", async () => {
+  let saved = true
+  let read = async () => {}
+  let answer = Promise.withResolvers<void>()
+  const page = await setup("WorkspaceSettings.vue", { ...refusedGlobals([]), $fetch: () => answer.promise, useImageUpload: () => ({ busy: vue.ref(false), error: vue.ref("") }) }, {}, { workspace: profile, agentMemory: true, shareSessions: true, refresh: () => read() })
+  const shown = () => page.shown!("agent-memory" as never, saved as never)
+  const turnOff = () => page.change!("agent-memory" as never, "agent memory" as never, false as never)
+
+  const refused = turnOff()
+  assert.equal(shown(), false)
+  assert.equal(page.shown!("share-sessions" as never, true as never), true)
+  answer.reject(failure(500, refusal))
+  await refused
+  assert.equal(shown(), true)
+
+  // The change was saved, but its answer was lost.
+  answer = Promise.withResolvers<void>()
+  const reading = Promise.withResolvers<void>()
+  const started = Promise.withResolvers<void>()
+  read = () => { started.resolve(); return reading.promise }
+  const lost = turnOff()
+  answer.reject(failure(500, refusal))
+  await started.promise
+  await new Promise(setImmediate)
+  assert.equal(shown(), false)
+  saved = false
+  reading.resolve()
+  await lost
+  assert.equal(shown(), false)
+})
 
 /** Loads `app/composables/<name>.ts` with a server that refuses every request. */
 function composable<T>(name: string, toasts: unknown[]) {

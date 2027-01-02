@@ -609,10 +609,10 @@ export async function syncOnce({ config, where, since, applied, log, requireSkil
 // The server sends agentMemory only while the profile has memory off.
 async function followMemory(where, config, on, log) {
   if (on && !existsSync(join(where.data, "agent-memory.json"))) return
-  const [{ syncMemory }, { withStoreLock }] = await Promise.all([import("./memory.mjs"), import("./sync-revision.mjs")])
+  const [{ syncMemory }, { withStoreLock }, { noteWrites, unfinishedWrites }] = await Promise.all([import("./memory.mjs"), import("./sync-revision.mjs"), import("./files.mjs")])
   const problems = await withStoreLock(where.data, () => {
     checkSyncPairing(where.config, config)
-    return syncMemory(where, on).join("\n")
+    return noteWrites(unfinishedWrites(where.data), () => syncMemory(where, on).join("\n"))
   })
   if (problems && problems !== where.lastMemoryProblems) log(`Couldn't change agent memory. The next sync tries again.\n${problems}`)
   where.lastMemoryProblems = problems

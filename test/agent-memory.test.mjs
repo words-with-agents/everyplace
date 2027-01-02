@@ -1,10 +1,11 @@
 import assert from "node:assert/strict"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { test } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 import { main, paths } from "../cli/src/main.mjs"
+import { syncMemory } from "../cli/src/memory.mjs"
 import { withStoreLock } from "../cli/src/sync-revision.mjs"
 
 function computer(t, files) {
@@ -169,4 +170,66 @@ test("an unreadable launcher pool does not prevent primary Claude edits", async 
   assert.equal(await pc.sync(off), 0)
   assert.equal(claude(pc.read()[".claude/settings.json"]), false)
   assert.match(pc.lines.join("\n"), /Couldn.t change agent memory/)
+})
+
+test("a damaged receipt does not stop the sync, and unpair names it", async t => {
+  const pc = computer(t, mixed)
+  await pc.sync(off)
+  for (const text of ["", "null", "[]"]) {
+    writeFileSync(pc.receipt, text)
+    assert.equal(await pc.sync(off), 0)
+    assert.equal(await pc.sync({}), 0)
+    assert.equal(readFileSync(pc.receipt, "utf8"), text)
+  }
+  assert.match(pc.lines.join("\n"), /Couldn't change agent memory[\s\S]*agent-memory\.json/)
+  await assert.rejects(pc.run("unpair"), /agent-memory\.json/)
+})
+
+test("a receipt that cannot be written is a problem to report, and no file changes without it", { skip: process.getuid?.() === 0 }, async t => {
+  const pc = computer(t, { ".codex/config.toml": mixed[".codex/config.toml"] })
+  await pc.sync(off)
+  pc.write(".claude/settings.json", mixed[".claude/settings.json"])
+  chmodSync(pc.where.data, 0o555)
+  try {
+    assert.match(syncMemory(pc.where, false).join("\n"), /EACCES/)
+    assert.equal(readFileSync(join(pc.home, ".claude/settings.json"), "utf8"), mixed[".claude/settings.json"])
+    assert.match(syncMemory(pc.where, true).join("\n"), /agent-memory\.json: EACCES/)
+  } finally {
+    chmodSync(pc.where.data, 0o755)
+  }
+  assert.deepEqual(syncMemory(pc.where, true), [])
+  assert.deepEqual(pc.read(), { ".codex/config.toml": mixed[".codex/config.toml"] })
+  assert.equal(existsSync(pc.receipt), false)
+})
+
+test("a file out of reach keeps its place in the receipt", { skip: process.getuid?.() === 0 }, async t => {
+  const pc = computer(t, mixed)
+  await pc.sync(off)
+  const folder = join(pc.home, ".claude")
+  chmodSync(folder, 0)
+  try {
+    await assert.rejects(pc.run("unpair"), /give agent memory back[\s\S]*settings\.json/)
+  } finally {
+    chmodSync(folder, 0o755)
+  }
+  assert.equal(await pc.run("unpair"), 0)
+  assert.deepEqual(pc.read(), mixed)
+})
+
+test("a file that could not be changed is not given back later", async t => {
+  const pc = computer(t, { ".claude/settings.json": '{"autoMemoryEnabled":true,"autoMemoryEnabled":true}' })
+  await pc.sync(off)
+  assert.match(pc.lines.join("\n"), /settings\.json/)
+  assert.ok(!existsSync(pc.receipt))
+})
+
+test("a file that is already off is not locked again, and keeps its permissions", async t => {
+  const pc = computer(t, mixed)
+  const files = [".codex/config.toml", ".claude/settings.json"].map(file => join(pc.home, file))
+  for (const file of files) chmodSync(file, 0o640)
+  await pc.sync(off)
+  for (const file of files) mkdirSync(`${file}.lock`)
+  await pc.sync(off)
+  assert.doesNotMatch(pc.lines.join("\n"), /locked/)
+  if (process.platform !== "win32") assert.deepEqual(files.map(file => statSync(file).mode & 0o777), [0o640, 0o640])
 })
