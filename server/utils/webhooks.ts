@@ -513,15 +513,17 @@ function expireQueued(db: Db, scope: SQL | undefined, now: number) {
 // --- Computers pick work up ----------------------------------------------------------------
 
 const targeted = (machineId: string) => or(eq(webhooks.machineId, machineId), eq(webhooks.anyComputer, true))
+// SQLite matches the partial dispatch index at prepare time when a query repeats its predicate literally.
+const enabledHook = sql`${webhooks.enabled} = 1`
 
 /** Part of the sync poll's own UPDATE: is a delivery waiting, or a task due, that this computer could take? */
 export function waitingDeliveries(db: Db, machine: Pick<DeviceMachine, "id" | "workspaceId" | "skillsOnly">, now: number) {
   if (machine.skillsOnly) return sql<number>`0`
-  const mine = and(eq(webhooks.workspaceId, machine.workspaceId), eq(webhooks.enabled, true), targeted(machine.id))
+  const mine = and(eq(webhooks.workspaceId, machine.workspaceId), enabledHook, targeted(machine.id))
   return sql<number>`${or(
-    exists(db.select({ id: deliveries.id }).from(deliveries).innerJoin(webhooks, eq(webhooks.id, deliveries.webhookId))
+    exists(db.select({ one: sql`1` }).from(deliveries).innerJoin(webhooks, eq(webhooks.id, deliveries.webhookId))
       .where(and(mine, waiting, or(eq(deliveries.state, "queued"), lt(deliveries.claimedAt, now - CLAIM_LEASE_MS))))),
-    exists(db.select({ id: webhooks.id }).from(webhooks).where(and(mine, lte(webhooks.nextRunAt, now)))),
+    exists(db.select({ one: sql`1` }).from(webhooks).where(and(mine, lte(webhooks.nextRunAt, now)))),
   )}`
 }
 
@@ -529,13 +531,13 @@ export function waitingDeliveries(db: Db, machine: Pick<DeviceMachine, "id" | "w
 export function waitingDeliveriesForRow(db: Db, now: number) {
   const mine = and(
     eq(webhooks.workspaceId, everyplaceMachines.workspaceId),
-    eq(webhooks.enabled, true),
+    enabledHook,
     or(eq(webhooks.machineId, everyplaceMachines.id), eq(webhooks.anyComputer, true)),
   )
   return sql<number>`CASE WHEN ${everyplaceMachines.skillsOnly} THEN 0 ELSE (${or(
-    exists(db.select({ id: deliveries.id }).from(deliveries).innerJoin(webhooks, eq(webhooks.id, deliveries.webhookId))
+    exists(db.select({ one: sql`1` }).from(deliveries).innerJoin(webhooks, eq(webhooks.id, deliveries.webhookId))
       .where(and(mine, waiting, or(eq(deliveries.state, "queued"), lt(deliveries.claimedAt, now - CLAIM_LEASE_MS))))),
-    exists(db.select({ id: webhooks.id }).from(webhooks).where(and(mine, lte(webhooks.nextRunAt, now)))),
+    exists(db.select({ one: sql`1` }).from(webhooks).where(and(mine, lte(webhooks.nextRunAt, now)))),
   )}) END`.as("hooks")
 }
 
@@ -726,7 +728,7 @@ export async function claimDeliveries(db: Db, machine: Pick<DeviceMachine, "id" 
     () => expireQueued(db, inWorkspace, now),
     () => db.select(claimColumns).from(webhooks)
       .leftJoin(everyplaceMachines, eq(everyplaceMachines.id, machine.id))
-      .where(and(eq(webhooks.workspaceId, machine.workspaceId), eq(webhooks.enabled, true), targeted(machine.id))),
+      .where(and(eq(webhooks.workspaceId, machine.workspaceId), enabledHook, targeted(machine.id))),
     () => db.select({ accounts: teleproxyReports.accounts }).from(everyplaceWorkspaces)
       .innerJoin(teleproxyReports, eq(teleproxyReports.machineId, everyplaceWorkspaces.primaryMachineId))
       .where(eq(everyplaceWorkspaces.id, machine.workspaceId)),
@@ -756,7 +758,7 @@ export async function claimDeliveriesFromToken(
     () => expireQueued(db, inWorkspace, now),
     () => db.select(claimColumns).from(webhooks)
       .innerJoin(everyplaceMachines, eq(everyplaceMachines.workspaceId, webhooks.workspaceId))
-      .where(and(fullMachine, eq(webhooks.enabled, true), or(eq(webhooks.machineId, everyplaceMachines.id), eq(webhooks.anyComputer, true)))),
+      .where(and(fullMachine, enabledHook, or(eq(webhooks.machineId, everyplaceMachines.id), eq(webhooks.anyComputer, true)))),
     () => db.select({ accounts: teleproxyReports.accounts }).from(everyplaceMachines)
       .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, everyplaceMachines.workspaceId))
       .innerJoin(teleproxyReports, eq(teleproxyReports.machineId, everyplaceWorkspaces.primaryMachineId))
