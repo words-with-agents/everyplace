@@ -15,13 +15,17 @@ const toast = useToast()
 const primary = computed(() => props.workspace.primaryMachineId === props.machine.id)
 const removing = ref(false)
 const { busy, changePrimary } = usePrimaryComputer(props)
+const { confirmed } = useDecision()
+/** Counts the refused changes, because the browser keeps a clicked box as it is until the page draws it again. */
+const refused = ref(0)
 async function changeScope(skillsOnly: boolean) {
   busy.value = true
   try {
-    await $fetch(`/api/workspaces/${props.workspace.id}/machines/${props.machine.id}`, { method: "PATCH", body: { skillsOnly } })
+    await confirmed(() => $fetch(`/api/workspaces/${props.workspace.id}/machines/${props.machine.id}`, { method: "PATCH", body: { skillsOnly } }))
     await props.refresh()
     toast.add({ title: "Sync settings saved", description: "Changes take effect on the next sync." })
   } catch (error) {
+    refused.value++
     toast.add({ title: "Couldn't change sync settings", description: problemText(error), color: "error" })
   } finally {
     busy.value = false
@@ -70,7 +74,7 @@ async function remove() {
           The next sync removes unchanged files managed by Everyplace. Local edits and previously applied agent preferences stay in place.
         </span>
       </span>
-      <UiCheckbox :model-value="machine.skillsOnly" :disabled="busy" @update:model-value="changeScope(!!$event)" />
+      <UiCheckbox :key="refused" :model-value="machine.skillsOnly" :disabled="busy" @update:model-value="changeScope(!!$event)" />
     </label>
     <dl class="py-2">
       <div class="computer-fact"><dt>Free disk</dt><dd>{{ bytes(machine.diskFree) }}</dd></div>

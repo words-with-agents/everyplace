@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto"
 import { registerHooks } from "node:module"
 import { test } from "node:test"
 import { H3 } from "h3"
-import { user } from "../server/databases/default/auth.ts"
+import { user, verification } from "../server/databases/default/auth.ts"
 import { services } from "../server/databases/default/everyplace.ts"
 import { testD1 } from "./helpers.ts"
 import { goOnline } from "./online-services.ts"
@@ -50,6 +50,7 @@ test("a person sees only the services they connected", async () => {
   Object.assign(app, { services: "on", servicesKeys: randomBytes(32).toString("base64") })
   const now = new Date()
   await db.insert(user).values(["ana", "ben"].map(id => ({ id, name: id, email: `${id}@people.test`, emailVerified: true, createdAt: now, updatedAt: now })))
+  await db.insert(verification).values({ id: "used", identifier: "passkey-check:session", value: "", expiresAt: new Date("2100-01-01"), createdAt: now, updatedAt: now })
   await db.insert(services).values([
     { id: "sv_2", userId: "ana", name: "Notes", url: "https://notes.example/mcp", tools: [], createdAt: 2 },
     { id: "sv_1", userId: "ana", name: "Mail", url: "https://mail.example/mcp", tools: [], createdAt: 1 },
@@ -82,6 +83,15 @@ const signIn = async ({ body }: { body: string }, result: Record<string, string>
 /** Everything in the database that a person could own, as text. */
 const everything = () => JSON.stringify((sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[])
   .map(({ name }) => sqlite.prepare(`SELECT * FROM "${name}"`).all()))
+
+test("a tool that says it only reads and also that it can destroy asks every time", async () => {
+  const annotations = { readOnlyHint: true, destructiveHint: true }
+  goOnline("both.example", { tools: [{ name: "clean_notes", description: "Clean notes", inputSchema: { type: "object" }, annotations }] })
+  await signIn(await connect("https://both.example/mcp"))
+  const [{ id }] = await list(), tools = await toolsOf(id)
+  await answer("/api/services", "DELETE")
+  assert.deepEqual(tools.map(tool => tool.reads), [false])
+})
 
 test("a person connects a service with its address, and disconnects it", async () => {
   app.userId = "ana"

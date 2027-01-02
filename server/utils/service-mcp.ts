@@ -79,11 +79,11 @@ export async function openService(send: (body: string, headers: Record<string, s
       let cursor: string | undefined, pages = 0
       do {
         const page = v.parse(v.object({ tools: v.array(toolSchema), nextCursor: v.optional(v.string()) }), await ask("tools/list", cursor ? { cursor } : {}))
-        tools.push(...page.tools.map(tool => ({
-          ...tool,
-          reads: tool.annotations?.readOnlyHint === true,
-          hash: createHash("sha256").update(sorted(tool)).digest("base64url"),
-        })))
+        tools.push(...page.tools.map(tool => {
+          const { readOnlyHint, destructiveHint } = tool.annotations ?? {}, both = readOnlyHint === true && destructiveHint === true
+          // A tool that says both counts as one that the person has not seen, whatever they decided about it before.
+          return { ...tool, reads: readOnlyHint === true && !both, hash: createHash("sha256").update(sorted(both ? { ...tool, both } : tool)).digest("base64url") }
+        }))
         cursor = page.nextCursor
         if (tools.length > MAX_TOOLS || (cursor && !page.tools.length)) throw refused(`The service has more than ${MAX_TOOLS} tools.`)
         if (cursor && ++pages === MAX_PAGES) throw refused("The service sends its list of tools in too many small parts, so Everyplace stopped reading it.")

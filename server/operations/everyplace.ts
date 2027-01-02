@@ -17,6 +17,7 @@ import { actionsAccess, ActionsGrant, ActionsQuery, ActionsRevoke, changeActions
 import { ClaudeFallbackBody, claudeFallback } from "../utils/claude-fallback.ts"
 import { EndpointBody, proxyEndpoint } from "../utils/teleproxy-endpoint.ts"
 import { operationUser } from "../utils/operation-user.ts"
+import { requirePasskeyForComputer } from "../utils/recent-passkey.ts"
 import { operationActor } from "../utils/history.ts"
 import { createTask, deleteTask, listTasks, runTask, TaskBody, TaskEnabled, TaskParams, TaskUpdate, updateTask } from "../utils/tasks.ts"
 import { createWebhook, deleteWebhook, listWebhooks, rotateWebhookToken, setWebhookEnabled, WebhookBody, WebhookEnabled, WebhookParams } from "../utils/webhooks.ts"
@@ -182,10 +183,11 @@ export default [
   }),
   defineOperation({
     name: "everyplace.sync-scope", section, mcp, kind: "destructive",
-    description: "Set skillsOnly for one computer. True removes unchanged managed non-skill files at next sync. False resumes profile sync, including connection URLs.",
+    description: "Set skillsOnly for one computer. True removes unchanged managed non-skill files at next sync. False resumes profile sync, including connection URLs. With online services, the person does that in Everyplace.",
     input: v.strictObject({ ...MachineParams.entries, ...SyncScope.entries }), cli: { positional: ["id", "machineId"] },
     async run({ id, machineId, skillsOnly }, { app }) {
-      const { db, user, by } = await session(app)
+      const { db, user, env, by } = await session(app)
+      if (!skillsOnly) await requirePasskeyForComputer(db, env.everyplace.services, user.id)
       return updateMachine(db, user.id, id, machineId, { skillsOnly }, false, by)
     },
     report: (_, { machineId, skillsOnly }) => `Set skillsOnly to ${skillsOnly} for ${machineId}.`,

@@ -64,11 +64,14 @@ async function click(Page: unknown, props: object, label: string) {
   return show({ ...page, setup: () => content }, props)
 }
 
-const deviceGlobals = (over: object) => ({
+/** Sends what the person decides. The server asks for no passkey here. */
+const decision = ($fetch: (url: string, options: object) => unknown = async () => {}) => () =>
+  ({ confirmed: (run: () => unknown) => run(), send: (url: string, body: object) => $fetch(url, { method: "POST", body }), noPasskey: vue.ref(false) })
+const deviceGlobals = (over: { $fetch?: () => Promise<unknown> } & Record<string, unknown>) => ({
   watchEffect: vue.watchEffect, useMounted: () => vue.ref(true), useRequestURL: () => new URL("https://everyplace.test/device?user_code=ABCDEFGH"),
   useAuthClient: () => ({ device: async () => ({ data: { status: "pending" }, error: null }) }),
   useFetch: async () => ({ data: vue.ref({ workspaces: [{ id: "ws", name: "Work" }] }), error: vue.ref(), status: vue.ref("success"), refresh() {} }),
-  $fetch: async () => {}, ...over,
+  useDecision: decision(over.$fetch), ...over,
 })
 async function openDevice(over: object) {
   const page = loaded("../account/DeviceApproval.vue", deviceGlobals(over), { "../../../shared/device-pairing": devicePairing }, false) as { setup: (props: object, context: object) => Promise<object> }
@@ -90,14 +93,16 @@ test("the approval page says that the profiles did not load instead of asking to
   const page = loaded("../account/DeviceApproval.vue", deviceGlobals({ useFetch: async () => ({ data: vue.ref(), error: vue.ref(failure(500, "Server error")), status: vue.ref("error"), refresh() {} }) }), { "../../../shared/device-pairing": devicePairing })
   assert.match(await show(page, { email: "a@b.c" }), /Couldn’t load your profiles/)
 })
+const consentModules = { "~/utils/consent-access": consentAccess, "#shared/service-scope": serviceScope, "@better-auth/passkey/client": { passkeyClient() {} }, "vite-hub/auth/vue": { createAuthClient() {} } }
+const useDecision = decision()
 test("consent cannot be resubmitted with stale profile access after a failed answer", async () => {
   let attempts = 0
   const page = await setup("../account/AgentConsent.vue", {
-    useAuthClient: () => ({ oauth2: { consent: async () => { attempts++; throw new TypeError("Failed to fetch") } } }),
+    useDecision, useAuthClient: () => ({ oauth2: { consent: async () => { attempts++; throw new TypeError("Failed to fetch") } } }),
     useRequestURL: () => new URL("https://everyplace.test/oauth?client_id=c&redirect_uri=https://agent.example&sig=x"),
     useFetch: async () => ({ data: vue.ref({ workspaces: [{ id: "ws", name: "Work", access: "read" }] }), status: vue.ref("success"), refresh() {} }),
     useMounted: () => vue.ref(true), $fetch: async () => ({}),
-  }, { "~/utils/consent-access": consentAccess, "#shared/service-scope": serviceScope }, { email: "a@b.c" })
+  }, consentModules, { email: "a@b.c" })
   page.choices!.value = { ws: "publish" }
   await page.answer!(true as never)
   page.choices!.value = { ws: "read" }
@@ -108,12 +113,11 @@ test("consent cannot be resubmitted with stale profile access after a failed ans
 for (const status of [401, 429, 500, undefined])
   test(`the consent page does not call a ${status ?? "lost network"} an expired request`, async () => {
     const globals = {
-      useAuthClient: () => ({ oauth2: { consent: async () => { if (!status) throw new TypeError("Failed to fetch"); return { data: null, error: { status, message: "Something" } } } } }),
+      useDecision, useAuthClient: () => ({ oauth2: { consent: async () => { if (!status) throw new TypeError("Failed to fetch"); return { data: null, error: { status, message: "Something" } } } } }),
       useRequestURL: () => new URL(`https://everyplace.test/oauth?${new URLSearchParams({ client_id: "c", redirect_uri: "https://agent.example/cb", sig: "x", scope: "openid" })}`),
       useFetch: async () => ({ data: vue.ref({ workspaces: [{ id: "ws", name: "Work", access: "read" }] }), status: vue.ref("success"), refresh() {} }), useMounted: () => vue.ref(true),
     }
-    const modules = { "~/utils/consent-access": consentAccess, "#shared/service-scope": serviceScope }
-    assert.match(await click(loaded("../account/AgentConsent.vue", globals, modules), { email: "a@b.c" }, "Allow access"), /We couldn’t confirm your answer\. Review connected agents/)
+    assert.match(await click(loaded("../account/AgentConsent.vue", globals, consentModules), { email: "a@b.c" }, "Allow access"), /We couldn’t confirm your answer\. Review connected agents/)
   })
 
 for (const [what, error, sentence] of causes) {
@@ -208,6 +212,7 @@ test("a refused deny shows the server's reason", async () => {
   assert.match(await click(page, { email: "a@b.c" }, "Deny"), /Device code already processed/)
 })
 const refusedGlobals = (toasts: unknown[]) => ({
+  useDecision: decision(),
   useToast: () => ({ add: (toast: never) => toasts.push(toast) }), $fetch: async () => { throw failure(409, "Revoke the current key before creating another.") },
   useRequestURL: () => new URL("https://everyplace.test"), useRuntimeConfig: () => ({ public: {} }), usePrimaryComputer: () => ({}), useComputerScope: () => vue.ref(""), useScopedMachines: () => vue.ref([]), watchEffect: vue.watchEffect, shallowRef: vue.shallowRef,
   useClock: () => vue.ref(new Date()), onBeforeUnmount() {}, useRoute: () => ({ query: {} }), useRouter: () => ({}), useMediaQuery: () => vue.ref(false), nextTick: vue.nextTick,
