@@ -44,6 +44,18 @@ export function configStamp(home) {
   return ["config.toml", "auth.json", ".credentials.json"].map(file => fileStamp(join(home, file))).join("|")
 }
 
+// Codex rewrites .credentials.json each time it renews a token, even during a search. This stamp changes only when a
+// sign-in is added, removed or replaced, so a renewal doesn't look like a changed home.
+export function signInStamp(home) {
+  const saved = join(home, ".credentials.json")
+  let signIns = fileStamp(saved)
+  try {
+    signIns = JSON.stringify(Object.entries(JSON.parse(readFileSync(saved, "utf8"))).map(([key, row]) =>
+      [key, row.server_name, row.server_url, row.issuer, row.client_id, row.scopes]))
+  } catch {}
+  return [fileStamp(join(home, "config.toml")), fileStamp(join(home, "auth.json")), signIns].join("|")
+}
+
 function usesFileCredentials(home) {
   try {
     const config = parseToml(readFileSync(join(home, "config.toml"), "utf8"), { integersAsBigInt: "asNeeded" })

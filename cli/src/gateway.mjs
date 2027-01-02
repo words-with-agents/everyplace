@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { isAbsolute, join, resolve } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { isRecord } from "./files.mjs"
-import { configStamp, configuredMcpServers, CONNECTION_WAIT_MS, createCodexMcpSession, fileStamp, isExecutorUrl, REQUEST_TIMEOUT_MS } from "./connections.mjs"
+import { configStamp, configuredMcpServers, CONNECTION_WAIT_MS, createCodexMcpSession, fileStamp, isExecutorUrl, REQUEST_TIMEOUT_MS, signInStamp } from "./connections.mjs"
 import { codexHome, codexServers } from "./connection-commands.mjs"
 import { liveFault, missingStep, registrationKeys, setupCommand } from "./connection-state.mjs"
 import { recordRequest, requestsFile } from "./access-requests.mjs"
@@ -1120,12 +1120,13 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
       }
       const writing = name === "write"
       const initialGrants = grantsStamp
-      let calls, query, exact, stamp
-      const changed = () => initialGrants !== grantsStamp || initialGrants !== stampGrants() || stamp !== configStamp(home)
+      let calls, query, exact, stamp, signIns
+      const changed = () => initialGrants !== grantsStamp || initialGrants !== stampGrants() || signIns !== signInStamp(home)
       const retrySearch = () => failure("The gateway grants or Codex home changed during search. Search again.")
       if (name === "search") {
         if (args.query !== undefined && typeof args.query !== "string") return invalid
         stamp = configStamp(home)
+        signIns = signInStamp(home)
         if (!allowed.length) return search([], args.query, steps, undefined, await setupEntries([], stamp))
         if (firstRequest) {
           firstRequest = false
@@ -1206,6 +1207,7 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
             const nextIndex = index(entries, stamp, { live: servers, faults, refused, exact, publicSearch })
             const setup = exact ? [] : await setupEntries(servers, stamp, nextIndex)
             if (changed()) return retrySearch()
+            nextIndex.stamp = configStamp(home)
             searchIndex = nextIndex
             if (exact) return search(entries, exact, steps, faults, undefined, false, refused)
             if (prepared && publicSearch) {
