@@ -42,15 +42,23 @@ export async function requireRecentPasskey(db: Db, session: { id: string; userId
 
 type Answer = { accept?: unknown; scope?: unknown; oauth_query?: unknown; update?: { scopes?: unknown } }
 
+/** Whether an assistant with these permissions uses online services: it may ask for changes, or the person has services, which every assistant may read where they allowed it. */
+async function usesServices(db: Db, userId: string, scopes: string[]) {
+  return scopes.includes(ASK_SCOPE) || (await db.select({ id: services.id }).from(services).where(eq(services.userId, userId)).limit(1)).length > 0
+}
+
 /**
- * Whether this answer lets an assistant use online services: it may ask for changes, or the person has services, which every
- * assistant may read where they allowed it. Better Auth has not checked the body yet.
+ * Whether an assistant that signs in again shows its page, where the person uses their passkey, or gets its access at once. One that
+ * keeps its access by renewing it never comes here.
  */
+export const showsPage = (db: Db) => async ({ user, session, scopes }: { user: { id: string }; session: { id: string; userId: string }; scopes: string[] }) =>
+  await usesServices(db, user.id, scopes) && await passkeyStep(db, session) !== undefined
+
+/** Whether this answer lets an assistant use online services. Better Auth has not checked the body yet. */
 async function letsIn(db: Db, userId: string, path: string, body?: Answer) {
   if (path === "/oauth2/update-consent") return Array.isArray(body?.update?.scopes) && body.update.scopes.includes(ASK_SCOPE)
   if (path !== "/oauth2/consent" || body?.accept !== true) return false
-  const scope = String(body.scope ?? new URLSearchParams(String(body.oauth_query)).get("scope"))
-  return scope.split(" ").includes(ASK_SCOPE) || (await db.select({ id: services.id }).from(services).where(eq(services.userId, userId)).limit(1)).length > 0
+  return usesServices(db, userId, String(body.scope ?? new URLSearchParams(String(body.oauth_query)).get("scope")).split(" "))
 }
 
 /**

@@ -77,7 +77,7 @@ function device() {
 async function person(name: string) {
   const cookies = new Map<string, string>()
   const ask = async (path: string, body?: object, method = body ? "POST" : "GET") => {
-    const request = new Request(origin + path, { method, body: body && JSON.stringify(body), headers: { origin, "content-type": "application/json", "cookie": [...cookies].map(pair => pair.join("=")).join("; ") } })
+    const request = new Request(origin + path, { method, body: body && JSON.stringify(body), headers: { origin, ...(body ? {} : { accept: "text/html" }), "content-type": "application/json", "cookie": [...cookies].map(pair => pair.join("=")).join("; ") } })
     // Better Auth limits the sign-ins of one address, so every person has their own.
     const response = await app.request(Object.assign(request, { ip: createHash("sha256").update(name).digest().subarray(0, 4).join(".") }))
     for (const line of response.headers.getSetCookie()) {
@@ -164,18 +164,26 @@ test("connecting a service needs a recent passkey, and nothing leaves before it"
   assert.deepEqual(notes.online.calls, [])
 })
 
+/** Where an answer of Better Auth sends an assistant: back with a code, back with an error, or to its page. */
+const landed = ({ location, url }: { location?: string | null; url?: string }) => {
+  const to = new URL(location ?? url!, origin)
+  return to.searchParams.has("code") ? "in" : to.searchParams.get("error") ?? (to.pathname === "/oauth" ? "page" : to.pathname)
+}
+
 /** An assistant that asks the person for these permissions. `consent` answers it, as the page does, and tells what came of it. */
 async function assistant({ ask }: Person, scope: string) {
   const redirect = "https://chat.example/callback"
   const client = (await ask("/api/auth/oauth2/register", { client_name: "Chat", redirect_uris: [redirect], token_endpoint_auth_method: "none", grant_types: ["authorization_code"], response_types: ["code"] })).client_id
   const asked = new URLSearchParams({ response_type: "code", client_id: client, redirect_uri: redirect, state: "state", scope, code_challenge: randomBytes(32).toString("base64url"), code_challenge_method: "S256" })
+  /** Signs in again in a browser of this person: `in` when it gets its access at once, or `page`. */
+  const again = async (browser = ask, more = "") => landed(await browser(`/api/auth/oauth2/authorize?${asked}${more}`))
   const consent = async (body: object = { accept: true }) => {
     const { location } = await ask(`/api/auth/oauth2/authorize?${asked}`)
     const { passkey, code, url } = await ask("/api/auth/oauth2/consent", { ...body, oauth_query: new URL(location!, origin).search.slice(1) })
     return passkey ? [passkey, code] : new URL(url).searchParams.get("error") ?? "done"
   }
   const kept = () => sqlite.prepare("SELECT id, scopes FROM oauth_consent WHERE client_id = ?").get(client) as { id: string; scopes: string } | undefined
-  return { consent, scopes: () => JSON.parse(JSON.parse(kept()?.scopes ?? '"[]"')) as string[], widen: async (scopes: string[]) => (await ask("/api/auth/oauth2/update-consent", { id: kept()!.id, update: { scopes } })).code }
+  return { asked, again, consent, scopes: () => JSON.parse(JSON.parse(kept()?.scopes ?? '"[]"')) as string[], widen: async (scopes: string[]) => (await ask("/api/auth/oauth2/update-consent", { id: kept()!.id, update: { scopes } })).code }
 }
 
 test("an assistant that may ask for changes needs a recent passkey, now and when it is allowed later", async context => {
@@ -222,6 +230,47 @@ test("an assistant that asks for nothing in online services connects as before, 
   await eli.ask("/api/services", undefined, "DELETE")
   context.mock.timers.tick(6 * 60_000)
   assert.equal(await (await assistant(eli, "openid")).consent(), "done", "without services again")
+})
+
+test("an assistant that the person already allowed shows its page again, unless they used their passkey in the last minutes", async context => {
+  const mia = await person("mia"), key = device()
+  await mia.add(key)
+  const writer = await assistant(mia, "openid services:write"), reader = await assistant(mia, "openid")
+  assert.deepEqual([await writer.consent(), await reader.consent()], ["done", "done"])
+  assert.deepEqual([await writer.again(), await reader.again()], ["in", "in"])
+
+  context.mock.timers.enable({ apis: ["Date"], now: Date.now() + 6 * 60_000 })
+  assert.deepEqual([await writer.again(), await reader.again()], ["page", "in"], "only the one that may ask for changes")
+  await mia.use(key)
+  await connect(mia, "mia.example")
+  context.mock.timers.tick(6 * 60_000)
+  assert.deepEqual([await writer.again(), await reader.again()], ["page", "page"], "both, now that the person has a service")
+  assert.equal(await reader.again(mia.ask, "&prompt=none"), "interaction_required", "one that cannot show a page")
+  const { location } = await mia.ask(`/api/auth/oauth2/authorize?${reader.asked}`), oauth_query = new URL(location!, origin).search.slice(1)
+  const press = () => mia.ask("/api/auth/oauth2/consent", { accept: true, oauth_query })
+  assert.equal((await press()).code, "PASSKEY_CHECK_NEEDED")
+  await mia.use(key)
+  assert.equal(landed(await press()), "in", "after the passkey, on the same page")
+  assert.deepEqual([await writer.again(), await reader.again()], ["in", "in"])
+})
+
+test("every way to sign in ends at the page of the assistant without a recent passkey", async context => {
+  const noa = await person("noa"), key = device()
+  await noa.add(key)
+  const chat = await assistant(noa, "openid services:write")
+  await chat.consent()
+  context.mock.timers.enable({ apis: ["Date"], now: Date.now() + 6 * 60_000 })
+  // The page of a browser without a session has a signed request, and every sign-in there sends it along.
+  const { headers } = await app.request(Object.assign(new Request(`${origin}/api/auth/oauth2/authorize?${chat.asked}`), { ip: "192.0.2.1" }))
+  const oauth_query = new URL(headers.get("location")!, origin).search.slice(1)
+  for (const step of ["selected", "created"])
+    assert.equal(landed(await noa.ask("/api/auth/oauth2/continue", { [step]: true, oauth_query })), "page", step)
+  assert.equal(landed(await noa.ask("/api/auth/update-user", { name: "Noa", oauth_query })), "page", "a request that renews the session")
+
+  const phone = await person("noa"), { url } = await phone.ask("/api/auth/sign-in/social", { provider: "github", callbackURL: "/", oauth_query })
+  assert.equal(landed(await phone.ask(`/api/auth/callback/github?code=noa&state=${new URL(url).searchParams.get("state")}`)), "page", "with GitHub")
+  const tablet = await person("noa"), options = await tablet.ask("/api/auth/passkey/generate-authenticate-options")
+  assert.equal(landed(await tablet.ask("/api/auth/passkey/verify-authentication", { ...key.use(options), oauth_query })), "in", "with the passkey")
 })
 
 test("Everyplace is not a service of itself", async () => {
@@ -318,6 +367,8 @@ test("while connected services are off, passkeys work as before and nothing more
   everyplace.services = undefined
   context.after(() => { everyplace.services = "on" })
   const eva = await person("eva"), key = device()
+  const chat = await assistant(eva, "openid")
+  assert.deepEqual([await chat.consent(), await chat.again()], ["done", "in"])
   const kept = () => sqlite.prepare("SELECT count(*) AS checks FROM verification WHERE identifier LIKE 'passkey-check:%'").get()!.checks
   const before = kept()
   assert.deepEqual([(await eva.add(key)).status, (await eva.use(key)).status], [200, 200])
