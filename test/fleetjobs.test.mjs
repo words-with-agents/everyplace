@@ -266,3 +266,50 @@ test("preserves equal-endedAt tie-breaking, handles non-midnight since, corrupt 
   assert.equal(manyReport.recent.find(r => r.endedAt === (end + 10 + 525) * 1000).project, "other")
   assert.equal(manyReport.recent[0].project, "uniq-529")
 })
+
+test("skips log lines that hold no finished job object", t => {
+  const dir = mkdtempSync(join(tmpdir(), "everyplace-job-null-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const good = JSON.stringify(job)
+  const { attempts: _, ...noAttempts } = job
+  const bad = [
+    null, 42, "text", [], noAttempts,
+    { ...job, lane: { toString: null } }, { ...job, lane: "unknown" }, { ...job, lane: undefined },
+    { ...job, submittedAt: now - 10_000, startedAt: now - 2000, endedAt: now },
+    { ...job, endedAt: end + 601 },
+    { ...job, submittedAt: -1 },
+    { ...job, endedAt: 10_000_000_000_000 },
+    { ...job, submittedAt: undefined }, { ...job, submittedAt: null }, { ...job, submittedAt: -10_000_000_000_000 },
+    { ...job, startedAt: "invalid" }, { ...job, startedAt: end - 11 }, { ...job, startedAt: end + 1 },
+    { ...job, submittedAt: end + 1, startedAt: undefined },
+    ...[null, {}, [null], [42], [[]]].map(attempts => ({ ...job, attempts })),
+  ].map(row => JSON.stringify(row))
+  writeFileSync(join(dir, "jobs.jsonl"), [...bad, good].join("\n") + "\nnull")
+  writeFileSync(join(dir, `jobs.jsonl.${end}-1`), [good, ...bad].join("\n"))
+  const { recent, days } = jobHistory(dir, 0, now)
+  assert.equal(recent.length, 2)
+  assert.deepEqual(days.map(day => [day.runMs, day.waitMs]), [[4000, 16000]])
+  assert.deepEqual(days.map(day => [day.count, day.failed, day.retried]), [[2, 2, 2]])
+  // Both cached logs now include the near-future job, but still exclude millisecond timestamps.
+  assert.equal(jobHistory(dir, 0, now + 1000).recent.length, 4)
+})
+
+test("clock skew cannot extend the seven-day report into tomorrow", async t => {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-jobs-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  writeFileSync(join(home, "fj"), `#!/bin/sh\necho '{"schema":"fleetjobs/status@1","jobs":[]}'`, { mode: 0o700 })
+  mkdirSync(join(home, "log"))
+  const midnight = Date.parse("2026-12-15T00:00Z")
+  const rows = []
+  for (let day = 0; day <= 7; day++) {
+    const endedAt = midnight / 1000 - day * 86400
+    for (const lane of ["heavy", "light"]) {
+      rows.push(JSON.stringify({ ...job, lane, submittedAt: endedAt - 10, startedAt: endedAt - 2, endedAt }))
+    }
+  }
+  writeFileSync(join(home, "log/jobs.jsonl"), rows.join("\n") + "\n")
+  const env = { PATH: home, FLEETJOBS_DIR: home }
+  const report = await jobReport(home, env, midnight - 5 * 60_000)
+  assert.equal(report.days.length, 14)
+  assert.ok(report.days.every(row => row.day < "2026-12-15"))
+})

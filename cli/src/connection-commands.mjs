@@ -29,7 +29,7 @@ export function codexServers(home) {
 /** `mcp_servers` from config.toml text. The parser's message quotes the file, which may hold a client secret. */
 export function serversIn(text) {
   try {
-    return parseToml(text).mcp_servers ?? {}
+    return parseToml(text, { integersAsBigInt: "asNeeded" }).mcp_servers ?? {}
   } catch {
     throw new Error("config.toml in the Codex home is not valid TOML. Fix it and try again.")
   }

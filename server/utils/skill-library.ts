@@ -2,13 +2,13 @@ import { forReader, formatAuthor, type Action } from "whoacted"
 import { skillActions, type SkillWriter } from "./skill-authorship.ts"
 import { agentActor, OWNER, withHistory, type HistoryInput } from "./history.ts"
 import { alias } from "drizzle-orm/sqlite-core"
-import { and, desc, eq, exists, isNotNull, isNull, or, sql, type SQLWrapper } from "drizzle-orm"
+import { and, desc, eq, exists, gt, isNotNull, isNull, or, sql, type SQLWrapper } from "drizzle-orm"
 import { HTTPError } from "h3"
 import { skillDigest } from "vite-hub/skills"
 import { folderSkill, publicEntry, publicIndex, publicReleases } from "./skill-catalog.ts"
 import { apikey, user, organization } from "../databases/default/auth.ts"
 import { DESIGN_SHEET } from "../../shared/design-sheet.ts"
-import type { SkillAction, SkillLibrary, SkillDetails, SkillFolder, SkillSummary } from "../../shared/skill-releases.ts"
+import type { SkillAction, SkillLibrary, SkillDetails, SkillFolder, SkillSummary, SkillUpdates } from "../../shared/skill-releases.ts"
 import { everyplaceItems as items, skillGrants as grants, skillReleases as releases, skillActivity, publicSkills, skillProposals as proposals, everyplaceMachines, everyplaceWorkspaces } from "../databases/default/everyplace.ts"
 import { type Db, batchQueries, newId, ownWorkspace, ownWorkspaceQuery, parseIfNoneMatch, setSkillTarget, isUniqueViolation } from "./everyplace.ts"
 import { keysInWorkspace, type MachineKeys } from "./machine-keys.ts"
@@ -99,6 +99,24 @@ export async function skillLog(db: Db, userId: string, workspaceId: string) {
   return {
     events: rows.map(({ event, ...row }) => ({ ...row, action: event.action, at: event.at, agent: event.agent?.harness ?? event.client ?? null })),
   }
+}
+
+/** What the skills page shows before its dialog opens: waiting invitations, and newer releases of skills that don't follow theirs. */
+export async function skillUpdates(db: Db, userId: string, workspaceId: string, person: VerifiedSkillUser): Promise<SkillUpdates> {
+  const source = alias(items, "source")
+  const [owned, skills, invitations] = await batchQueries(db, [
+    () => ownWorkspaceQuery(db, userId, workspaceId),
+    () => db.select({ itemId: items.id, version: items.version, following: items.following, latest: source.version.as("latest") }).from(items)
+      .innerJoin(grants, eq(grants.id, items.grantId)).innerJoin(source, eq(source.id, grants.itemId))
+      .where(and(eq(items.workspaceId, workspaceId), eq(items.kind, "skill"), eq(items.following, false), gt(source.version, items.version)))
+      .orderBy(items.name),
+    () => db.select({ id: grants.id }).from(grants).innerJoin(source, eq(source.id, grants.itemId))
+      .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, source.workspaceId)).innerJoin(user, eq(user.id, everyplaceWorkspaces.userId))
+      .where(and(eq(grants.email, person.email.toLowerCase()), isNull(grants.memberId),
+        sql`not exists (select 1 from ${items} where ${items.grantId} = ${grants.id})`)),
+  ] as const)
+  if (!owned[0]) throw notFound()
+  return { skills, invitations: person.emailVerified ? invitations.length : 0 }
 }
 
 export async function organizationSkills(db: Db, userId: string, workspaceId: string, email: string, canManage: boolean, input: SkillAction) {

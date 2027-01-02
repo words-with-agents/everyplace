@@ -17,6 +17,10 @@ const STOP_GRACE_MS = 5000
 // A refusal of our own travels as a host code, `host:<reason>`, so the page can name the reason.
 const refuse = (reason, words) => new FleetlinkError(`host:${reason}`, words)
 
+function checkCanceled(signal) {
+  if (signal?.aborted) throw new FleetlinkError("connection_closed", "The request was canceled before the message was sent.")
+}
+
 function checkText(text) {
   if (typeof text !== "string" || text.trim() === "") throw refuse("text_empty", "Send some text.")
   if (text.includes("\0")) throw refuse("text_nul", "The text holds a NUL character.")
@@ -67,14 +71,15 @@ function openClaudeSessions(config, snapshot) {
         if (error.code === "EACCES" || error.code === "EPERM") throw error
         continue // Claude Code rewrites these in place while it runs
       }
-      if (record.sessionId && runningWith(record.pid, record.procStart, snapshot)) open.add(record.sessionId)
+      if (record?.sessionId && runningWith(record.pid, record.procStart, snapshot)) open.add(record.sessionId)
     }
   }
   snapshot?.open.set(config, open)
   return open
 }
 
-function start(command, args, { cwd, env, text }) {
+async function start(command, args, { cwd, env, text, signal }) {
+  checkCanceled(signal)
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { cwd, env, detached: true, stdio: ["pipe", "ignore", "ignore"] })
     child.stdin.on("error", () => {}) // a process that exits before reading its stdin reports through its exit code
@@ -195,12 +200,10 @@ export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs
     const turn = {
       following: undefined,
       receipt: receipt.promise,
-      /** Takes the transcript once `read` has it. A turn that ended first stops following at once. */
-      follow(read) {
-        read.then((following) => {
-          turn.following = following
-          if (phase === "done") following.stop()
-        }, () => turn.finish("not_found"))
+      /** Takes the transcript when it is ready. A turn that ended first stops following at once. */
+      follow(following) {
+        turn.following = following
+        if (phase === "done") following.stop()
       },
       see(message) {
         if (phase === "done") return undefined
@@ -239,7 +242,7 @@ export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs
   }
 
   async function runT3(threadId, text, signal) {
-    const child = await start(t3, ["thread", "send", "--base-dir", t3Dir, threadId, "-"], { env, text })
+    const child = await start(t3, ["thread", "send", "--base-dir", t3Dir, threadId, "-"], { env, text, signal })
     children.add(child)
     const stop = () => process.kill(-child.pid, "SIGTERM")
     signal.addEventListener("abort", stop, { once: true })
@@ -274,21 +277,22 @@ export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs
     const turn = trackTurn(text, ctx.trace)
     const call = startSpan(recorder, { parent: ctx.trace, hop: "handler", name: `send.adapter.${how.via}`, attributes: { via: how.via, bytes: Buffer.byteLength(text) } })
     try {
+      checkCanceled(ctx.signal)
       if (how.via === "t3") {
         // T3 writes the transcript itself, so the message does not wait for a read that takes seconds on a long one.
-        turn.follow(sessions.follow(session.id, turn, { since: Date.now() - 1000 }))
+        sessions.follow(session.id, turn, { since: Date.now() - 1000 }).then(turn.follow, () => turn.finish("not_found"))
         const code = await runT3(session.t3.threadId, text, ctx.signal)
         call.annotate({ exitCode: code ?? -1 })
         if (code !== 0) throw refuse("adapter_failed", "T3 Code did not take the message.")
         call.end()
         return { accepted: true, via: "t3", threadId: session.t3.threadId }
       }
-      turn.following = await sessions.follow(session.id, turn)
+      turn.follow(await sessions.follow(session.id, turn))
       const native = session.id.slice(how.via.length + 1)
       const [command, args] = how.via === "claude"
         ? [claudeResume(session.path).command, ["-p", "--resume", native, ...(grant.ownerTools ? [OWNER_TOOLS] : [])]]
         : ["codex", ["exec", "resume", "--skip-git-repo-check", native, "-"]]
-      const child = await start(command, args, { cwd: session.folder, env, text })
+      const child = await start(command, args, { cwd: session.folder, env, text, signal: ctx.signal })
       children.add(child)
       Object.assign(busy.get(session.id), { pid: child.pid, started: procStart(child.pid) })
       call.annotate({ pid: child.pid })

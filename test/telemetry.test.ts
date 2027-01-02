@@ -1,9 +1,10 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import type { WideEvent } from "evlog"
-import { mockEvent } from "h3"
+import { H3, type H3Event, mockEvent } from "h3"
 import { is } from "valibot"
 import telemetryMiddleware from "../server/middleware/telemetry.ts"
+import telemetryPlugin from "../server/plugins/telemetry.ts"
 import { isTelemetryPath, routeName, scrubEvent, shouldDrainEvent, silentPollPath } from "../server/utils/telemetry.ts"
 import { browserEvent } from "../shared/telemetry.ts"
 
@@ -189,4 +190,71 @@ test("silent polls redact sensitive fields on the fast path while errors still s
   assert.equal(silentPollPath("GET", "/api/workspaces/ws_123/usage"), undefined)
   assert.equal(silentPollPath("PATCH", "/api/workspaces/ws_123"), undefined)
   assert.equal(silentPollPath("POST", "/api/device/usage"), undefined)
+})
+
+type WaitUntil = (promise: Promise<unknown>) => void
+
+function telemetryRequestHook() {
+  let request: ((event: { req: H3Event["req"] }) => void) | undefined
+  const nitro = { hooks: { hook(name: string, run: typeof request) { if (name === "request") request = run } } }
+  telemetryPlugin(nitro as unknown as Parameters<typeof telemetryPlugin>[0])
+  return request
+}
+
+/** An app with the telemetry plugin. Like evlog, each answer waits for its delivery unless the request has `waitUntil`. */
+function telemetryApp(deliver: () => Promise<unknown>) {
+  const app = new H3({
+    onRequest: telemetryRequestHook(),
+    async onResponse(_response, { req }) {
+      if (req.waitUntil) req.waitUntil(deliver())
+      else await deliver()
+    },
+  })
+  app.get("/api/session", event => `${typeof event.req.waitUntil} ${"waitUntil" in event.context}`)
+  return app
+}
+
+function hostRequest(path: string, waitUntil?: WaitUntil) {
+  return Object.assign(new Request(`http://localhost${path}`), waitUntil && { waitUntil })
+}
+
+test("a read made while a page renders hands its delivery to the page's waitUntil", { timeout: 2_000 }, async () => {
+  const waited: Promise<unknown>[] = []
+  // PostHog never answers, so the page only arrives when nothing waits for it.
+  const app = telemetryApp(() => new Promise(() => {}))
+  // Nuxt's request fetch copies the context and leaves `waitUntil` behind.
+  app.get("/", async event => (await app.request("/api/session", {}, { ...event.context })).text())
+  const page: Request = hostRequest("/", function (this: unknown, promise) {
+    assert.equal(this, page, "the host's waitUntil needs its request")
+    waited.push(promise)
+  })
+  assert.equal(await (await app.request(page)).text(), "function true")
+  assert.equal(waited.length, 2)
+})
+
+test("without a host waitUntil or a context, requests stay as they were", async () => {
+  let deliveries = 0
+  const app = telemetryApp(async () => { deliveries++ })
+  app.get("/", async event => (await app.request("/api/session", {}, { ...event.context })).text())
+  assert.equal(await (await app.request(hostRequest("/"))).text(), "undefined false")
+  assert.equal(deliveries, 2)
+
+  const waitUntil: WaitUntil = () => {}
+  const bare = hostRequest("/", waitUntil)
+  telemetryRequestHook()?.({ req: bare })
+  assert.equal(bare.waitUntil, waitUntil)
+  assert.ok(!("context" in bare))
+})
+
+test("a sub-request with its own waitUntil keeps it", async () => {
+  const outer: unknown[] = []
+  const inner: unknown[] = []
+  const app = telemetryApp(async () => {})
+  app.get("/", async (event) => {
+    const own = hostRequest("/api/session", promise => void inner.push(promise))
+    return (await app.request(own, undefined, { ...event.context })).text()
+  })
+  await app.request(hostRequest("/", promise => void outer.push(promise)))
+  assert.equal(inner.length, 1)
+  assert.equal(outer.length, 1)
 })

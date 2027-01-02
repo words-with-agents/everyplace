@@ -24,7 +24,7 @@ import {
   type NoticeStatus,
   type RoomNotice,
 } from "./protocol.ts"
-import type { ConnectStore, Match, NewNotice, Notice } from "./store.ts"
+import type { ConnectStore, Match, NewNotice, Notice, NoticePatch } from "./store.ts"
 
 export { matches, memoryStore } from "./store.ts"
 export type { ConnectStore, Listener, Match, NewNotice, Notice, NoticePatch, NoticeRow } from "./store.ts"
@@ -53,6 +53,8 @@ export interface ConnectAppOptions<Context = void> {
 }
 
 /** The listener id of a reader that sends none. */
+// A released first claim must pass the cursor while still counting as undelivered for decision deduplication.
+const RELEASED_FIRST = 0
 const NAMELESS = "-"
 const CLOSED_SET = new Set<NoticeStatus>(CLOSED_STATUSES)
 const TURN_SET = new Set<NoticeStatus>(TURN_STATUSES)
@@ -132,22 +134,29 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
   const waiters = new Map<string, Set<() => void>>()
   const wake = (owner: string) => waiters.get(owner)?.forEach((done) => done())
 
+  /** Calls `woke` on each wake of the owner, until the returned function is called. */
+  function onWake(owner: string, woke: () => void) {
+    const mine = waiters.get(owner) ?? new Set()
+    waiters.set(owner, mine)
+    mine.add(woke)
+    return () => {
+      mine.delete(woke)
+      if (!mine.size) waiters.delete(owner)
+    }
+  }
+
   function nap(owner: string, ms: number, signal: AbortSignal) {
     if (signal.aborted) return Promise.resolve(false)
     return new Promise<boolean>((resolve) => {
-      const mine = waiters.get(owner) ?? new Set()
-      waiters.set(owner, mine)
       const finish = (woken: boolean) => {
         clearTimeout(timer)
-        mine.delete(woke)
-        if (!mine.size) waiters.delete(owner)
+        off()
         signal.removeEventListener("abort", slept)
         resolve(woken)
       }
-      const woke = () => finish(true)
+      const off = onWake(owner, () => finish(true))
       const slept = () => finish(false)
       const timer = setTimeout(slept, ms)
-      mine.add(woke)
       signal.addEventListener("abort", slept)
     })
   }
@@ -155,17 +164,93 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
   const connections = async (owner: string) => (channel ? await channel.connections(owner) : 0)
 
   /** First reader wins: the claim only holds a notice that is still due. */
-  async function take(owner: string, listener: string, after: number, starts: boolean) {
+  async function take(owner: string, listener: string, after: number, starts: boolean, signal: AbortSignal, retry = true): Promise<Notice[]> {
     const now = Date.now()
     const due = { status: ["sent"], takenBefore: now - RESEND_MS } satisfies Match
     const candidates = await store.find(owner, { ...due, kinds: starts ? EVENT_KINDS : KINDS_BUT_START })
-    const ids = candidates
+    const page = candidates
       .filter((notice) => !notice.declined.includes(listener))
       .filter((notice) => notice.takenAt != null || notice.seq > after || notice.kind === "start" || notice.declined.length)
       .slice(0, FEED_PAGE)
-      .map((notice) => notice.id)
-    if (!ids.length) return []
-    const taken = await store.update(owner, { ...due, ids }, { takenAt: now, takenBy: listener })
+    if (!page.length) return []
+    if (signal.aborted) {
+      // The departing listener may have been the last one willing to take a released notice.
+      let count: Promise<number> | undefined
+      const socketCount = () => count ??= rollbackConnections(owner)
+      for (const notice of page) {
+        if (notice.takenBy == null && notice.declined.length) await finishDecline(notice, socketCount)
+      }
+      return []
+    }
+    const ids = page.map((notice) => notice.id)
+    const claimId = randomId()
+    // Only restore snapshots that still matched when this claim replaced them.
+    const expectedClaims = new Map(page.map((notice) => [notice.id, notice.claimId ?? null]))
+    const taken = await store.update(owner, { ...due, ids, expectedClaims, notDeclinedBy: listener }, { takenAt: now, takenBy: listener, claimId })
+    if (!taken.length && retry && !signal.aborted && page.some((notice) => notice.claimId)) {
+      const retried = await take(owner, listener, after, starts, signal, false)
+      // An aborted retry lookup leaves the original missed claims to reconcile below.
+      if (retried.length || !signal.aborted) return retried
+    }
+    if (signal.aborted) {
+      // The store checks for intervening declines atomically when restoring a claim.
+      const previous = new Map(page.map((notice) => [notice.id, notice]))
+      // Notices claimed together can restore the same holder and timestamp in one write.
+      const batches = new Map<string, { ids: string[], patch: NoticePatch }>()
+      // Release first claims first so the room notification names a new event when possible.
+      const first = { takenAt: RELEASED_FIRST, takenBy: null, claimId: null, cancelSupersededAt: now }
+      batches.set(JSON.stringify(first), { ids: [], patch: first })
+      for (const notice of taken) {
+        const prior = previous.get(notice.id)
+        let patch: NoticePatch = first
+        if (prior && prior.takenAt != null && prior.takenAt > RELEASED_FIRST) {
+          patch = { takenAt: prior.takenAt, takenBy: prior.takenBy ?? null, claimId: prior.claimId ?? null, restoreAt: now, restorePrevious: prior.previousHolder }
+        } else if (prior && notice.declined.length) {
+          // A decline between selection and claim can leave the claim ID null again.
+          patch = { ...first, takenAt: null, restoreAt: now, restorePrevious: prior.previousHolder }
+        }
+        const key = JSON.stringify(patch)
+        const batch = batches.get(key)
+        if (batch) batch.ids.push(notice.id)
+        else batches.set(key, { ids: [notice.id], patch })
+      }
+      let releasedId: string | undefined
+      // A holder may have declined before the conditional claim, then the
+      // replacement disconnected. Recheck whether that decline was the last.
+      const claimed = new Set(taken.map((notice) => notice.id))
+      const missed = page.filter((notice) => notice.takenBy && !claimed.has(notice.id))
+      const deferred: Notice[] = []
+      if (missed.length) {
+        const released = await store.find(owner, { ids: missed.map((notice) => notice.id), status: ["sent"], untaken: true })
+        for (const notice of released) {
+          const holder = previous.get(notice.id)?.takenBy
+          if (holder && notice.declined.includes(holder)) deferred.push(notice)
+        }
+      }
+      for (const batch of batches.values()) {
+        if (!batch.ids.length) continue
+        // Guard against a newer claim by the same listener.
+        const released = await store.update(owner, {
+          ids: batch.ids, status: ["sent"], takenBy: listener, claimId,
+        }, batch.patch)
+        for (const notice of released) {
+          if (notice.status !== "sent") continue
+          if (batch.patch.restoreAt !== undefined && notice.takenBy == null) deferred.push(notice)
+          else releasedId ??= notice.id
+        }
+      }
+      // Release every batch first. Share one bounded socket lookup across deferred declines.
+      let count: Promise<number> | undefined
+      const socketCount = () => count ??= rollbackConnections(owner)
+      for (const notice of deferred) {
+        if (!(await finishDecline(notice, socketCount)) && claimed.has(notice.id)) releasedId ??= notice.id
+      }
+      if (releasedId !== undefined) {
+        wake(owner)
+        await channel?.notify(owner, { type: "feed", id: releasedId })
+      }
+      return []
+    }
     return taken.sort((a, b) => a.seq - b.seq)
   }
 
@@ -177,23 +262,45 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
   /** The listener gave the notice back. Once everyone listening has, nobody has its session. */
   async function elsewhere(notice: Notice, listener: string): Promise<NoticeStatus> {
     const { owner, id } = notice
-    const declined = [...notice.declined, listener]
-    const [back] = await store.update(owner, { ids: [id], status: ["sent"], takenBy: listener }, { takenAt: null, takenBy: null, declined })
-    if (!back) return notice.status
+    const [back] = await store.update(owner, { ids: [id], status: ["sent"] }, { declineBy: listener, cancelSupersededAt: Date.now() })
+    if (!back || back.takenBy != null || !back.declined.includes(listener)) return notice.status
+    if (back.status === "cancelled") return back.status
+    const finished = await finishDecline(back)
+    if (finished) return finished
+    wake(owner)
+    await channel?.notify(owner, { type: "feed", id })
+    return "sent"
+  }
+
+  async function rollbackConnections(owner: string) {
+    // An unknown count cannot prove that everyone declined. Leave the event available.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<number>((resolve) => {
+      timer = setTimeout(() => resolve(Infinity), 250)
+    })
+    try {
+      return await Promise.race([connections(owner), timeout])
+    } catch {
+      return Infinity
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /** A deferred decline applied on rollback can also be the last one. */
+  async function finishDecline(notice: Notice, socketCount = () => connections(notice.owner)): Promise<NoticeStatus | undefined> {
+    const { owner, id, declined } = notice
     const now = Date.now()
     const heard = await store.heard(owner, now)
     const able = heard.filter((one) => notice.kind !== "start" || one.starts).map((one) => one.id)
     const cannotStart = notice.kind === "start" ? heard.filter((one) => !one.starts).map((one) => one.id) : []
     // A channel counts sockets without naming them: each may belong to a listener that hasn't read lately.
     const unwilling = new Set([...declined, ...cannotStart]).size
-    if (able.every((one) => declined.includes(one)) && (await connections(owner)) <= unwilling) {
+    if (able.every((one) => declined.includes(one)) && (await socketCount()) <= unwilling) {
       const [gone] = await store.update(owner, { ids: [id], status: ["sent"], untaken: true }, { status: "gone", ackedAt: now })
       if (gone) return "gone"
       return (await statusOf(owner, id)) ?? "sent"
     }
-    wake(owner)
-    await channel?.notify(owner, { type: "feed", id })
-    return "sent"
   }
 
   return {
@@ -221,12 +328,45 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
       const until = Date.now() + wait * 1000
       let recheckMs = RECHECK_MS
       for (;;) {
-        const events = await take(owner, listener, after, mayStart)
-        if (events.length) return Response.json({ events: events.map(toEvent), cursor: Math.max(after, events.at(-1)!.seq) }, { headers })
-        const left = until - Date.now()
-        if (left <= 0 || request.signal.aborted) return new Response(null, { status: 204, headers })
-        // With a socket open, the room tells the machine about events other workers add, so only this process's wake counts.
-        const pushed = (await connections(owner)) > 0
+        let left: number
+        let pushed: boolean
+        // An event can arrive after `take` looked and before the nap starts, so wakes count from here.
+        let changed = false
+        let interrupt: (() => void) | undefined
+        const off = onWake(owner, () => {
+          changed = true
+          interrupt?.()
+        })
+        try {
+          const events = await take(owner, listener, after, mayStart, request.signal)
+          if (events.length) return Response.json({ events: events.map(toEvent), cursor: Math.max(after, events.at(-1)!.seq) }, { headers })
+          left = until - Date.now()
+          if (left <= 0 || request.signal.aborted) return new Response(null, { status: 204, headers })
+          // With a socket open, the room tells the machine about events other workers add, so only this process's wake counts.
+          pushed = false
+          if (!changed && channel) {
+            const stopped = new Promise<void>((resolve) => { interrupt = resolve })
+            const stop = () => interrupt?.()
+            const timer = setTimeout(stop, left)
+            request.signal.addEventListener("abort", stop)
+            try {
+              const count = await Promise.race([connections(owner), stopped])
+              left = until - Date.now()
+              if (request.signal.aborted || left <= 0) return new Response(null, { status: 204, headers })
+              pushed = count !== undefined && count > 0
+            } finally {
+              clearTimeout(timer)
+              request.signal.removeEventListener("abort", stop)
+            }
+          }
+        } finally {
+          off()
+        }
+        // An aborted read must not take the event: nobody would get it until it is resent.
+        if (changed && !request.signal.aborted) {
+          recheckMs = RECHECK_MS
+          continue
+        }
         const woken = await nap(owner, pushed ? left : Math.min(left, recheckMs), request.signal)
         if (request.signal.aborted || (pushed && !woken)) return new Response(null, { status: 204, headers })
         recheckMs = woken ? RECHECK_MS : Math.min(recheckMs * 2, MAX_RECHECK_MS)
@@ -262,7 +402,7 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
         }
         return answer(notice.status)
       }
-      const patch = { status, via, session, ackedAt: now, takenBy: null }
+      const patch = { status, via, session, ackedAt: now, takenBy: null, claimId: null }
       if (status === "delivered" && !session) {
         const [recorded] = await store.update(owner, { ids, kinds: KINDS_BUT_START, status: OPEN_STATUSES }, patch)
         if (recorded) return answer(recorded.status)
@@ -307,7 +447,7 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
       const unless: Match[] = [{ ids: [id] }]
       if (messageId) unless.push({ messageId })
       if (kind === "start") unless.push({ kinds: ["start"], dropId, status: PENDING_START_STATUSES })
-      if (kind === "decision") unless.push({ ...subject, status: ["sent"], untaken: true, session: event.session })
+      if (kind === "decision") unless.push({ ...subject, status: ["sent"], takenBefore: RELEASED_FIRST, session: event.session })
       if (unchangedSince !== undefined) unless.push({ ...subject, createdSince: unchangedSince })
       const notice = await store.insert({ ...event, id, status: "sent", createdAt: Date.now(), declined: [] }, unless)
       if (!notice) return null

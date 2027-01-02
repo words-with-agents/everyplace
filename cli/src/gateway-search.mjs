@@ -16,7 +16,7 @@ function privateEntry(path) {
 
 function revision(data, home, paths, aliases) {
   const stamp = configStamp(home)
-  const { mcp_servers: servers } = parseToml(fs.readFileSync(join(home, "config.toml"), "utf8"))
+  const { mcp_servers: servers } = parseToml(fs.readFileSync(join(home, "config.toml"), "utf8"), { integersAsBigInt: "asNeeded" })
   const scripts = []
   for (const alias of aliases) {
     const server = servers?.[alias]

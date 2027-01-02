@@ -14,6 +14,10 @@ const responseCNeedle = Buffer.from("response.c")
 const responseCreatedNeedle = Buffer.from("response.created")
 const responseCompletedNeedle = Buffer.from("response.completed")
 const emptyBuf = Buffer.alloc(0)
+const turnEnds = new Set(["response.completed", "response.failed", "response.incomplete", "response.cancelled", "error"])
+// Responses events start with their type, so the head of a frame over the cap still says whether it ends the turn.
+const headBytes = 256
+const headType = /^\s*\{\s*"type"\s*:\s*"([a-z._]+)"/
 const noop = () => {}
 
 export interface NodeStreamMeta {
@@ -266,6 +270,7 @@ export function observeWebSocketTurnState(bind: (state: string) => void, onLimit
   let observing = true
   let message: Buffer | undefined
   let size = 0
+  let cap = maxObservedBytes
 
   function inspect(complete: Buffer) {
     const relevant = complete.includes(wsMetadataNeedle)
@@ -281,11 +286,15 @@ export function observeWebSocketTurnState(bind: (state: string) => void, onLimit
       return
     }
     observeLimit(event, onLimit)
-    if (onDone && ["response.completed", "response.failed", "response.incomplete", "response.cancelled", "error"].includes(event?.type)) onDone()
+    if (onDone && turnEnds.has(event?.type)) onDone()
     if (event?.type !== "response.metadata" || !event.headers || typeof event.headers !== "object") return
     const value = Object.entries(event.headers).find(([name]) => name.toLowerCase() === turnStateHeader)?.[1]
     const state = Array.isArray(value) ? value[0] : value
     if (typeof state === "string" && state.trim()) bind(state.trim())
+  }
+
+  function inspectHead(head: Buffer) {
+    if (onDone && turnEnds.has(headType.exec(head.toString("latin1"))?.[1] ?? "")) onDone()
   }
 
   return (chunk: Buffer) => {
@@ -337,6 +346,7 @@ export function observeWebSocketTurnState(bind: (state: string) => void, onLimit
           message = undefined
           size = 0
           if (remaining <= maxObservedBytes) inspect(chunk.subarray(offset, offset + remaining))
+          else inspectHead(chunk.subarray(offset, offset + headBytes))
           offset += remaining
           remaining = 0
           continue
@@ -344,26 +354,33 @@ export function observeWebSocketTurnState(bind: (state: string) => void, onLimit
         if (opcode === 1) {
           message = Buffer.alloc(0)
           size = 0
+          cap = maxObservedBytes
         } else if (opcode === 2) message = undefined
-        if (opcode <= 1 && length > maxObservedBytes - size) message = undefined
+        if (message && opcode <= 1 && length > cap - size) {
+          cap = headBytes
+          size = Math.min(size, headBytes)
+          message = onDone && Buffer.from(message.subarray(0, size))
+        }
       }
 
       const count = Math.min(remaining, chunk.length - offset)
       if (message && opcode <= 1) {
-        if (size + count > message.length) {
-          const grown = Buffer.allocUnsafe(Math.min(maxObservedBytes, Math.max(message.length * 2, size + count)))
+        const kept = Math.min(count, cap - size)
+        if (size + kept > message.length) {
+          const grown = Buffer.allocUnsafe(Math.min(cap, Math.max(message.length * 2, size + kept)))
           message.copy(grown, 0, 0, size)
           message = grown
         }
-        chunk.copy(message, size, offset, offset + count)
-        size += count
+        chunk.copy(message, size, offset, offset + kept)
+        size += kept
       }
       remaining -= count
       offset += count
       if (remaining === 0 && final && opcode <= 1 && message) {
         const complete = message.subarray(0, size)
         message = undefined
-        inspect(complete)
+        if (cap === headBytes) inspectHead(complete)
+        else inspect(complete)
       }
     }
   }
@@ -701,7 +718,7 @@ export function trackResponseIds(response: Response, bind: (id: string) => void,
   return tracked
 }
 
-export async function discardLimitResponse(response: Response, onLimit: OnLimit) {
+export async function discardLimitResponse(response: Response, onLimit: OnLimit, stop?: AbortSignal) {
   const type = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase()
   if (!response.body || (type !== "text/event-stream" && type !== "application/json")) {
     return response.body?.cancel()
@@ -729,6 +746,7 @@ export async function discardLimitResponse(response: Response, onLimit: OnLimit)
         stream.off("end", handleEnd)
         stream.off("error", handleClose)
         stream.off("close", handleClose)
+        stop?.removeEventListener("abort", drop)
         if (ended) {
           for (let i = 0; i < onEnd.length; i++) onEnd[i]()
         }
@@ -738,19 +756,20 @@ export async function discardLimitResponse(response: Response, onLimit: OnLimit)
       const onData = (raw: Buffer | string) => {
         const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw)
         bytes += chunk.byteLength
-        if (bytes > maxObservedBytes) {
-          done(false)
-          stream.on("error", noop)
-          stream.destroy()
-          return
-        }
+        if (bytes > maxObservedBytes) return drop()
         for (let i = 0; i < onChunk.length; i++) onChunk[i](chunk)
+      }
+      const drop = () => {
+        done(false)
+        stream.on("error", noop)
+        stream.destroy()
       }
       const handleEnd = () => done(true)
       const handleClose = () => done(false)
       stream.once("end", handleEnd)
       stream.once("error", handleClose)
       stream.once("close", handleClose)
+      stop?.addEventListener("abort", drop, { once: true })
       stream.on("data", onData)
       stream.resume()
     })
@@ -762,5 +781,5 @@ export async function discardLimitResponse(response: Response, onLimit: OnLimit)
       bytes += chunk.byteLength
       if (bytes > maxObservedBytes) controller.error()
     },
-  })).catch(() => {})
+  }), { signal: stop }).catch(() => {})
 }
