@@ -1,4 +1,4 @@
-import { UnsupportedFeatureError, type Payload, type Protocol, type TranslateOptions } from "../contract.ts"
+import { UnsupportedFeatureError, type Payload, type TranslateOptions } from "../contract.ts"
 import { decodeBase64, isRecord, records, reportUnknown } from "../fields.ts"
 import { REDACTED_PREFIX } from "./shared.ts"
 
@@ -26,18 +26,18 @@ const STATEFUL = ["previous_response_id", "conversation", "prompt"]
 type Role = "user" | "assistant"
 interface Turn { role: Role; content: Payload[] }
 
-export function request(payload: Payload, options: TranslateOptions = {}, target: Protocol = "messages"): Payload {
+export function request(payload: Payload, options: TranslateOptions = {}): Payload {
   const dropped = (path: string) => options.onDropped?.(path)
   reportUnknown(payload, KNOWN, "", options)
   for (const key of STATEFUL) if (payload[key] !== undefined && payload[key] !== null) throw new UnsupportedFeatureError(key)
   if (payload.background === true) throw new UnsupportedFeatureError("background")
 
   const maxTokens = typeof payload.max_output_tokens === "number" ? payload.max_output_tokens : options.maxTokens
-  if (target === "messages" && maxTokens === undefined) throw new UnsupportedFeatureError("max_output_tokens")
+  if (maxTokens === undefined) throw new UnsupportedFeatureError("max_output_tokens")
 
   const out: Payload = {}
   if (payload.model !== undefined) out.model = payload.model
-  if (maxTokens !== undefined) out.max_tokens = maxTokens
+  out.max_tokens = maxTokens
 
   const system: Payload[] = []
   if (typeof payload.instructions === "string" && payload.instructions.trim()) system.push({ type: "text", text: payload.instructions })
@@ -179,13 +179,22 @@ function convertInput(input: unknown, system: Payload[], options: TranslateOptio
 class ToolIds {
   #map = new Map<string, string>()
   #used = new Set<string>()
+  #nextSuffix = new Map<string, number>()
 
   declare(callId: string): string {
     const known = this.#map.get(callId)
     if (known) return known
     const base = callId.replace(/[^a-zA-Z0-9_-]/g, "_")
     let candidate = base
-    for (let suffix = 2; this.#used.has(candidate); suffix++) candidate = `${base}_${suffix}`
+    if (this.#used.has(candidate)) {
+      let suffix = this.#nextSuffix.get(base) ?? 2
+      candidate = `${base}_${suffix}`
+      while (this.#used.has(candidate)) {
+        suffix++
+        candidate = `${base}_${suffix}`
+      }
+      this.#nextSuffix.set(base, suffix + 1)
+    }
     this.#map.set(callId, candidate)
     this.#used.add(candidate)
     return candidate
@@ -279,8 +288,12 @@ function stringField(part: Payload, key: string, path: string): string {
 }
 
 function parseDataUrl(value: string): { mediaType: string; data: string } | undefined {
-  const match = /^data:([^;,]+);base64,(.*)$/s.exec(value)
-  return match ? { mediaType: match[1]!.toLowerCase(), data: match[2]! } : undefined
+  if (!value.startsWith("data:")) return undefined
+  const semi = value.indexOf(";", 5)
+  if (semi <= 5 || !value.startsWith(";base64,", semi)) return undefined
+  const mediaType = value.slice(5, semi)
+  if (mediaType.includes(",")) return undefined
+  return { mediaType: mediaType.toLowerCase(), data: value.slice(semi + 8) }
 }
 
 function convertImage(part: Payload, path: string, options: TranslateOptions): Payload {
@@ -330,7 +343,7 @@ function convertToolChoice(choice: unknown): Payload | undefined {
   throw new UnsupportedFeatureError("tool_choice")
 }
 
-function convertReasoning(reasoning: unknown, maxTokens: number | undefined, options: TranslateOptions, outputConfig: Payload): Payload | undefined {
+function convertReasoning(reasoning: unknown, maxTokens: number, options: TranslateOptions, outputConfig: Payload): Payload | undefined {
   if (!isRecord(reasoning)) return undefined
   reportUnknown(reasoning, REASONING_CONFIG_KEYS, "reasoning", options)
   // Messages returns its own thinking summary and has no length setting for it.
@@ -344,7 +357,7 @@ function convertReasoning(reasoning: unknown, maxTokens: number | undefined, opt
     return { type: "adaptive" }
   }
   // The budget has to stay below max_tokens and at or above 1024.
-  const fitted = maxTokens === undefined ? budget : Math.min(budget, maxTokens - 1)
+  const fitted = Math.min(budget, maxTokens - 1)
   if (fitted < 1024) throw new UnsupportedFeatureError("reasoning.effort")
   return { type: "enabled", budget_tokens: fitted }
 }

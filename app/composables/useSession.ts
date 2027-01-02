@@ -18,7 +18,7 @@ export interface AuthProviders {
 
 /** The signed-in person and the ways in, from /api/session. Server rendering reads it with the session cookie. */
 export const useEveryplaceSession = () =>
-  useFetch<{ user: SessionUser | null; providers: AuthProviders }>("/api/session", {
+  useFetch<{ user: SessionUser | null; providers: AuthProviders; services?: true }>("/api/session", {
     key: "everyplace-session",
     dedupe: "defer",
   })

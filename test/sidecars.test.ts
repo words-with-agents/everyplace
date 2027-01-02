@@ -1,14 +1,24 @@
 import assert from "node:assert/strict"
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import fs, { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { setTimeout as sleep } from "node:timers/promises"
 import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { apply, checkInstallation } from "../cli/src/apply.mjs"
 // @ts-expect-error plain JavaScript package
-import { attachmentDigest, importSidecars } from "../cli/src/sidecars.mjs"
+import { attachmentDigest, importSidecars, localSkills } from "../cli/src/sidecars.mjs"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
+// @ts-expect-error plain JavaScript package
+import { sendPrivateFiles } from "../cli/src/private-files.mjs"
+// @ts-expect-error plain JavaScript package
+import { hash } from "../cli/src/files.mjs"
+// @ts-expect-error plain JavaScript package
+import { pairingOrigin } from "../cli/src/origin.mjs"
+import { PassThrough } from "node:stream"
+import { diskFull } from "./disk-full.ts"
 
 const BODY = "---\nname: pdf\ndescription: PDFs\n---\nRun scripts/fill.sh"
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xfe, 0x00])
@@ -569,10 +579,10 @@ test("the first sync reports a required import to Doctor and sidecars check", as
     const report = JSON.parse(String(init?.body))
     if (!report.doctorFiles) return Response.json({ items, revision: 1, doctorId: "doctor" })
     doctorSkills = report.doctorFiles.skills
-    return Response.json({})
+    return Response.json({ revision: 1 })
   })
   const logs: string[] = []
-  const run = (...args: string[]) => main(args, { env, log: (line: string) => logs.push(line) })
+  const run = (...args: string[]) => main(args, { env, log: (line: string) => logs.push(line), diskCheck: async () => undefined })
   assert.equal(await run("sync"), 2)
   assert.ok(logs.some(line => line.includes("re-export")))
   assert.deepEqual(doctorSkills, { required: 1, protected: 0, issues: 1 })
@@ -628,6 +638,10 @@ test("protected local skill files recover missing bytes and modes, never local e
   assert.equal(existsSync(logo), false)
   writeFileSync(join(where.data, "config.json"), JSON.stringify(config))
   rmSync(join(store, "skills/pdf"), { recursive: true })
+  const restore = diskFull(t, { matching: PNG })
+  assert.equal(await sync(), 2)
+  assert.equal(existsSync(logo), false)
+  restore()
   assert.equal(await sync(), 0)
   assert.deepEqual(readFileSync(logo), PNG)
   assert.equal(statSync(run).mode & 0o777, 0o755)
@@ -833,4 +847,227 @@ test("cached ancestor checks still reject leaf symlinks and detect same-size and
   assert.equal(readFileSync(target, "utf8"), "outside")
   assert.equal(readFileSync(join(store, "skills/alpha/SKILL.md"), "utf8"), "ALPHA BODY")
   assert.equal(readFileSync(join(store, "skills/gamma/SKILL.md"), "utf8"), "short")
+})
+
+function countFsCalls<T>(ops: Array<"readFileSync" | "readlinkSync">, fn: () => T) {
+  const counts = Object.fromEntries(ops.map(op => [op, 0])) as Record<string, number>
+  const originals = new Map<string, (...args: never[]) => unknown>()
+  for (const op of ops) {
+    const orig = fs[op]
+    originals.set(op, orig)
+    ;(fs as unknown as Record<string, unknown>)[op] = function (...args: never[]) {
+      counts[op]++
+      return (orig as (...a: never[]) => unknown).apply(this, args)
+    }
+  }
+  syncBuiltinESMExports()
+  try {
+    return { result: fn(), counts }
+  } finally {
+    for (const [op, orig] of originals) (fs as unknown as Record<string, unknown>)[op] = orig
+    syncBuiltinESMExports()
+  }
+}
+
+test("settled caches skip unchanged reads and link stats while catching every local edit, symlink change and repair", async t => {
+  const { root, home, from, store, dir } = setup(t)
+  const data = join(store, "..")
+  mkdirSync(join(home, ".gemini", "config"), { recursive: true })
+  importSidecars({ from, dir, home, store })
+
+  const pubFiles: Record<string, string> = { "scripts/a.mjs": "export const a = 1\n", "scripts/b.mjs": "export const b = 2\n" }
+  const plain = Array.from({ length: 25 }, (_, i) => ({
+    id: `pl-${i}`, kind: "skill", name: `plain-${i}`, body: `body for plain-${i} v1`, source: "", version: 1, updatedAt: 0,
+  }))
+  const pub = { id: "pub-0", kind: "skill", name: "pub-skill", body: "published body v1", files: pubFiles, source: "", version: 1, updatedAt: 0 }
+  const sc = { ...skill(), source: required() }
+  const items: Array<Record<string, unknown>> = [sc, pub, ...plain]
+  const config = { server: "https://example.com", workspaceId: "ws_cache", machineId: "mc_cache", token: "tok" }
+
+  assert.deepEqual(apply({ items, store, home, sidecars: dir }).conflicts, [])
+  assert.equal(localSkills({ store, data, sidecars: dir }, config, "protect")?.issues, 0)
+
+  await sleep(30)
+  // Populate settled caches.
+  assert.deepEqual(apply({ items, store, home, sidecars: dir }).conflicts, [])
+  assert.equal(localSkills({ store, data, sidecars: dir }, config, "repair")?.issues, 0)
+
+  // 1-skill edit must not re-read the other 24 plain skills, published attachments, sidecar files, or all 81 agent symlinks.
+  items[2] = { ...plain[0], body: "body for plain-0 v2!" }
+  const editRun = countFsCalls(["readFileSync", "readlinkSync"], () => apply({ items, store, home, sidecars: dir }))
+  assert.deepEqual(editRun.result.written, [join(store, "skills/plain-0/SKILL.md")])
+  assert.deepEqual(editRun.result.conflicts, [])
+  assert.ok(editRun.counts.readFileSync <= 4, `expected <=4 reads on 1-skill edit, got ${editRun.counts.readFileSync}`)
+  assert.equal(editRun.counts.readlinkSync, 0, "unchanged agent skill dirs must not re-readlink all symlinks")
+
+  // localSkills("repair") when nothing is missing must read zero snapshot or sidecar files.
+  await sleep(30)
+  localSkills({ store, data, sidecars: dir }, config, "repair")
+  const repairNoop = countFsCalls(["readFileSync"], () => localSkills({ store, data, sidecars: dir }, config, "repair"))
+  assert.equal(repairNoop.result?.issues, 0)
+  assert.equal(repairNoop.counts.readFileSync, 0)
+
+  // Re-warm after edit so all conflict tests run against warm settled caches.
+  apply({ items, store, home, sidecars: dir })
+
+  // 1) Locally edited SKILL.md in store (same-size and different-size) must be kept and not overwritten.
+  const plain1File = join(store, "skills/plain-1/SKILL.md")
+  writeFileSync(plain1File, "BODY FOR PLAIN-1 V1")
+  const plain2File = join(store, "skills/plain-2/SKILL.md")
+  writeFileSync(plain2File, "short")
+  items[3] = { ...plain[1], body: "body for plain-1 v2" }
+  items[4] = { ...plain[2], body: "body for plain-2 v2" }
+  const storeEdit = apply({ items, store, home, sidecars: dir })
+  assert.ok(storeEdit.kept.includes(plain1File))
+  assert.ok(storeEdit.kept.includes(plain2File))
+  assert.equal(readFileSync(plain1File, "utf8"), "BODY FOR PLAIN-1 V1")
+  assert.equal(readFileSync(plain2File, "utf8"), "short")
+
+  // 2) Locally edited published attachment in store (same-size) must be detected as a conflict.
+  const pubFile = join(store, "skills/pub-skill/scripts/a.mjs")
+  writeFileSync(pubFile, "export const a = 9\n")
+  const pubConflict = apply({ items, store, home, sidecars: dir })
+  assert.ok(pubConflict.conflicts.some((c: string) => c.includes("pub-skill")))
+  assert.equal(readFileSync(pubFile, "utf8"), "export const a = 9\n")
+  writeFileSync(pubFile, "export const a = 1\n")
+
+  // 3) In-place mutation of item.files must still re-validate secrets and not return stale cached entries.
+  pubFiles["scripts/a.mjs"] = "export const token = 'ghp_" + "a".repeat(36) + "'\n"
+  assert.throws(() => apply({ items, store, home, sidecars: dir }), /private content/)
+  pubFiles["scripts/a.mjs"] = "export const a = 1\n"
+
+  // 4) Deleted and repointed symlinks in an agent folder must be detected despite warm linkDirCache.
+  const deletedLink = join(home, ".claude/skills/plain-3")
+  const repointedLink = join(home, ".claude/skills/plain-4")
+  const foreign = join(root, "foreign-skill")
+  mkdirSync(foreign, { recursive: true })
+  rmSync(deletedLink)
+  rmSync(repointedLink)
+  symlinkSync(foreign, repointedLink)
+  const linkReport = apply({ items, store, home, sidecars: dir })
+  assert.ok(linkReport.linked.includes(deletedLink))
+  assert.ok(linkReport.kept.includes(repointedLink))
+  assert.equal(lstatSync(deletedLink).isSymbolicLink(), true)
+
+  // 5) Modified sidecar file (same-size) must be detected as a conflict.
+  const sidecarScript = join(dir, "pdf/scripts/fill.sh")
+  const originalScript = readFileSync(sidecarScript)
+  writeFileSync(sidecarScript, Buffer.from(originalScript.toString("utf8").replace("pwned", "owned")))
+  assert.ok(apply({ items, store, home, sidecars: dir }).conflicts.some((c: string) => c.includes("scripts/fill.sh")))
+  writeFileSync(sidecarScript, originalScript)
+
+  // 6) Deleted sidecar file must be repaired by localSkills("repair"), while a local edit blocks repair.
+  const sidecarLogo = join(dir, "pdf/assets/logo.png")
+  rmSync(sidecarLogo)
+  assert.equal(localSkills({ store, data, sidecars: dir }, config, "repair")?.issues, 0)
+  assert.deepEqual(readFileSync(sidecarLogo), PNG)
+  writeFileSync(sidecarScript, "local edit")
+  rmSync(sidecarLogo)
+  assert.equal(localSkills({ store, data, sidecars: dir }, config, "repair")?.issues, 1)
+  assert.equal(existsSync(sidecarLogo), false)
+  writeFileSync(sidecarScript, originalScript)
+  assert.equal(localSkills({ store, data, sidecars: dir }, config, "repair")?.issues, 0)
+  assert.deepEqual(readFileSync(sidecarLogo), PNG)
+
+  // 7) Adding a new skill, removing a skill, and toggling disabledAgents must update links and manifest cleanly.
+  const added = { id: "pl-new", kind: "skill", name: "plain-new", body: "new skill", source: "", version: 1, updatedAt: 0 }
+  const toggled = { ...plain[5], disabledAgents: ["claude"] }
+  const nextItems = [sc, pub, ...plain.slice(0, 5), toggled, ...plain.slice(6, 24), added]
+  const toggleReport = apply({ items: nextItems, store, home, sidecars: dir })
+  assert.ok(toggleReport.linked.includes(join(home, ".claude/skills/plain-new")))
+  assert.ok(!existsSync(join(home, ".claude/skills/plain-24")))
+  assert.ok(!existsSync(join(home, ".claude/skills/plain-5")))
+  assert.ok(existsSync(join(home, ".agents/skills/plain-5")))
+  const manifest = JSON.parse(readFileSync(join(store, ".everyplace-manifest.json"), "utf8"))
+  assert.ok(manifest.files && manifest.links && manifest.modes && manifest.sidecarRequirements && Array.isArray(manifest.pendingSidecars) && manifest.global)
+  // Re-enable plain-5 on claude.
+  nextItems[7] = plain[5]
+  assert.ok(apply({ items: nextItems, store, home, sidecars: dir }).linked.includes(join(home, ".claude/skills/plain-5")))
+})
+
+test("sendPrivateFiles rejects RSA and PKCS8 private keys, transfers large binary/text intact, and enforces the 64 MiB limit", async t => {
+  const { home, from, store, dir } = setup(t)
+  const config = { server: "https://everyplace.dev", workspaceId: "ws_priv", machineId: "mc_src", token: "tok" }
+  const workspace = hash(JSON.stringify([pairingOrigin(config.server), config.workspaceId]))
+
+  const addSkill = (name: string, files: Record<string, Buffer | string>, body = `body for ${name}`) => {
+    const root = join(from, name)
+    mkdirSync(root, { recursive: true })
+    writeFileSync(join(root, "SKILL.md"), body)
+    const rels: string[] = []
+    for (const [rel, content] of Object.entries(files)) {
+      const target = join(root, rel)
+      mkdirSync(join(target, ".."), { recursive: true })
+      writeFileSync(target, content)
+      rels.push(rel)
+    }
+    return { name, body, rels }
+  }
+
+  const rsa = addSkill("with-rsa", { "notes.txt": "prefix\n-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----\n" })
+  const pkcs8 = addSkill("with-pkcs8", { "notes.txt": "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n" })
+  const pubOnly = addSkill("pub-ok", {
+    "pub.txt": "-----BEGIN PUBLIC KEY-----\nMIIBIjAN\n-----END PUBLIC KEY-----\n",
+    "reversed.txt": "PRIVATE KEY----- then -----BEGIN \n",
+  })
+  const bigBin = Buffer.alloc(2 * 1024 * 1024)
+  for (let i = 0; i < bigBin.length; i++) bigBin[i] = (i * 31 + 7) & 0xff
+  const bigText = "line-of-text-café-🚀\n".repeat(100_000)
+  const large = addSkill("large-mix", { "data.bin": bigBin, "corpus.txt": bigText })
+
+  const all = [rsa, pkcs8, pubOnly, large]
+  importSidecars({ from, dir, home, store })
+  apply({
+    items: all.map(s => ({ ...skill(s.body), id: s.name, name: s.name, source: required(s.rels) })),
+    store,
+    home,
+    sidecars: dir,
+  })
+
+  const runSend = async (skills: Array<{ name: string, body: string, rels: string[] }>) => {
+    const input = new PassThrough()
+    const chunks: Buffer[] = []
+    const output = new PassThrough()
+    output.on("data", chunk => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)))
+    input.end(JSON.stringify({
+      workspace,
+      skills: skills.map(s => ({ name: s.name, body: hash(s.body), digest: attachmentDigest(s.rels) })),
+    }))
+    const code = await sendPrivateFiles({ store, sidecars: dir }, config, config.workspaceId, input, output)
+    assert.equal(code, 0)
+    return Buffer.concat(chunks).toString("utf8")
+  }
+
+  const raw = await runSend(all)
+  const parsed = JSON.parse(raw)
+  assert.equal(parsed.workspace, workspace)
+  assert.deepEqual(parsed.folders.map((f: { name: string }) => f.name), ["pub-ok", "large-mix"])
+  // Verify exact byte-for-byte JSON equivalence with standard JSON.stringify.
+  assert.equal(raw, JSON.stringify(parsed))
+  const largeFolder = parsed.folders[1]
+  const byPath = new Map<string, string>(largeFolder.files.map(([p, d]: [string, string]) => [p, d]))
+  assert.deepEqual(Buffer.from(byPath.get("data.bin") ?? "", "base64"), bigBin)
+  assert.equal(Buffer.from(byPath.get("corpus.txt") ?? "", "base64").toString("utf8"), bigText)
+
+  // Exact 64 MiB - 1024 byte limit enforcement across multiple folders.
+  const limit = 64 * 1024 * 1024 - 1024
+  const chunkA = Buffer.alloc(36 * 1024 * 1024, 0x41) // 48 MiB base64
+  const fitA = addSkill("cap-a", { "a.bin": chunkA })
+  const chunkB = Buffer.alloc(12 * 1024 * 1024, 0x42) // 16 MiB base64 -> pushes total just over 64 MiB - 1024
+  const overB = addSkill("cap-over", { "b.bin": chunkB })
+  const tiny = addSkill("cap-tiny", { "ok.txt": "fits-under-limit" })
+  const capSkills = [fitA, overB, tiny]
+  importSidecars({ from, dir, home, store })
+  apply({
+    items: capSkills.map(s => ({ ...skill(s.body), id: s.name, name: s.name, source: required(s.rels) })),
+    store,
+    home,
+    sidecars: dir,
+  })
+  const capRaw = await runSend(capSkills)
+  const capParsed = JSON.parse(capRaw)
+  assert.deepEqual(capParsed.folders.map((f: { name: string }) => f.name), ["cap-a", "cap-tiny"])
+  const totalSerializedFolders = capParsed.folders.reduce((sum: number, f: unknown) => sum + JSON.stringify(f).length + 1, 0)
+  assert.ok(totalSerializedFolders <= limit, `expected folders (${totalSerializedFolders}) <= ${limit}`)
+  assert.equal(capRaw, JSON.stringify(capParsed))
 })

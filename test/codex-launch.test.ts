@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -48,7 +48,7 @@ console.log(JSON.stringify({
     })
     return JSON.parse(out) as { endpoint: string; home: string | null; baseUrl: string | null; teleproxy: string | null; args: string[] }
   }
-  return { root, home, sharedCodex, pool, launcher, run }
+  return { root, home, sharedCodex, pool, bin, launcher, run }
 }
 
 test("a fixed Codex account launches in its shadow home without the Teleproxy service", { skip: process.platform === "win32" }, (t) => {
@@ -141,4 +141,79 @@ test("Auto runs plain codex without overriding CODEX_HOME or proxy routing", { s
   assert.equal(result.home, null)
   assert.equal(result.baseUrl, "http://127.0.0.1:8318")
   assert.deepEqual(result.args, ["app-server"])
+})
+
+test("a Codex account choice that cannot be read is named on stderr, and Codex still starts", { skip: process.platform === "win32" || process.getuid?.() === 0 }, (t) => {
+  const { pool, home, bin, launcher } = fixture(t)
+  const file = join(pool, "selection.json")
+  const start = () => {
+    const { status, stdout, stderr } = spawnSync(launcher, ["app-server"], { encoding: "utf8", env: { PATH: `${bin}:${process.env.PATH}`, HOME: home } })
+    assert.equal(status, 0, stderr)
+    assert.equal(JSON.parse(stdout).home, null)
+    return stderr
+  }
+  assert.equal(start(), "")
+  writeFileSync(file, "{")
+  assert.equal(start(), "")
+  chmodSync(file, 0)
+  assert.equal(start(), `Could not read ${file}, so Codex ignores any account chosen there and uses its default. Check the file's permissions.\n`)
+})
+
+test("codex-launch defers smol-toml and codex-shadow on auto launch and skips smol-toml when config.toml has no profile key", { skip: process.platform === "win32" }, (t) => {
+  const { sharedCodex, pool, home, root } = fixture(t)
+  const shadow = join(pool, "codex", "work")
+  mkdirSync(shadow, { recursive: true, mode: 0o700 })
+  writeFileSync(join(shadow, "auth.json"), "work-auth", { mode: 0o600 })
+
+  const moduleUrl = new URL("../cli/src/codex-launch.mjs", import.meta.url).href
+  const traceRun = (selection: Record<string, string>, configToml: string, args: string[] = ["app-server"]) => {
+    writeFileSync(join(pool, "selection.json"), JSON.stringify(selection))
+    writeFileSync(join(sharedCodex, "config.toml"), configToml)
+    const script = `
+      import { registerHooks } from "node:module"
+      const loaded = []
+      registerHooks({
+        resolve(specifier, context, nextResolve) {
+          loaded.push(specifier)
+          return nextResolve(specifier, context)
+        },
+      })
+      let execArgs = null
+      process.execve = (_file, argv) => {
+        execArgs = argv.slice(2)
+        process.stdout.write(JSON.stringify({ loaded, execArgs }))
+        process.exit(0)
+      }
+      const { runPoolCodex } = await import(${JSON.stringify(moduleUrl)})
+      await runPoolCodex(${JSON.stringify(pool)}, ${JSON.stringify(args)}, { HOME: ${JSON.stringify(home)}, PATH: process.env.PATH })
+    `
+    const out = execFileSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", cwd: root })
+    return JSON.parse(out)
+  }
+
+  // 1. Unpinned auto launch loads neither smol-toml nor codex-shadow.
+  const auto = traceRun({}, 'profile = "proxy"\n[profiles.proxy]\nmodel_provider = "teleproxy"\n')
+  assert.equal(auto.loaded.some((s: string) => s.includes("smol-toml")), false, "auto launch must not load smol-toml")
+  assert.equal(auto.loaded.some((s: string) => s.includes("codex-shadow")), false, "auto launch must not load codex-shadow")
+  assert.deepEqual(auto.execArgs, ["app-server"])
+
+  // 2. Pinned launch without a top-level profile key loads codex-shadow, skips smol-toml.
+  const pinnedNoProfile = traceRun(
+    { codex: "work" },
+    'model_provider = "teleproxy"\n[profiles.proxy]\nmodel_provider = "teleproxy"\n',
+  )
+  assert.equal(pinnedNoProfile.loaded.some((s: string) => s.includes("codex-shadow")), true)
+  assert.equal(pinnedNoProfile.loaded.some((s: string) => s.includes("smol-toml")), false, "pinned launch without top-level profile key must skip smol-toml")
+  assert.equal(pinnedNoProfile.execArgs.some((a: string) => a.includes("profiles.proxy.model_provider")), false)
+
+  // 3. Pinned launch with a top-level profile key loads both codex-shadow and smol-toml and overrides the profile.
+  for (const key of ["profile", '"\\u0070rofile"', '"\\U00000070rofile"', '"\\x70rofile"']) {
+    const pinnedWithProfile = traceRun(
+      { codex: "work" },
+      `${key} = "proxy"\n[profiles.proxy]\nmodel_provider = "teleproxy"\n`,
+    )
+    assert.equal(pinnedWithProfile.loaded.some((s: string) => s.includes("codex-shadow")), true)
+    assert.equal(pinnedWithProfile.loaded.some((s: string) => s.includes("smol-toml")), true, key)
+    assert.equal(pinnedWithProfile.execArgs.includes('profiles.proxy.model_provider="openai"'), true, key)
+  }
 })

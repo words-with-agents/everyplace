@@ -2,8 +2,7 @@
 // the CLI and the gateway both read it through gatewayGrants.
 import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { isRecord, lockFile } from "skillrc/io"
-import { writeFile } from "./files.mjs"
+import { isRecord, writeFile } from "./files.mjs"
 import { containsSecret } from "./redaction.mjs"
 
 export const GRANTS_VERSION = 1
@@ -71,7 +70,8 @@ function parseGrants(text) {
 }
 
 /** Reads the grants, applies `change` and saves them under one lock, so two commands never drop each other's change. */
-export function editGrants(file, change) {
+export async function editGrants(file, change) {
+  const { lockFile } = await import("skillrc/io")
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
   const unlock = lockFile(file)
   if (!unlock) throw new Error("Another command is changing the grants. Nothing was changed. Try again.")

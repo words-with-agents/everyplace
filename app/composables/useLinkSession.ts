@@ -1,6 +1,6 @@
 import type { StreamCursor } from "fleetlink/stream"
 import { sendRefusal } from "../utils/link-status"
-import { applyStream, emptyTranscript, unsettled, type PendingSend } from "../utils/link-transcript"
+import { createTranscriptStream, type PendingSend, type Row, type Transcript } from "../utils/link-transcript"
 import { useLinkMachines, type LinkFailure } from "./useLinkMachines"
 
 export interface SessionTarget { machineId: string, sessionId: string }
@@ -8,27 +8,36 @@ export interface SessionTarget { machineId: string, sessionId: string }
 /** One session's transcript, live: the tail, then each new message once, and sends that wait for their echo. */
 export function useLinkSession(target: Ref<SessionTarget | null>) {
   const link = useLinkMachines()
-  const transcript = shallowRef(emptyTranscript())
+  const stream = createTranscriptStream()
+  const transcript = shallowRef<Transcript>(stream.state)
+  const rows = shallowRef<{ items: readonly Row[] }>({ items: stream.rows })
   const waiting = ref<PendingSend[]>([])
 
   // A reconnect replaces the connection; the new one resumes the same session after the last event shown.
   let resume: { key: string, cursor: StreamCursor | null } | null = null
   watch([target, () => link.connection(target.value?.machineId)], ([next, connection], _, onCleanup) => {
     const key = next && `${next.machineId}/${next.sessionId}`
-    const cursor = resume?.key === key ? resume.cursor : null
+    const cursor = resume && resume.key === key ? resume.cursor : null
     if (!cursor) {
-      transcript.value = emptyTranscript()
+      stream.reset()
+      transcript.value = stream.state
+      rows.value = { items: stream.rows }
       waiting.value = []
+      if (!next) resume = null
     }
     if (!next || !connection) return
     const topic = `session:${next.sessionId}`
     const stop = connection.subscribe(topic, (message) => {
-      transcript.value = applyStream(transcript.value, message, Date.now())
+      const update = stream.apply(message, Date.now())
+      if (update.changed) transcript.value = stream.state
+      if (update.rowsChanged) rows.value = { items: stream.rows }
       // Drop answered sends for good: a snapshot after a gap brings their lines back without the trace id.
-      if (message.kind === "event") waiting.value = unsettled(waiting.value, transcript.value.entries)
+      if (message.kind === "event" && waiting.value.length) {
+        const nextWaiting = stream.unsettled(waiting.value)
+        if (nextWaiting.length !== waiting.value.length) waiting.value = nextWaiting
+      }
       link.answered(next.machineId)
-      const shown = message.kind === "event" ? transcript.value.entries.at(-1)?.writtenToShownMs : undefined
-      if (shown !== undefined) link.checks.writtenToShownMs = [...link.checks.writtenToShownMs.slice(-19), shown]
+      if (update.writtenToShownMs !== undefined) link.checks.writtenToShownMs = [...link.checks.writtenToShownMs.slice(-19), update.writtenToShownMs]
     }, { cursor })
     onCleanup(() => {
       resume = { key: key!, cursor: connection.cursor(topic) }
@@ -58,5 +67,5 @@ export function useLinkSession(target: Ref<SessionTarget | null>) {
     }
   }
 
-  return { transcript, waiting, send }
+  return { transcript, rows, waiting, send }
 }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import CopyPrompt from "./CopyPrompt.vue"
-import { useTimeAgo } from "@vueuse/core"
+import { formatTimeAgo } from "@vueuse/core"
 import { supportsTailscalePairing, syncCommand, tailscaleWatcherHandoff } from "../../utils/action-prompt"
 import type { Machine, TailscalePeer, WorkspaceDetail } from "../../../shared/workspace"
 
@@ -12,8 +12,8 @@ const canPairPeers = supportsTailscalePairing(origin)
 const archive = useRuntimeConfig().public.everyplaceCliArchive || undefined
 const command = computed(() => syncCommand("tailscale", origin, props.workspace.id, archive))
 const discovery = computed(() => props.machine.tailscale)
-const checked = useTimeAgo(() => discovery.value?.checkedAt ?? 0)
 const now = useClock(15_000)
+const checked = computed(() => discovery.value?.checkedAt ? formatTimeAgo(new Date(discovery.value.checkedAt), {}, now.value) : "")
 const stale = computed(() => now.value.getTime() - (discovery.value?.checkedAt ?? 0) > 120_000)
 const busy = ref(false)
 

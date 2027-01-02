@@ -1,8 +1,9 @@
-import { createInterface } from "node:readline"
-import { isRecord } from "skillrc/io"
+import { isRecord } from "./files.mjs"
+import { jsonLines } from "./json-lines.mjs"
 
 const error = (code, message) => ({ error: { code, message } })
 const versions = ["2025-11-25", "2025-06-18"]
+const MAX_IN_FLIGHT = 4
 
 function writeReply(output, message) {
   const data = JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n"
@@ -44,6 +45,16 @@ function writeReply(output, message) {
 // `operations` is a whocalls MCP server: it answers tools/list and tools/call for the registry's tools, beside `tools`.
 export async function serveTools(input, output, name, tools, call, { prompts, instructions, operations, refuse }) {
   const ask = (method, params) => operations.handle({ jsonrpc: "2.0", id: 0, method, params }).then(reply => { delete reply.id; delete reply.jsonrpc; return reply })
+  let operationNames
+  const listOperationTools = () => ask("tools/list").then(reply => {
+    const list = reply.result.tools
+    operationNames = Promise.resolve(new Set(list.map(t => t.name)))
+    return list
+  })
+  const getOperationNames = () => (operationNames ??= ask("tools/list").then(
+    reply => new Set(reply.result.tools.map(t => t.name)),
+    err => { operationNames = undefined; throw err },
+  ))
   async function handle({ method, params }) {
     if (method === "initialize") return { result: {
       protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions[0],
@@ -52,7 +63,7 @@ export async function serveTools(input, output, name, tools, call, { prompts, in
       instructions,
     } }
     if (method === "ping") return { result: {} }
-    if (method === "tools/list") return { result: { tools: operations ? [...(await ask(method)).result.tools, ...tools] : tools } }
+    if (method === "tools/list") return { result: { tools: operations ? [...await listOperationTools(), ...tools] : tools } }
     if (prompts && method === "prompts/list") return prompts.list()
     if (prompts && method === "prompts/get") {
       const args = params?.arguments === undefined ? {} : params.arguments
@@ -61,7 +72,7 @@ export async function serveTools(input, output, name, tools, call, { prompts, in
       return prompts.get(params.name, args)
     }
     if (method !== "tools/call") return error(-32601, "Method not found")
-    if (operations && (await ask("tools/list")).result.tools.some(t => t.name === params?.name)) return ask(method, params)
+    if (operations && (await getOperationNames()).has(params?.name)) return ask(method, params)
     const args = params?.arguments === undefined ? {} : params.arguments
     const refused = refuse?.(params?.name, args)
     if (refused) return refused
@@ -71,17 +82,15 @@ export async function serveTools(input, output, name, tools, call, { prompts, in
     return call(tool, args)
   }
 
-  const lines = createInterface({ input, crlfDelay: Infinity })
-  for await (const line of lines) {
-    let request
-    try {
-      request = JSON.parse(line)
-    } catch {
-      await writeReply(output, { id: null, ...error(-32700, "Parse error") })
-      continue
-    }
-    const valid = request?.jsonrpc === "2.0" && typeof request.method === "string"
-    if (valid && request.id === undefined) continue
+  // A call to a tool that declares itself read-only may overlap with other such calls. Everything else waits for
+  // the requests before it, and the requests after it wait for it, as they did when each request ran alone.
+  async function overlaps({ method, params }) {
+    if (method !== "tools/call") return false
+    if (operations && (await getOperationNames()).has(params?.name)) return false
+    return tools.find(t => t.name === params?.name)?.annotations?.readOnlyHint === true
+  }
+
+  async function answer(request, valid) {
     const { afterReply, ...reply } = valid && ["number", "string"].includes(typeof request.id)
       ? { id: request.id, ...await handle(request) }
       : { id: null, ...error(-32600, "Invalid Request") }
@@ -89,4 +98,39 @@ export async function serveTools(input, output, name, tools, call, { prompts, in
     // Finish local bookkeeping before the next request can inspect it.
     afterReply?.()
   }
+
+  const lines = jsonLines(input)
+  const running = new Set()
+  let failure
+  const start = work => {
+    const task = work().catch(err => {
+      failure ??= err
+      lines.close()
+    }).finally(() => running.delete(task))
+    running.add(task)
+    return task
+  }
+  const alone = async work => {
+    await Promise.all(running)
+    if (!failure) await start(work)
+  }
+  for await (const line of lines) {
+    let request
+    try {
+      request = JSON.parse(line)
+    } catch {
+      await alone(() => writeReply(output, { id: null, ...error(-32700, "Parse error") }))
+      continue
+    }
+    const valid = request?.jsonrpc === "2.0" && typeof request.method === "string"
+    if (valid && request.id === undefined) continue
+    if (valid && ["number", "string"].includes(typeof request.id) && await overlaps(request)) {
+      if (running.size >= MAX_IN_FLIGHT) await Promise.race(running)
+      if (!failure) start(() => answer(request, valid))
+    } else {
+      await alone(() => answer(request, valid))
+    }
+  }
+  await Promise.all(running)
+  if (failure) throw failure
 }

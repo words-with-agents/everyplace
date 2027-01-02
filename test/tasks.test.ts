@@ -3,6 +3,9 @@ import { test } from "node:test"
 import { eq } from "drizzle-orm"
 import { history, historyUsage } from "../server/databases/default/history.ts"
 import * as v from "valibot"
+import { reactive } from "vue"
+import * as deliveries from "../app/utils/deliveries.ts"
+import * as schedules from "../shared/schedule.ts"
 import { nextRun, Schedule } from "../shared/schedule.ts"
 import { webhookDeliveries, webhooks } from "../server/databases/default/everyplace.ts"
 import { deviceSync, machineFromToken } from "../server/utils/everyplace.ts"
@@ -11,7 +14,8 @@ import { createTask, deleteTask, listTasks, runTask, TaskBody, TaskUpdate, updat
 import {
   claimDeliveries, createWebhook, deleteWebhook, listWebhooks, receiveWebhook, reportDelivery, setWebhookEnabled, WebhookBody,
 } from "../server/utils/webhooks.ts"
-import { privateWorkspaces, testDb, testKeys, pairComputer } from "./helpers.ts"
+import { privateWorkspaces, testDb, pairComputer } from "./helpers.ts"
+import { component } from "./vue-sfc.ts"
 
 const at = (iso: string) => Date.parse(iso)
 const iso = (ms: number) => new Date(ms).toISOString()
@@ -68,15 +72,15 @@ const hourly = { every: "hour", timeZone: "UTC" }
 const T0 = at("2026-01-15T10:20:00Z")
 const SLOT = at("2026-01-15T11:00:00Z")
 
-async function setup() {
-  const db = testDb()
+async function setup(logger?: Parameters<typeof testDb>[0]) {
+  const db = testDb(logger)
   const [ws] = await privateWorkspaces(db, "owner")
-  const pair = async (name: string) => machineFromToken(db, testKeys(db), "Bearer " + (await pairComputer(db, "owner", ws!.id, name)).token)
+  const pair = async (name: string) => machineFromToken(db, "Bearer " + (await pairComputer(db, "owner", ws!.id, name)).token)
   const laptop = await pair("Laptop")
-  const create = (extra: Record<string, unknown> = {}) => createTask(db, "owner", v.parse(TaskBody, {
+  const create = (extra: Record<string, unknown> = {}, now = T0) => createTask(db, "owner", v.parse(TaskBody, {
     id: ws!.id, name: "Morning review", prompt: "Review open pull requests.", provider: "claudeAgent", model: "claude-sonnet-5-5",
     project: "everyplace", schedule: hourly, ...extra,
-  }), T0)
+  }), now)
   const update = (taskId: string, change: Record<string, unknown>, now: number) =>
     updateTask(db, "owner", v.parse(TaskUpdate, { id: ws!.id, taskId, ...change }), now)
   const runRows = (taskId: string) => db.select().from(webhookDeliveries).where(eq(webhookDeliveries.webhookId, taskId))
@@ -85,6 +89,26 @@ async function setup() {
   const take = (machine: typeof laptop, now: number) => claimDeliveries(db, machine, runners, now)
   return { db, ws: ws!, pair, laptop, create, update, runRows, next, take }
 }
+
+test("an edit after eligibility leaves the slot due for a capable computer", async () => {
+  let edit: (() => void) | undefined
+  const { db, laptop, create, runRows, next, take } = await setup({
+    logQuery(query) {
+      if (edit && query.startsWith('delete from "webhook_deliveries"')) {
+        const apply = edit
+        edit = undefined
+        apply()
+      }
+    },
+  })
+  const task = await create()
+  edit = () => db.update(webhooks).set({ worktreeBase: "main" }).where(eq(webhooks.id, task.id)).run()
+  await claimDeliveries(db, laptop, { t3: false, claude: true, codex: false }, SLOT)
+  assert.equal(edit, undefined)
+  assert.equal((await runRows(task.id)).length, 0)
+  assert.equal(await next(task.id), SLOT)
+  assert.equal((await take(laptop, SLOT)).deliveries.length, 1)
+})
 
 test("a due slot gets one run, even when two computers ask for work at once", async () => {
   const { pair, laptop, create, runRows, next, take } = await setup()
@@ -212,7 +236,7 @@ test("a computer claims and reports a scheduled run like any delivery", async ()
 
 test("the task list keeps the last 12 runs of each task", async () => {
   const { db, ws, create } = await setup()
-  const [first, second] = [await create(), await create({ name: "Second" })]
+  const [first, second] = [await create(), await create({ name: "Second" }, T0 + 1)]
   for (let i = 0; i < 15; i++) await runTask(db, "owner", ws.id, first.id, T0 + i)
   await runTask(db, "owner", ws.id, second.id, T0)
   const { tasks } = await listTasks(db, "owner", ws.id)
@@ -236,4 +260,106 @@ test("concurrent task updates keep both changes when one replaces the merge targ
   const [usage] = await db.select().from(historyUsage).where(eq(historyUsage.workspaceId, ws.id))
   assert.equal(usage!.rows, rows.length)
   assert.equal(usage!.bytes, rows.reduce((sum, row) => sum + row.bytes, 0))
+})
+
+test("listTasks returns the top 12 runs per task across edge cases without a full window sort", async () => {
+  const logged: { sql: string; params: unknown[] }[] = []
+  const db = testDb({ logQuery(sql, params) { logged.push({ sql, params }) } })
+  const [ws, otherWs] = await privateWorkspaces(db, "owner")
+  const laptop = await machineFromToken(db, "Bearer " + (await pairComputer(db, "owner", ws!.id, "Laptop")).token)
+  const make = (workspaceId: string, name: string, offset: number) => createTask(db, "owner", v.parse(TaskBody, {
+    id: workspaceId, name, prompt: "Check.", provider: "claudeAgent", model: "claude-sonnet-5-5",
+    project: "everyplace", schedule: hourly,
+  }), T0 + offset)
+
+  const zero = await make(ws!.id, "Zero runs", 0)
+  const few = await make(ws!.id, "Few runs", 1)
+  const exact = await make(ws!.id, "Exact 12", 2)
+  const boundary = await make(ws!.id, "Across 14d", 3)
+  const tied = await make(ws!.id, "Tied times", 4)
+  const otherTask = await make(otherWs!.id, "Other workspace", 5)
+  const hook = await createWebhook(db, "owner", v.parse(WebhookBody, {
+    id: ws!.id, name: "Plain hook", prompt: "Look.", provider: "codex", model: "gpt-6.3", project: "everyplace",
+  }))
+
+  const day = 86_400_000
+  const seed: (typeof webhookDeliveries.$inferInsert)[] = []
+  for (let i = 0; i < 5; i++) {
+    seed.push({ id: `wd_few_${i}`, webhookId: few.id, at: T0 + i * 1000, outcome: "accepted", state: "finished", replayKey: i % 2 === 0 ? `schedule:${T0 + i * 1000}` : null, machineId: laptop.id, runner: "t3", sessionId: `s_${i}`, detail: `d_${i}`, claimedAt: T0 + i * 1000 + 10, finishedAt: T0 + i * 1000 + 50 })
+  }
+  for (let i = 0; i < 12; i++) {
+    seed.push({ id: `wd_exact_${i}`, webhookId: exact.id, at: T0 + i * 1000, outcome: "accepted", state: "finished" })
+  }
+  // 6 runs within 14 days and 12 older runs across the 14-day boundary: top 12 must span both sides.
+  for (let i = 0; i < 18; i++) {
+    const atMs = i < 12 ? T0 - (26 - i) * day : T0 - (6 - (i - 12)) * day
+    seed.push({ id: `wd_bound_${String(i).padStart(2, "0")}`, webhookId: boundary.id, at: atMs, outcome: "accepted", state: "finished", replayKey: `schedule:${atMs}` })
+  }
+  // 20 runs with identical timestamps + 2 newer runs: must keep both newer runs and 10 of the tied runs.
+  for (let i = 0; i < 20; i++) {
+    seed.push({ id: `wd_tie_${String(i).padStart(2, "0")}`, webhookId: tied.id, at: T0 + 5000, outcome: "accepted", state: "finished" })
+  }
+  seed.push({ id: "wd_tie_new_1", webhookId: tied.id, at: T0 + 6000, outcome: "accepted", state: "finished" })
+  seed.push({ id: "wd_tie_new_2", webhookId: tied.id, at: T0 + 7000, outcome: "accepted", state: "queued" })
+  // Non-task webhook deliveries and another workspace's task runs must not appear.
+  for (let i = 0; i < 15; i++) {
+    seed.push({ id: `wd_hook_${i}`, webhookId: hook.id, at: T0 + i * 1000, outcome: "accepted", state: "finished" })
+    seed.push({ id: `wd_other_${i}`, webhookId: otherTask.id, at: T0 + i * 1000, outcome: "accepted", state: "finished" })
+  }
+  await db.insert(webhookDeliveries).values(seed)
+
+  logged.length = 0
+  const { tasks } = await listTasks(db, "owner", ws!.id)
+  assert.deepEqual(tasks.map(t => t.id), [zero.id, few.id, exact.id, boundary.id, tied.id])
+  assert.deepEqual(tasks.map(t => t.runs.length), [0, 5, 12, 12, 12])
+
+  // Check field mapping and no leaked internal keys (taskId, rank, replayKey).
+  const firstFew = tasks[1]!.runs[0]!
+  assert.deepEqual(firstFew, {
+    id: "wd_few_4", at: T0 + 4000, outcome: "accepted", state: "finished", machineId: laptop.id,
+    runner: "t3", sessionId: "s_4", detail: "d_4", claimedAt: T0 + 4010, finishedAt: T0 + 4050, scheduledFor: T0 + 4000,
+  })
+  assert.equal(tasks[1]!.runs[1]!.scheduledFor, null)
+
+  // Boundary task returns 6 recent + 6 oldest-above-cutoff runs in strictly descending order.
+  assert.deepEqual(tasks[3]!.runs.map(r => r.id), Array.from({ length: 12 }, (_, i) => `wd_bound_${String(17 - i).padStart(2, "0")}`))
+  assert.deepEqual(tasks[3]!.runs.map(r => r.scheduledFor), tasks[3]!.runs.map(r => r.at))
+
+  // Tied task puts the two newer runs first, followed by 10 tied runs, with no duplicates.
+  assert.deepEqual(tasks[4]!.runs.slice(0, 2).map(r => r.id), ["wd_tie_new_2", "wd_tie_new_1"])
+  assert.equal(new Set(tasks[4]!.runs.map(r => r.id)).size, 12)
+  assert.ok(tasks[4]!.runs.slice(2).every(r => r.at === T0 + 5000))
+
+  // EXPLAIN QUERY PLAN uses webhook_deliveries_webhook_at_idx as a covering index and seeks by rowid without row_number().
+  // The only sort is over the 12 rows already picked for a task, which keeps tied runs in the order they were stored.
+  const runsQuery = logged.find(q => q.sql.includes('"webhook_deliveries"'))!
+  assert.ok(!/row_number/i.test(runsQuery.sql), runsQuery.sql)
+  const plan = (db.$client.prepare(`EXPLAIN QUERY PLAN ${runsQuery.sql}`).all(...runsQuery.params as string[]) as { detail: string }[]).map(r => r.detail).join(" | ")
+  assert.match(plan, /USING COVERING INDEX webhook_deliveries_webhook_at_idx/, plan)
+  assert.match(plan, /USING INTEGER PRIMARY KEY \(rowid=\?\)/, plan)
+  assert.ok(!plan.replace(/SCAN \(subquery-\d+\) \| USE TEMP B-TREE FOR ORDER BY/, "").includes("TEMP B-TREE"), plan)
+  assert.ok(!plan.includes("SCAN webhook_deliveries"), plan)
+})
+
+test("create and partial task edits validate the resulting agent and worktree settings", async () => {
+  const { create, update } = await setup()
+  await assert.rejects(create({ worktreeBase: "main", project: "" }), /worktree needs a project/)
+  await assert.rejects(create({ provider: "" }), /both provider and model/)
+  const task = await create({ worktreeBase: "main" })
+  await assert.rejects(update(task.id, { project: "" }, T0), /worktree needs a project/)
+  await assert.rejects(update(task.id, { model: "" }, T0), /both provider and model/)
+  const saved = await update(task.id, { worktreeBase: null, project: "", provider: "", model: "" }, T0)
+  assert.equal(saved.project, "")
+})
+
+test("a copied task starts with a name the server takes, whatever the length of the original", () => {
+  const form = component("TaskForm.vue", { reactive }, { "../../../shared/schedule": schedules, "../../utils/deliveries": deliveries }, false) as {
+    setup: (props: object, context: object) => { form: { name: string } }
+  }
+  for (const length of [1, 75, 76, 80]) {
+    const task = { name: "n".repeat(length), schedule: { every: "day", at: "09:00", days: [1], timeZone: "UTC" }, options: {} }
+    const { name } = form.setup({ task, mode: "duplicate", machines: [] }, { emit() {}, expose() {} }).form
+    assert.match(name, /^n+ copy$/)
+    assert.ok(v.is(TaskBody.entries.name, name), `${length} characters`)
+  }
 })

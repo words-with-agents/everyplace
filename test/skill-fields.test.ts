@@ -160,3 +160,66 @@ test("zero-dep frontmatter reader matches yaml parseDocument across edge cases",
     assert.equal(skillDescription(body), expected.description, `skillDescription mismatch for ${JSON.stringify(body)}`)
   }
 })
+
+test("skillFields caches more than 512 distinct skills without reparsing on subsequent passes", () => {
+  const bodies = Array.from({ length: 1000 }, (_, i) => `---\nname: skill-${i}\ndescription: Description for skill ${i}\n---\n\nBody ${i}\n`)
+  for (const body of bodies) skillFields(body)
+
+  // Every parse miss allocates a seen-key Set in parseBlockMap; cache hits never parse.
+  const origAdd = Set.prototype.add
+  let keyAdds = 0
+  Set.prototype.add = function (...args) {
+    keyAdds++
+    return origAdd.apply(this, args)
+  }
+  try {
+    for (let i = 0; i < bodies.length; i++) {
+      const parsed = skillFields(bodies[i]!)
+      assert.equal(parsed.name, `skill-${i}`)
+      assert.equal(parsed.description, `Description for skill ${i}`)
+      parsed.editable.name = false
+    }
+    assert.equal(skillFields(bodies[0]!).editable.name, true, "mutating returned editable flags does not poison cache")
+  } finally {
+    Set.prototype.add = origAdd
+  }
+  assert.equal(keyAdds, 0, "all 1,000 warmed skills should hit fieldCache without reparsing")
+})
+
+test("trailing blanks are trimmed from plain values, before comments and in long headers", () => {
+  const fields = (header: string) => skillFields(`---\n${header}\n---\nBody`)
+  for (const [value, expected] of [
+    ["Check a page", "Check a page"],
+    ["Check a page  \t ", "Check a page"],
+    ["Check a page \t # note", "Check a page"],
+    ["Check a page\t# note  ", "Check a page"],
+    ["Check  \t a page", "Check  \t a page"],
+    ["Check a#b  ", "Check a#b"],
+    ["Check a page\u00A0", "Check a page\u00A0"],
+    ["\"Check a page\" \t", "Check a page"],
+    ["  # note", ""],
+    [" \t ", ""],
+  ] as const) {
+    const { name, description } = fields(`name: review \t\ndescription: ${value}`)
+    assert.deepEqual([name, description], ["review", expected], JSON.stringify(value))
+    // The same line in a 250 KB header, with blanks inside, at the end and before a comment.
+    const blanks = " \t".repeat(125_000)
+    for (const license of [`a${blanks}b`, `a${blanks}`, `a${blanks}# note`]) {
+      const long = fields(`name: review\ndescription: ${value}\nlicense: ${license}`)
+      assert.deepEqual([long.name, long.description], ["review", expected])
+    }
+  }
+})
+
+test("a 250 KB run of blanks costs about the same as 250 KB of text", () => {
+  const time = (fill: string) => {
+    const body = `---\nname: review\ndescription: Check a page\nlicense: a${fill.repeat(250 * 1024)}b\n---\nBody`
+    const start = performance.now()
+    assert.equal(skillFields(body).description, "Check a page")
+    return performance.now() - start
+  }
+  time("x")
+  // Quadratic trimming takes tens of seconds here, so the margin allows for a busy computer.
+  const elapsed = time(" ")
+  assert.ok(elapsed < 1000, `took ${elapsed} ms`)
+})

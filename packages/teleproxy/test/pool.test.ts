@@ -5,10 +5,14 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { once } from "node:events"
 import { createHash } from "node:crypto"
+import { subscribe, unsubscribe } from "node:diagnostics_channel"
+import { setTimeout as sleep } from "node:timers/promises"
 import { gzipSync } from "node:zlib"
-import { createServer, request } from "node:http"
+import { createServer, request, type Agent, type AgentOptions, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
+import { Readable } from "node:stream"
 import { DatabaseSync } from "node:sqlite"
+import { TruncatedStreamError } from "ai-protocols/responses"
 import { createTeleproxy, loadConfig } from "../src/server.ts"
 import { client, control, manage } from "../src/control.ts"
 import { keepAliveFetch, parseRequestBody, Pool, usageError } from "../src/pool.ts"
@@ -16,7 +20,8 @@ import { chatReply } from "../src/chat.ts"
 import { claudeProfiles } from "../src/claude.ts"
 import { closeClaudeRotation } from "../src/claude-rotation.ts"
 import { fresh, login } from "../src/accounts.ts"
-import { observeWebSocketTurnState } from "../src/continuations.ts"
+import { createNodeStreamResponse, observeWebSocketTurnState } from "../src/continuations.ts"
+import { setSubscriptionEnd, subscriptionEnds } from "../src/subscriptions.ts"
 
 function fixture(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "subscriptions-"))
@@ -172,13 +177,15 @@ test("permission refusals do not disable otherwise usable accounts", async t => 
 })
 
 test("Responses preserves stream bytes and never sends continuations to another account", async t => {
+  const reset = Math.floor(Date.now() / 1000) + 3600
   const dir = fixture(t)
   const calls: Array<[string | null, string | null]> = []
   const event = 'event: response.created\r\ndata: {"type":"response.created","response":{"id":"resp_original"}}\r\n\r\n'
   const pool = new Pool(dir, {}, async (_, init) => {
     const headers = new Headers(init?.headers)
     calls.push([headers.get("authorization"), headers.get("x-codex-turn-state")])
-    if (calls.length > 1) return new Response(null, { status: 429 })
+    if (calls.length === 2) return new Response(null, { status: 429 })
+    if (calls.length === 3) return Response.json({ error: { type: "usage_limit_reached", resets_at: reset } }, { status: 429 })
     const stream = new ReadableStream({ start(controller) {
       controller.enqueue(Buffer.from(event.slice(0, -2)))
       controller.enqueue(Buffer.from(event.slice(-2)))
@@ -200,7 +207,13 @@ test("Responses preserves stream bytes and never sends continuations to another 
   assert.equal((await send({ previous_response_id: "unknown" })).status, 503)
   assert.equal(calls.length, 2)
   owner.blockedUntil = 0
-  assert.equal((await send({ previous_response_id: "resp_original" })).status, 429)
+  const reply = await send({ previous_response_id: "resp_original" })
+  assert.equal(reply.status, 429)
+  const limit = (await reply.json()).error
+  assert.equal(limit.resets_at, undefined)
+  assert.match(limit.message, /It is back in/)
+  assert.equal(owner.blockedUntil, reset * 1000)
+  assert.equal(calls.length, 3)
   assert.deepEqual(calls[2], [calls[0][0], null])
 })
 
@@ -389,6 +402,41 @@ test("Claude reports show active account and model cooldowns from the rotation s
   assert.deepEqual([second.name, second.state, second.retriesAt, second.modelCooldowns], ["model", "ready", undefined, { fable }])
 })
 
+test("a control answer that stops halfway is an error", async t => {
+  const dir = fixture(t)
+  const server = createServer((_req, res) => { res.write("[", () => res.destroy()) }).listen(join(dir, "control.sock"))
+  t.after(() => { server.close() })
+  await once(server, "listening")
+  await assert.rejects(client(dir, "/status"), { code: "ECONNRESET" })
+})
+
+test("the control socket keeps characters whole when they are split between chunks", async t => {
+  const label = "café 日本 📱"
+  const writeInBytes = async (stream: NodeJS.WritableStream, text: string) => {
+    for (const byte of Buffer.from(text)) await new Promise<void>(resolve => stream.write(Buffer.of(byte), () => setImmediate(resolve)))
+    stream.end()
+  }
+  const answering = fixture(t)
+  const server = createServer((_req, res) => { void writeInBytes(res, JSON.stringify({ label })) }).listen(join(answering, "control.sock"))
+  t.after(() => { server.close() })
+  await once(server, "listening")
+  assert.deepEqual(JSON.parse(await client(answering, "/status")), { label })
+
+  const dir = fixture(t)
+  const pool = new Pool(dir, {})
+  const recover = t.mock.method(pool, "recoverCodex", () => true)
+  const service = control(pool)
+  t.after(() => { service.close() })
+  await once(service, "listening")
+  const req = request({ socketPath: join(dir, "control.sock"), method: "POST", path: "/recover-codex" })
+  const answered = once(req, "response")
+  await writeInBytes(req, JSON.stringify({ model: label }))
+  const [res] = await answered
+  res.resume()
+  assert.equal(res.statusCode, 200)
+  assert.deepEqual(recover.mock.calls[0].arguments, [{ model: label }])
+})
+
 test("login records stay private, control uses opaque handles, logout removes only the chosen account", async t => {
   const dir = fixture(t)
   const pool = new Pool(dir, {})
@@ -403,6 +451,182 @@ test("login records stay private, control uses opaque handles, logout removes on
   assert.equal(new Pool(dir, {}).accounts.length, 1)
   chmodSync(pool.accounts[0].path, 0o644)
   assert.throws(() => new Pool(dir, {}), /private/)
+})
+
+test("one damaged account file leaves the other accounts working", async t => {
+  const dir = fixture(t)
+  const log = t.mock.method(console, "error", () => {})
+  const pool = new Pool(dir, {})
+  const damaged = join(dir, "codex-b.json")
+  writeFileSync(damaged, readFileSync(damaged, "utf8").slice(0, 40))
+  writeFileSync(join(dir, "codex-d.json"), readFileSync(join(dir, "codex-c.json"), "utf8").replace("acct-c", "acct-d"), { mode: 0o600 })
+
+  // A running pool keeps the sign-in it already holds.
+  assert.deepEqual(await manage(pool, "/reload", {}), { added: 1, removed: 0, renewed: 0, damaged: 1 })
+  assert.deepEqual(pool.accounts.map(account => [account.credentials.account_id, !!account.needsLogin]), [["acct-b", false], ["acct-c", false], ["acct-d", false]])
+  assert.deepEqual(new Pool(dir, {}).accounts.map(account => account.credentials.account_id), ["acct-c", "acct-d"])
+  assert.match(log.mock.calls[0].arguments[0], /codex-b\.json: Unreadable subscription record/)
+  assert.doesNotMatch(log.mock.calls.map(call => call.arguments[0]).join(), /private-|refresh-/)
+})
+
+test("reload retires a pinned owner while its current request finishes", async t => {
+  const pool: Pool = new Pool(fixture(t), {}, async () => {
+    assert.equal(owner.busy, 1)
+    rmSync(owner.path)
+    await manage(pool, "/reload", {})
+    return new Response("ok")
+  })
+  const [owner] = pool.accounts
+  pool.bindTurnState("turn", owner)
+  const headers = new Headers({ "x-codex-turn-state": "turn" })
+  const response = await pool.request("/v1/responses", new URLSearchParams(), headers, Buffer.from(JSON.stringify({ model: "test" })), AbortSignal.timeout(1000))
+  assert.equal(await response.text(), "ok")
+  assert.equal(owner.busy, 0)
+  assert.equal(await pool.select({}, headers), undefined)
+})
+
+test("reload protects a new sign-in from a late 401", async t => {
+  const pool: Pool = new Pool(fixture(t), {}, async () => {
+    owner.needsLogin = true
+    writeFileSync(owner.path, JSON.stringify({ ...owner.credentials, access_token: "new", refresh_token: "new-refresh" }))
+    await manage(pool, "/reload", {})
+    return new Response(null, { status: 401 })
+  })
+  const [owner] = pool.accounts
+  pool.bindTurnState("turn", owner)
+  const headers = new Headers({ "x-codex-turn-state": "turn" })
+  const response = await pool.request("/v1/responses", new URLSearchParams(), headers, Buffer.from(JSON.stringify({ model: "test" })), AbortSignal.timeout(1000))
+  assert.equal(response.status, 401)
+  assert.equal(owner.credentials.access_token, "new")
+  assert.equal(await pool.select({}, headers), owner)
+})
+
+test("reload ignores a retired grant left on disk after a failed save", async t => {
+  const pool = new Pool(fixture(t), {})
+  const [owner] = pool.accounts
+  owner.savedRefresh = owner.credentials.refresh_token
+  owner.credentials = { ...owner.credentials, refresh_token: "rotated" }
+  owner.needsLogin = true
+  assert.deepEqual(await manage(pool, "/reload", {}), { added: 0, removed: 0, renewed: 0 })
+  assert.equal(owner.credentials.refresh_token, "rotated")
+  assert.ok(owner.needsLogin)
+})
+
+test("reload drops a record whose file is gone and signs an expired one in again from its replaced file", async t => {
+  const dir = fixture(t)
+  const pool = new Pool(dir, {})
+  const [gone, renewed] = pool.accounts
+  const record = (name: string, token: string) => writeFileSync(join(dir, "codex-" + name + ".json"), JSON.stringify({
+    type: "codex", account_id: "acct-" + name, access_token: token, refresh_token: "refresh-" + token,
+    expired: new Date(Date.now() + 7200000).toISOString(),
+  }), { mode: 0o600 })
+  gone.needsLogin = renewed.needsLogin = true
+  gone.busy = renewed.busy = 1
+  rmSync(gone.path)
+  rmSync(renewed.path)
+  record("c", "second")
+  record("d", "first")
+  assert.deepEqual(await manage(pool, "/reload", {}), { added: 1, removed: 1, renewed: 1 })
+  // Requests in flight keep their own record. A pinned conversation continues on the renewed one.
+  assert.deepEqual([gone.busy, gone.needsLogin, pool.accounts.includes(gone)], [1, true, false])
+  assert.equal(pool.accounts[0], renewed)
+  assert.deepEqual([renewed.busy, renewed.needsLogin, renewed.credentials.access_token], [1, false, "second"])
+  assert.ok(renewed.expiresAt > Date.now() + 3600000)
+  assert.equal(pool.accounts[1].credentials.access_token, "first")
+  // A signed-in record is the newer copy while its renewal is being saved, so the file never replaces it.
+  record("c", "third")
+  assert.deepEqual(await manage(pool, "/reload", {}), { added: 0, removed: 0, renewed: 0 })
+  assert.equal(renewed.credentials.access_token, "second")
+})
+
+test("a 401 before the token's expiry date renews the grant once, and only a refusal asks for a sign-in", async t => {
+  const usage = week(Date.now() + 604800000)
+  const exp = Math.floor(Date.now() / 1000) + 3600
+  const token = `renewed.${Buffer.from(JSON.stringify({ exp })).toString("base64url")}.sig`
+  const bearer = (init?: RequestInit) => new Headers(init?.headers).get("authorization")
+  const expired = () => Response.json({ error: { code: "token_expired" } }, { status: 401 })
+  let renewals = 0
+  let grant = () => Response.json({ access_token: token, refresh_token: "rotated" })
+  let accepted = "Bearer " + token
+  const pool = new Pool(fixture(t), { TELEPROXY_CODEX_CLIENT_ID: "test" }, async (url, init) => {
+    if (String(url) === "https://auth.openai.com/oauth/token") {
+      renewals++
+      return grant()
+    }
+    if (bearer(init) !== accepted) return expired()
+    return String(url).endsWith("/usage") ? Response.json(usage) : new Response("ok")
+  })
+  const [a, b] = pool.accounts
+  const send = (owner: typeof a) => {
+    pool.bindTurnState(owner.id, owner)
+    return pool.request("/v1/responses", new URLSearchParams(), new Headers({ "x-codex-turn-state": owner.id }),
+      Buffer.from(JSON.stringify({ model: "test" })), AbortSignal.timeout(1000))
+  }
+
+  // The usage check and a request each recover on the renewed token, with one renewal per subscription.
+  assert.deepEqual(await manage(pool, "/api-call", { auth_index: a.id, operation: "usage" }), { status_code: 200, body: usage })
+  assert.equal(await (await send(b)).text(), "ok")
+  assert.equal(renewals, 2)
+  assert.deepEqual([a.needsLogin, b.needsLogin], [undefined, undefined])
+  assert.equal(JSON.parse(readFileSync(a.path, "utf8")).refresh_token, "rotated")
+
+  // Two subscriptions with refused tokens and no session to pin them: the one that got the 401 is renewed and answers.
+  const pair = new Pool(fixture(t), { TELEPROXY_CODEX_CLIENT_ID: "test" }, async (url, init) => {
+    if (String(url) === "https://auth.openai.com/oauth/token") return Response.json({ access_token: token, refresh_token: "rotated" })
+    return bearer(init) === accepted ? new Response("ok") : expired()
+  })
+  const unpinned = () => pair.request("/v1/responses", new URLSearchParams(), new Headers(),
+    Buffer.from(JSON.stringify({ model: "test" })), AbortSignal.timeout(1000))
+  assert.deepEqual([await (await unpinned()).text(), await (await unpinned()).text()], ["ok", "ok"])
+  assert.deepEqual(pair.accounts.map(account => [account.needsLogin, account.credentials.access_token]), [[undefined, token], [undefined, token]])
+
+  // The renewed token is refused as well: no second renewal, and the subscription asks for a sign-in.
+  accepted = "nothing"
+  assert.deepEqual(await manage(pool, "/api-call", { auth_index: a.id, operation: "usage" }), { status_code: 401 })
+  assert.equal((await send(b)).status, 401)
+  assert.equal(renewals, 2)
+  assert.deepEqual([a.needsLogin, b.needsLogin], [true, true])
+
+  // A revoked grant fails its renewal, so the subscription asks for a sign-in and the request is not sent again.
+  const revoked = new Pool(fixture(t), { TELEPROXY_CODEX_CLIENT_ID: "test" }, async url => {
+    if (String(url) !== "https://auth.openai.com/oauth/token") return expired()
+    renewals++
+    return Response.json({ error: "invalid_grant" }, { status: 400 })
+  })
+  const [c] = revoked.accounts
+  assert.deepEqual(await manage(revoked, "/api-call", { auth_index: c.id, operation: "usage" }), { status_code: 401 })
+  assert.equal(renewals, 3)
+  assert.ok(c.needsLogin)
+
+  // A pool that may not renew keeps asking for a sign-in at the first 401.
+  for (const env of [{}, { TELEPROXY_CODEX_CLIENT_ID: "test", TELEPROXY_POOL_READ_ONLY: "1" }]) {
+    const fixed = new Pool(fixture(t), env, async () => expired())
+    assert.deepEqual(await manage(fixed, "/api-call", { auth_index: fixed.accounts[0].id, operation: "usage" }), { status_code: 401 })
+    assert.ok(fixed.accounts[0].needsLogin)
+  }
+  grant = () => assert.fail("no renewal expected")
+})
+
+test("a late 401 reuses the renewal completed by a concurrent usage check", async t => {
+  let renewals = 0
+  const pool = new Pool(fixture(t), { TELEPROXY_CODEX_CLIENT_ID: "test" }, async (url, init) => {
+    if (String(url) === "https://auth.openai.com/oauth/token") {
+      renewals++
+      return Response.json({ access_token: "new", refresh_token: "rotated", expires_in: 3600 })
+    }
+    const usage = String(url).endsWith("/usage")
+    if (new Headers(init?.headers).get("authorization") === "Bearer new")
+      return usage ? Response.json(week(Date.now() + 604800000)) : new Response("ok")
+    if (!usage && !renewals) await manage(pool, "/api-call", { auth_index: owner.id, operation: "usage" })
+    return new Response(null, { status: 401 })
+  })
+  const [owner] = pool.accounts
+  pool.bindTurnState(owner.id, owner)
+  const response = await pool.request("/v1/responses", new URLSearchParams(), new Headers({ "x-codex-turn-state": owner.id }),
+    Buffer.from(JSON.stringify({ model: "test" })), AbortSignal.timeout(1000))
+  assert.equal(renewals, 1)
+  assert.equal(response.status, 200)
+  assert.equal(await response.text(), "ok")
 })
 
 test("concurrent renewal saves a rotated grant with expiry from the access token", async t => {
@@ -490,6 +714,24 @@ test("text chat compatibility maps a configured alias, effort, limit and the fin
     Buffer.from(JSON.stringify({ model: "pullfrog", messages: [{ role: "user", content: "ok" }], logprobs: true })), AbortSignal.timeout(1000))
   assert.equal(invalid.status, 400)
   assert.equal(calls, 1)
+})
+
+test("a refused chat request names what was refused and never repeats content", async () => {
+  const refused = async (body: object, alias?: string) => {
+    const res = parseRequestBody(Buffer.from(JSON.stringify({ model: "demo", messages: [{ role: "user", content: "ok" }], ...body })), true, alias)
+    assert.ok(res instanceof Response)
+    assert.equal(res.status, 400)
+    return (await res.json()).error.message
+  }
+  const image = [{ role: "user", content: [{ type: "text", text: "private words" }, { type: "image_url", image_url: { url: "data:private" } }] }]
+  assert.equal(await refused({ messages: image }),
+    'Unsupported chat request: message 1 has content of type "image_url", and only text is accepted. Chat Completions accepts only text messages, function tools and tool results.')
+  assert.match(await refused({ logprobs: true }), /: the option "logprobs" is not supported\. /)
+  assert.match(await refused({ "private words": 1 }), /: the option an unnamed value is not supported\. /)
+  assert.match(await refused({ model: "pullfrog" }), /: the pullfrog alias needs TELEPROXY_PULLFROG_MODEL\. /)
+  assert.match(await refused({ model: "not a model" }), /: Teleproxy cannot resolve the model\. /)
+  assert.match(await refused({ messages: [{ role: "user", content: "ok" }, { role: "user", content: "ok", name: "ana" }] }), /: message 2 has the field "name", which is not supported\. /)
+  assert.ok(!(parseRequestBody(Buffer.from(JSON.stringify({ model: "pullfrog", messages: image.map(m => ({ ...m, content: "ok" })) })), true, "demo") instanceof Response))
 })
 
 test("native pool chat ignores unsupported sampling options", async t => {
@@ -730,7 +972,7 @@ test("HTTP failover preserves the account reset without authorizing recovery for
   assert.equal(recover("fresh"), false)
   const sibling = await post("sibling")
   assert.equal(sibling.status, 429)
-  assert.equal((await sibling.json()).error.resets_at, reset)
+  assert.equal((await sibling.json()).error.resets_at, undefined)
   assert.equal(owner.blockedUntil, reset * 1000)
   assert.equal(recover("sibling"), true)
   assert.equal(await pool.select({}, new Headers({ "thread-id": "sibling" })), other)
@@ -867,8 +1109,8 @@ test("a WebSocket upgrade gets 429 with Retry-After when every subscription is o
   await once(proxy, "listening")
   t.after(() => { proxy.close() })
   const url = new URL(`http://127.0.0.1:${(proxy.address() as AddressInfo).port}/v1/responses`)
-  const upgrade = () => new Promise<{ status: number, retry?: string, body: string }>((resolve, reject) => {
-    request(url, { headers: { "x-api-key": config.clientToken, connection: "Upgrade", upgrade: "websocket",
+  const upgrade = (headers = {}) => new Promise<{ status: number, retry?: string, body: string }>((resolve, reject) => {
+    request(url, { headers: { ...headers, "x-api-key": config.clientToken, connection: "Upgrade", upgrade: "websocket",
       "sec-websocket-version": "13", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" } })
       .once("response", response => {
         const chunks: Buffer[] = []
@@ -887,7 +1129,13 @@ test("a WebSocket upgrade gets 429 with Retry-After when every subscription is o
   assert.match(JSON.parse(limited.body).error.message, /^Every Codex subscription is out of quota\. The first one is back in (3 d 0 h|2 d 23 h) \(.+\)\.$/)
   assert.ok(Math.abs(Number(limited.retry) - 3 * 86400) < 5)
   second.needsLogin = true
-  assert.deepEqual(await upgrade(), { status: 503, retry: undefined, body: "" })
+  assert.equal((await upgrade()).status, 503)
+  pool.acceptWebSocket(new Headers(), "retired", first)
+  first.credentials.cancelledSubscriptionEndsAt = new Date(now).toISOString()
+  const retired = await upgrade({ "x-codex-turn-state": "retired" })
+  assert.equal(retired.status, 503)
+  assert.equal(retired.retry, undefined)
+  assert.match(JSON.parse(retired.body).error.message, /subscription has ended. Start a new conversation/)
 })
 
 test("other sessions pinned to a depleted subscription also get an actionable quota failure", async t => {
@@ -906,7 +1154,7 @@ test("other sessions pinned to a depleted subscription also get an actionable qu
   assert.equal(reply.status, 429)
   const limit = (await reply.json()).error
   assert.equal(limit.type, "usage_limit_reached")
-  assert.equal(limit.resets_at, Math.floor(reset / 1000))
+  assert.equal(limit.resets_at, undefined)
   assert.match(limit.message, /^This conversation is pinned to a Codex subscription that is out of quota\. It is back in 1 h 0 min \(.+\)\. A new conversation can use another subscription\.$/)
   other.checked = Date.now()
   other.week = { left: 100, renews: reset }
@@ -947,11 +1195,15 @@ test("a usage limit only offers another subscription when one has quota", async 
   const pool = new Pool(fixture(t), {})
   const [owner, other] = pool.accounts
   pool.usageLimit(undefined, owner, until)
-  const open = pool.pinnedUsageError(until).error.message
-  assert.match(open, back)
-  assert.match(open, /^This conversation is pinned to a Codex subscription that is out of quota\..+A new conversation can use another subscription\.$/)
+  const open = pool.pinnedUsageError(until).error
+  assert.equal(open.type, "usage_limit_reached")
+  assert.equal("resets_at" in open, false)
+  assert.match(open.message, back)
+  assert.match(open.message, /^This conversation is pinned to a Codex subscription that is out of quota\..+A new conversation can use another subscription\.$/)
   other.needsLogin = true
-  assert.match(pool.pinnedUsageError(until).error.message, /pinned.+No other Codex subscription has quota right now either\.$/)
+  const closed = pool.pinnedUsageError(until).error
+  assert.equal(closed.resets_at, Math.floor(until / 1000))
+  assert.match(closed.message, /pinned.+No other Codex subscription has quota right now either\.$/)
   other.needsLogin = false
   other.week = { left: 0, renews: until }
   assert.match(pool.pinnedUsageError(until).error.message, /No other Codex subscription has quota right now either\.$/)
@@ -1018,6 +1270,106 @@ test("Pool.tick polls Codex accounts concurrently up to 4 and isolates per-accou
   assert.ok((failed.checkAfter ?? 0) > Date.now())
 })
 
+test("Pool.tick uses a depleted subscription again once the provider gives its quota back early", async t => {
+  const reset = Date.now() + 5 * 86400_000
+  let used = 100
+  const pool = new Pool(fixture(t), {}, async url => String(url).endsWith("/usage")
+    ? Response.json({ rate_limit: { primary_window: { used_percent: used, reset_at: Math.floor(reset / 1000), limit_window_seconds: 604800 } } })
+    : new Response("ok"))
+  pool.accounts.length = 1
+  const [account] = pool.accounts
+  const send = async () => (await pool.request("/v1/responses", new URLSearchParams(), new Headers(),
+    Buffer.from(JSON.stringify({ model: "test" })), AbortSignal.timeout(1000))).status
+  pool.usageLimit(undefined, account, reset)
+  await pool.tick()
+  assert.equal(account.blockedUntil, reset)
+  assert.equal(await send(), 429)
+
+  used = 0
+  account.checked = undefined
+  await pool.tick()
+  assert.equal(account.blockedUntil, 0)
+  assert.equal(await send(), 200)
+})
+
+test("an account whose usage shows quota while it refuses requests is not tried again after each reading", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() })
+  const reset = Date.now() + 5 * 86400_000
+  let refused = 0
+  const pool = new Pool(fixture(t), {}, async url => {
+    if (String(url).endsWith("/usage")) return Response.json({ rate_limit: {
+      primary_window: { used_percent: 20, reset_at: Date.now() / 1000 + 3600, limit_window_seconds: 18000 },
+      secondary_window: { used_percent: 50, reset_at: Date.now() / 1000 + 86400, limit_window_seconds: 604800 },
+    } })
+    refused++
+    return Response.json({ error: { type: "usage_limit_reached", resets_at: Math.floor(reset / 1000) } }, { status: 429 })
+  })
+  pool.accounts.length = 1
+  const [account] = pool.accounts
+  for (let minute = 0; minute < 60; minute += 5) {
+    // The report reads usage every 5 minutes, the pool every 15.
+    await pool.tick()
+    await pool.quota(account)
+    const reply = await pool.request("/v1/responses", new URLSearchParams(), new Headers(),
+      Buffer.from(JSON.stringify({ model: "test" })), AbortSignal.timeout(1000))
+    assert.equal(reply.status, 429)
+    await reply.text()
+    t.mock.timers.tick(5 * 60_000)
+  }
+  assert.ok(refused <= 2, `${refused} refused requests`)
+})
+
+test("a quota read keeps a pause that quota coming back does not end", async t => {
+  const reset = Date.now() + 5 * 86400_000
+  const spent = { left: 0, renews: reset }
+  let during = () => {}
+  let usage: object = week(Date.now() + 604800_000)
+  const pool = new Pool(fixture(t), {}, async () => {
+    during()
+    return Response.json(usage)
+  })
+  const [account, other] = pool.accounts
+  // A longer limit is reached while the read is in flight.
+  account.week = spent
+  pool.usageLimit(undefined, account, reset - 60_000)
+  during = () => pool.usageLimit(undefined, account, reset)
+  await pool.quota(account)
+  assert.equal(account.blockedUntil, reset)
+  assert.equal(account.usageBlockedUntil, reset)
+  during = () => {}
+
+  // The reply leaves out the window that was spent.
+  account.week = spent
+  usage = { rate_limit: null }
+  await pool.quota(account)
+  assert.equal(account.blockedUntil, reset)
+
+  // The account also waits for something else.
+  usage = week(Date.now() + 604800_000)
+  other.week = spent
+  pool.usageLimit(undefined, other, Date.now() + 60_000)
+  other.blockedUntil = reset
+  await pool.quota(other)
+  assert.equal(other.blockedUntil, reset)
+})
+
+test("a failed token renewal does not shorten a longer usage limit", async t => {
+  const reset = Date.now() + 5 * 86400_000
+  // The renewal happens before the request when the token expired, and after it when the provider refuses the token.
+  for (const expired of [true, false]) {
+    const pool = new Pool(fixture(t), { TELEPROXY_CODEX_CLIENT_ID: "test" }, async url => {
+      if (String(url).endsWith("/responses")) return new Response(null, { status: 401 })
+      pool.usageLimit(undefined, account, reset)
+      throw new Error("offline")
+    })
+    pool.accounts.length = 1
+    const [account] = pool.accounts
+    if (expired) account.credentials.expired = new Date(Date.now() - 1).toISOString()
+    await pool.request("/v1/responses", new URLSearchParams(), new Headers(), Buffer.from(JSON.stringify({ model: "test" })), AbortSignal.timeout(1000))
+    assert.equal(account.blockedUntil, reset)
+  }
+})
+
 test("Pool.tick proactively renews expiring OAuth tokens before quotaInterval elapses", async t => {
   const dir = fixture(t)
   const calls: string[] = []
@@ -1077,10 +1429,12 @@ test("429 failover overlaps limit-body draining with the retry while settling bl
 
 test("a failed chat retry stays handled while the 429 response drains", async t => {
   let calls = 0
+  let closing: NodeJS.Immediate | undefined
   const pool = new Pool(fixture(t), {}, async () => {
     if (++calls === 1) {
       const body = new ReadableStream({
-        start(controller) { setImmediate(() => controller.close()) },
+        start(controller) { closing = setImmediate(() => controller.close()) },
+        cancel() { clearImmediate(closing) },
       })
       return new Response(body, { status: 429, headers: { "content-type": "application/json" } })
     }
@@ -1091,6 +1445,57 @@ test("a failed chat retry stays handled while the 429 response drains", async t 
     AbortSignal.timeout(5000)), { name: "TruncatedStreamError" })
   assert.equal(calls, 2)
 })
+
+for (const [name, endpoint, extra] of [
+  ["a Responses stream", "/v1/responses", { stream: true }],
+  ["a chat stream", "/v1/chat/completions", { stream: true }],
+  ["a chat reply without streaming", "/v1/chat/completions", {}],
+] as const) {
+  test(`a 429 body that never ends does not hold back ${name}`, { timeout: 5000 }, async t => {
+    const created = 'data: {"type":"response.created","response":{"id":"resp_1","created_at":1,"model":"test"}}\n\n'
+    const completed = 'data: {"type":"response.output_text.delta","delta":"hi"}\n\ndata: {"type":"response.completed","response":{"id":"resp_1","created_at":1,"model":"test","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"hi"}]}],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}\n\n'
+    const held = "stream" in extra
+    let calls = 0
+    let limitClosed: Promise<unknown> | undefined
+    let winner: ServerResponse | undefined
+    const provider = createServer((req, res) => {
+      req.resume()
+      if (++calls % 2) {
+        limitClosed = once(res, "close")
+        res.writeHead(429, { "content-type": "application/json" }).write('{"error":')
+        return
+      }
+      winner = res
+      res.writeHead(200, { "content-type": "text/event-stream" }).write(created)
+      if (!held) res.end(completed)
+    })
+    provider.listen(0, "127.0.0.1")
+    await once(provider, "listening")
+    t.after(() => { provider.closeAllConnections(); provider.close() })
+    const http: typeof fetch = (_, init) => keepAliveFetch(`http://127.0.0.1:${(provider.address() as AddressInfo).port}`, init)
+    const body = Buffer.from(JSON.stringify(endpoint === "/v1/responses" ? { model: "test", input: "hello", ...extra }
+      : { model: "test", messages: [{ role: "user", content: "hello" }], ...extra }))
+    const sse = new Response(created + completed, { headers: { "content-type": "text/event-stream" } })
+    const expected = await (endpoint === "/v1/responses" ? sse : await chatReply(sse, held, false)).text()
+
+    for (const cancel of held ? [false, true] : [false]) {
+      const pool = new Pool(fixture(t), {}, http)
+      // No deadline ends the limited body: only the winning reply does.
+      const reply = await pool.request(endpoint, new URLSearchParams(), new Headers(), body, new AbortController().signal)
+      assert.equal(reply.status, 200)
+      if (cancel) {
+        const reader = reply.body!.getReader()
+        assert.equal((await reader.read()).done, false)
+        await reader.cancel()
+      } else {
+        if (held) winner!.end(completed)
+        assert.equal(await reply.text(), expected)
+      }
+      await limitClosed
+      assert.deepEqual(pool.accounts.map(account => account.busy), [0, 0])
+    }
+  })
+}
 
 test("parseRequestBody scans top-level fields without full decode and matches JSON.parse error semantics", async () => {
   const complex = Buffer.from(JSON.stringify({
@@ -1152,6 +1557,49 @@ test("parseRequestBody scans top-level fields without full decode and matches JS
     assert.ok(res instanceof Response, raw)
     assert.equal(res.status, 400)
     assert.equal((await res.json()).error.message, `Invalid previous response ID: "previous_response_id" must be a string or null, not ${type}.`)
+  }
+
+  // Aligned & unaligned buffers (byteOffset % 4 === 0..3) with valid escapes, UTF-8, and >64B strings across 16-byte SWAR lanes
+  const validLong = JSON.stringify({
+    input: [
+      "x".repeat(80) + 'quote\\"slash\\\\solidus/b\bf\fn\nr\rt\t' + "é中🚀".repeat(12) + "y".repeat(65),
+    ],
+    hex: "\u0041\u0000\uAbCd",
+    model: "gpt-5",
+    prompt_cache_key: "aligned-key",
+  })
+  const validLongBuf = Buffer.from(validLong)
+  for (let shift = 0; shift < 4; shift++) {
+    const carrier = Buffer.alloc(shift + validLongBuf.length)
+    validLongBuf.copy(carrier, shift)
+    const slice = carrier.subarray(shift)
+    const res = parseRequestBody(slice, false)
+    assert.ok(!(res instanceof Response), `shift=${shift}`)
+    assert.deepEqual(res.payload, { model: "gpt-5", prompt_cache_key: "aligned-key", previous_response_id: undefined })
+  }
+
+  // Invalid escapes, truncated \uXXXX, and unescaped control chars across all 16 SWAR lane offsets
+  for (let pad = 0; pad < 20; pad++) {
+    const prefix = "a".repeat(pad)
+    for (const bad of [
+      `{"model":"x","s":"${prefix}\\a"}`,
+      `{"model":"x","s":"${prefix}\\x41"}`,
+      `{"model":"x","s":"${prefix}\\u123"}`,
+      `{"model":"x","s":"${prefix}\\u123g"}`,
+      `{"model":"x","s":"${prefix}\\u1234`,
+      `{"model":"x","s":"${prefix}\\u12`,
+      `{"model":"x","s":"${prefix}\\`,
+      `{"model":"x","s":"${prefix}\x00tail"}`,
+      `{"model":"x","s":"${prefix}\x09tail"}`,
+      `{"model":"x","s":"${prefix}\x1ftail"}`,
+    ]) {
+      const buf = Buffer.alloc(1 + Buffer.byteLength(bad))
+      Buffer.from(bad).copy(buf, 1)
+      const res = parseRequestBody(buf.subarray(1), false)
+      assert.ok(res instanceof Response, `expected 400 for pad=${pad} raw=${JSON.stringify(bad)}`)
+      assert.equal(res.status, 400)
+      assert.equal((await res.json()).error.message, "Invalid JSON: the request body is not valid JSON. Send one JSON object.")
+    }
   }
 })
 
@@ -1223,6 +1671,153 @@ test("Pool.quota coalesces concurrent usage calls and retains Codex plan and res
   // Next call after completion starts a fresh fetch
   await pool.quota(account)
   assert.equal(calls, 2)
+})
+
+function hold() {
+  let resolve!: () => void
+  return { promise: new Promise<void>(done => { resolve = done }), resolve }
+}
+
+test("Pool.quota shares concurrent credit reads per sign-in and never shares a redemption", async t => {
+  const credits = "rate-limit-reset-credits"
+  const sent: string[] = []
+  let gate = hold()
+  let status = 200
+  const pool = new Pool(fixture(t), { TELEPROXY_ALLOW_RESETS: "1" }, async (url, init) => {
+    const token = new Headers(init?.headers).get("authorization")!.replace("Bearer ", "")
+    sent.push(`${init?.method} ${String(url).split("/wham/")[1]} ${token}`)
+    const call = sent.length
+    await gate.promise
+    return Response.json({ call, token, body: init?.body ?? null }, { status })
+  })
+  const [b, c] = pool.accounts
+  const settle = async <T>(reads: Promise<T>[]) => {
+    const pending = Promise.allSettled(reads)
+    gate.resolve()
+    const results = await pending
+    gate = hold()
+    return results.map(r => r.status === "fulfilled" ? r.value : (r.reason as Error).message)
+  }
+  const many = (account = b) => Array.from({ length: 50 }, () => pool.quota(account, credits))
+
+  // Each subscription sends one request, and a usage read does not stand in for a credit read.
+  const shared = await settle([...many(b), ...many(c), pool.quota(b)])
+  assert.deepEqual([...sent].sort(), [`GET ${credits} private-b`, `GET ${credits} private-c`, "GET usage private-b"])
+  assert.equal(new Set(shared.slice(0, 50)).size, 1)
+  assert.equal(new Set(shared.slice(50, 100)).size, 1)
+  assert.deepEqual([shared[0], shared[50]].map(r => (r as { token: string }).token), ["private-b", "private-c"])
+
+  // A finished read is not reused, and a failed one leaves nothing behind.
+  sent.length = 0
+  status = 503
+  assert.deepEqual(await settle(many()), Array(50).fill("Quota unavailable"))
+  assert.equal(sent.length, 1)
+  status = 200
+  assert.equal((await settle([pool.quota(b, credits)]) as { token: string }[])[0].token, "private-b")
+  assert.equal(sent.length, 2)
+
+  // A new sign-in during a read gets its own answer, and the older read finishing does not drop the newer one.
+  sent.length = 0
+  const old = gate
+  const before = pool.quota(b, credits)
+  while (sent.length < 1) await sleep(1)
+  b.credentials = { ...b.credentials, access_token: "private-b2" }
+  gate = hold()
+  const after = pool.quota(b, credits)
+  while (sent.length < 2) await sleep(1)
+  old.resolve()
+  assert.equal((await before as { token: string }).token, "private-b")
+  const [first, second] = await settle([after, pool.quota(b, credits)])
+  assert.equal(first, second)
+  assert.equal((first as { token: string }).token, "private-b2")
+  assert.equal(sent.length, 2)
+
+  // Redemptions are all sent, also with the same request ID and beside a credit read.
+  sent.length = 0
+  const consume = credits + "/consume"
+  const redeemed = await settle([pool.quota(b, credits), ...["1", "1", "2"].map(id => pool.quota(b, consume, id))])
+  assert.deepEqual([...sent].sort(), [`GET ${credits} private-b2`, ...Array(3).fill(`POST ${consume} private-b2`)])
+  assert.deepEqual(redeemed.slice(1).map(r => JSON.parse((r as { body: string }).body).redeem_request_id), ["1", "1", "2"])
+})
+
+test("credit reads share renewed credentials until a successful redemption", async t => {
+  const credits = "rate-limit-reset-credits"
+  const started = hold()
+  const before = hold()
+  const after = hold()
+  let reads = 0
+  const pool = new Pool(fixture(t), { TELEPROXY_ALLOW_RESETS: "1", TELEPROXY_CODEX_CLIENT_ID: "client" }, async (url, init) => {
+    if (String(url).endsWith("/oauth/token")) return Response.json({ access_token: "renewed", expires_in: 3600 })
+    if (init?.method === "POST") return Response.json({ outcome: "reset" })
+    const call = ++reads
+    started.resolve()
+    await (call === 1 ? before : after).promise
+    return Response.json({ call })
+  })
+  const [account] = pool.accounts
+  account.credentials.expired = new Date(0).toISOString()
+  const read = () => pool.quota(account, credits)
+  const first = read()
+  await started.promise
+  const joined = read()
+  await pool.quota(account, credits + "/consume", "1")
+  assert.equal(reads, 1)
+
+  const current = read()
+  before.resolve()
+  assert.deepEqual(await first, { call: 1 })
+  assert.equal(await joined, await first)
+  const latest = read()
+  after.resolve()
+  assert.deepEqual(await current, { call: 2 })
+  assert.equal(await latest, await current)
+  assert.equal(reads, 2)
+})
+
+test("failed quota checks and renewals close their sockets and keep their errors", async t => {
+  const sockets = new Set<unknown>()
+  let opened = 0
+  let status = 503
+  // The body never ends, so only the client can close the socket.
+  const server = createServer((_req, res) => { res.writeHead(status, { "retry-after": "120" }).write("error") })
+  server.on("connection", socket => {
+    opened++
+    sockets.add(socket)
+    socket.on("close", () => sockets.delete(socket))
+  })
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  const local: typeof fetch = (_url, init) => keepAliveFetch(origin, init)
+  const released = async (count: number) => {
+    const deadline = Date.now() + 2000
+    while (sockets.size && Date.now() < deadline) await sleep(5)
+    assert.equal(sockets.size, 0)
+    assert.equal(opened, count)
+    opened = 0
+  }
+
+  const env = { TELEPROXY_CODEX_CLIENT_ID: "test" }
+  const pool = new Pool(fixture(t), env, local)
+  const [b, c] = pool.accounts
+  for (const operation of ["usage", "rate-limit-reset-credits"]) {
+    await Promise.all(Array.from({ length: 10 }, () =>
+      assert.rejects(pool.quota({ ...b, credentials: { ...b.credentials } }, operation), { message: "Quota unavailable" })))
+    await released(10)
+  }
+  status = 429
+  await assert.rejects(pool.quota(b), { message: "Quota unavailable" })
+  assert.ok(b.checkAfter! > Date.now() + 100_000)
+  await released(1)
+
+  for (const [code, needsLogin] of [[503, undefined], [403, true]] as const) {
+    status = code
+    const expired = { ...c, expiresAt: 0, expiresAtRaw: undefined, credentials: { ...c.credentials, expired: new Date(1000).toISOString() } }
+    await assert.rejects(fresh(expired as typeof c, env, local), { message: "Provider refused renewal" })
+    assert.equal(expired.needsLogin, needsLogin)
+    await released(1)
+  }
 })
 
 test("high HTTP turn-state volume never evicts live WebSocket session affinity", async t => {
@@ -1305,6 +1900,46 @@ test("chatReply handles streaming/non-streaming tool calls, usage, and truncatio
   await assert.rejects(chatReply(new Response('data: {"type":"response.failed","response":{"error":{"message":"boom"}}}\n\n', {
     headers: { "content-type": "text/event-stream" },
   }), false, false), /Missing completion/)
+
+  // Streaming prefilter skips reasoning deltas and .done snapshots (including chunks with only skipped events),
+  // while still parsing events when the `event:` line is omitted
+  const skippedChunk = [
+    'event: response.reasoning_summary_part.added\ndata: {"type":"response.reasoning_summary_part.added","part":{"text":""}}\n\n',
+    'event: response.reasoning_summary_text.delta\ndata: {"type":"response.reasoning_summary_text.delta","delta":"thinking..."}\n\n',
+    'event: response.reasoning_text.delta\ndata: {not even valid json because prefiltered}\n\n',
+    'event: response.output_text.done\ndata: {"type":"response.output_text.done","text":"hello world"}\n\n',
+    'event: response.content_part.done\ndata: {"type":"response.content_part.done"}\n\n',
+    'event: response.output_item.done\ndata: {"type":"response.output_item.done"}\n\n',
+  ].join("")
+  const mixedChunks = [
+    'data: {"type":"response.created","response":{"id":"resp_mix","created_at":99,"model":"gpt-5"}}\n\n',
+    skippedChunk,
+    'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"hello "}\n\n',
+    skippedChunk,
+    'data: {"type":"response.output_text.delta","delta":"world"}\n\n',
+    'data: {"type":"response.completed","response":{"id":"resp_mix","created_at":99,"model":"gpt-5","output":[{"type":"message","content":[{"type":"output_text","text":"hello world"}]}]}}\n\n',
+  ]
+  const mixedStream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const c of mixedChunks) controller.enqueue(Buffer.from(c))
+      controller.close()
+    },
+  })
+  const mixedReply = await chatReply(new Response(mixedStream, { headers: { "content-type": "text/event-stream" } }), true, false)
+  const mixedText = await mixedReply.text()
+  assert.ok(mixedText.endsWith("data: [DONE]\n\n"))
+  const mixedFrames = mixedText.trim().split("\n\n").slice(0, -1).map(block => JSON.parse(block.slice(6)))
+  assert.equal(mixedFrames.length, 4)
+  assert.equal(mixedFrames[0].choices[0].delta.role, "assistant")
+  assert.equal(mixedFrames[1].choices[0].delta.content, "hello ")
+  assert.equal(mixedFrames[2].choices[0].delta.content, "world")
+  assert.equal(mixedFrames[3].choices[0].finish_reason, "stop")
+
+  // Omitted `event:` error frame still fails the stream
+  const omittedErr = await chatReply(new Response('data: {"type":"error","error":{"message":"bad"}}\n\n', {
+    headers: { "content-type": "text/event-stream" },
+  }), true, false)
+  await assert.rejects(omittedErr.text(), /Chat generation failed/)
 })
 
 test("streaming passthrough tracks bytes, enforces 413 on Content-Length and chunked overflow, and reuses keep-alive sockets", async t => {
@@ -1397,22 +2032,95 @@ test("streaming passthrough tracks bytes, enforces 413 on Content-Length and chu
   assert.equal(chunkedStatus, 413)
 })
 
-test("queued keepAliveFetch aborts while all sockets are occupied", async t => {
+test("keepAliveFetch aborts before its request has a socket", async t => {
   const upstream = createServer((_req, res) => res.flushHeaders())
   upstream.listen(0, "127.0.0.1")
   await once(upstream, "listening")
   t.after(() => { upstream.closeAllConnections(); upstream.close() })
-  const url = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`
-  const active = await Promise.all(Array.from({ length: 64 }, () => keepAliveFetch(url)))
   const controller = new AbortController()
-  const queued = keepAliveFetch(url, { signal: controller.signal })
+  const pending = keepAliveFetch(`http://127.0.0.1:${(upstream.address() as AddressInfo).port}`, { signal: controller.signal })
   controller.abort()
   const result = await Promise.race([
-    queued.catch(error => error),
-    new Promise(resolve => setImmediate(() => resolve("still queued"))),
+    pending.catch(error => error),
+    new Promise(resolve => setImmediate(() => resolve("still pending"))),
   ])
-  await Promise.all(active.map(response => response.body?.cancel()))
   assert.equal(result, controller.signal.reason)
+})
+
+test("100 replies held open at once all start without waiting for each other", { timeout: 30_000 }, async t => {
+  const held: ServerResponse[] = []
+  const upstream = createServer((req, res) => {
+    req.resume()
+    res.writeHead(200, { "content-type": "text/event-stream" })
+    res.write(": open\n\n")
+    held.push(res)
+  })
+  upstream.listen(0, "127.0.0.1")
+  await once(upstream, "listening")
+  t.after(() => { upstream.closeAllConnections(); upstream.close() })
+  const clientToken = "k".repeat(48)
+  const server = createTeleproxy(loadConfig({
+    TELEPROXY_PORT: "0", TELEPROXY_CLIENT_TOKEN: clientToken, TELEPROXY_UPSTREAM_KEY: "u".repeat(48), TELEPROXY_TIMEOUT_MS: "5000",
+    TELEPROXY_UPSTREAM_URL: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`,
+  }), () => {})
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/responses`
+  // No reply ends before all 100 have started, so a queued request can only end in a 504.
+  const replies = await Promise.all(Array.from({ length: 100 }, () => fetch(url, {
+    method: "POST", headers: { authorization: `Bearer ${clientToken}`, "content-type": "application/json" },
+    body: JSON.stringify({ model: "test", stream: true, input: "hi" }),
+  })))
+  assert.deepEqual(replies.filter(reply => reply.status !== 200).map(reply => reply.status), [])
+  assert.equal(held.length, 100)
+  for (const res of held) res.end()
+  await Promise.all(replies.map(reply => reply.text()))
+})
+
+test("the idle timeout closes unused upstream sockets and leaves a slow reply alone", { timeout: 30_000 }, async t => {
+  const idle = 100
+  const upstream = createServer(async (req, res) => {
+    req.resume()
+    if (req.url === "/slow") {
+      // Silent for longer than the idle timeout, both before the headers and between chunks.
+      await sleep(idle * 4)
+      res.write("a")
+      await sleep(idle * 4)
+      res.write("b")
+      await sleep(idle * 4)
+    }
+    res.end("c")
+  })
+  upstream.keepAliveTimeout = 0
+  const closed: Promise<unknown>[] = []
+  upstream.on("connection", socket => closed.push(once(socket, "close")))
+  upstream.listen(0, "127.0.0.1")
+  await once(upstream, "listening")
+  t.after(() => { upstream.closeAllConnections(); upstream.close() })
+  const url = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`
+
+  // The agent is private to pool.ts, so take it from the request it sends and shorten its timeout.
+  let agent: Agent | undefined
+  const onRequest = (message: unknown) => { agent = (message as { request: { agent: Agent } }).request.agent }
+  subscribe("http.client.request.start", onRequest)
+  t.after(() => unsubscribe("http.client.request.start", onRequest))
+  const probe = await keepAliveFetch(url)
+  await probe.text()
+  assert.ok(agent)
+  const { options } = agent as Agent & { options: AgentOptions }
+  assert.equal(options.timeout, 60_000)
+  agent.destroy()
+  await closed[0]
+  options.timeout = idle
+  t.after(() => { options.timeout = 60_000 })
+
+  assert.equal(await (await keepAliveFetch(url + "/slow")).text(), "abc")
+  assert.equal(closed.length, 2)
+  // Nothing on the server closes this socket: only the idle timeout can.
+  await closed[1]
+  assert.equal(await (await keepAliveFetch(url)).text(), "c")
+  assert.equal(closed.length, 3)
 })
 
 test("keepAliveFetch decodes compressed upstream bodies", async t => {
@@ -1536,6 +2244,51 @@ test("Codex callers that say they are automated drain the tail, and the actor ne
   for (const headers of received) assert.equal(headers.get("whoacted-actor"), null)
 })
 
+test("confirmed Codex cancellation drains a started turn and isolates its continuation", async t => {
+  const model = "gpt-6.3-astra"
+  const sent: string[] = []
+  const pool = new Pool(fixture(t), {}, async (_, init) => {
+    assert.equal(JSON.parse(String(Buffer.from(init?.body as Uint8Array))).model, model)
+    sent.push(new Headers(init?.headers).get("chatgpt-account-id")!)
+    return new Response("data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } })
+  })
+  const [owner, other] = pool.accounts
+  const headers = new Headers({ session_id: "started" })
+  pool.acceptWebSocket(headers, "original", owner)
+  const post = (headers: Headers) => pool.request("/v1/responses", new URLSearchParams(), headers,
+    Buffer.from(JSON.stringify({ model })), AbortSignal.timeout(1000))
+  const started = await post(headers)
+  assert.equal(owner.busy, 1)
+  owner.credentials.cancelledSubscriptionEndsAt = new Date(Date.now() - 1).toISOString()
+  assert.equal(await pool.select({ model }, headers), undefined)
+  assert.equal(await (await post(new Headers())).text(), "data: [DONE]\n\n")
+  assert.equal(await started.text(), "data: [DONE]\n\n")
+  assert.equal(owner.busy, 0)
+  const auth = await manage(pool, "/auth-files", {})
+  assert.ok("files" in auth && auth.files && "disabled" in auth.files[0] && auth.files[0].disabled)
+  await assert.rejects(pool.quota(owner), /subscription has ended/)
+  headers.set("x-codex-turn-state", "original")
+  const stopped = await post(headers)
+  assert.equal(stopped.status, 503)
+  assert.match((await stopped.json()).error.message, /subscription has ended/i)
+  assert.deepEqual(sent, [owner.credentials.account_id, other.credentials.account_id])
+})
+
+test("a cancelled Codex subscription cannot rescue a limited session or mask its reset", async t => {
+  const pool = new Pool(fixture(t), {})
+  const [owner, ended] = pool.accounts
+  const now = Date.now()
+  const reset = now + 3600_000
+  const model = "gpt-6.3-astra"
+  ended.checked = now
+  ended.week = { left: 93, renews: reset }
+  ended.credentials.cancelledSubscriptionEndsAt = new Date(now).toISOString()
+  pool.usageLimit(new Headers({ session_id: "limited" }), owner, reset)
+  assert.equal(pool.recoverCodex({ sessionId: "limited", failedAt: new Date(now).toISOString(), model }), false)
+  assert.equal(await pool.select({ model }, new Headers()), undefined)
+  assert.equal(pool.depletedUntil({ model }, new Headers()), reset)
+})
+
 test("Codex loads confirmed cancellation dates separately from token expiry", async t => {
   const dir = fixture(t)
   const path = join(dir, "codex-c.json")
@@ -1565,4 +2318,198 @@ test("a keyed retry avoids the reserve and charges the replacement", async t => 
   const excluded = new Set([first.id])
   assert.equal((await pick("key", excluded))?.id, replacement.id)
   assert.equal((await pick("next", excluded))?.id, tail.id)
+})
+
+test("chatReply uses data.type for generic SSE messages", async () => {
+  for (const prefix of ["", "event: message\n"]) {
+    const body = [
+      { type: "response.created", response: { id: "r", created_at: 1, model: "m" } },
+      { type: "response.output_text.delta", delta: "hello" },
+      { type: "response.completed", response: { output: [] } },
+    ].map(event => prefix + "data: " + JSON.stringify(event) + "\n\n").join("")
+    const text = await (await chatReply(new Response(body), true, false)).text()
+    assert.ok(text.includes('"content":"hello"'))
+    assert.ok(text.endsWith("data: [DONE]\n\n"))
+  }
+})
+
+test("chatReply SSE fast paths handle split response.compl|eted, \\u0072esponse.completed, and malformed or anomalous deltas", async () => {
+  const nodeSse = (chunks: string[]) => createNodeStreamResponse(
+    Readable.from(chunks.map(c => Buffer.from(c, "utf8"))),
+    { status: 200, headers: { "content-type": "text/event-stream" } },
+  )
+
+  // 1. Non-streaming nodeMeta pre-filter catches split `response.compl|eted` even when JSON omits `type`.
+  const filler = Array.from({ length: 20 }, (_, i) =>
+    `event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"tok${i}"}\n\n`,
+  ).join("")
+  const splitCompleted = await chatReply(nodeSse([
+    'event: response.created\ndata: {"type":"response.created","response":{"id":"r-split","created_at":1,"model":"gpt-5"}}\n\n',
+    filler,
+    "event: response.compl",
+    'eted\ndata: {"response":{"id":"r-split","created_at":1,"model":"gpt-5","output":[{"type":"message","content":[{"type":"output_text","text":"split-ok"}]}]}}\n\n',
+  ]), false, false)
+  assert.equal((await splitCompleted.json()).choices[0].message.content, "split-ok")
+
+  // 2. Non-streaming nodeMeta pre-filter catches `\u0072esponse.completed` (including split `\` | `u0072...`).
+  const escapedCompleted = await chatReply(nodeSse([
+    filler,
+    'data: {"type":"\\',
+    'u0072esponse.completed","response":{"id":"r-esc","created_at":1,"model":"gpt-5","output":[{"type":"message","content":[{"type":"output_text","text":"esc-ok"}]}]}}\n\n',
+  ]), false, false)
+  assert.equal((await escapedCompleted.json()).choices[0].message.content, "esc-ok")
+
+  // 3. Non-streaming nodeMeta pre-filter still catches truncated stream at EOF without terminal markers.
+  await assert.rejects(
+    chatReply(nodeSse([filler, 'data: {"type":"response.output_text.delta","delta":"cut']), false, false),
+    TruncatedStreamError,
+  )
+
+  // 4. Streaming fast path handles canonical text & refusal deltas with escapes, empty arrays, and UTF-8.
+  const canonicalText = await (await chatReply(nodeSse([
+    'event: response.created\ndata: {"type":"response.created","response":{"id":"r-fast","created_at":2,"model":"gpt-5"}}\n\n',
+    'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","sequence_number":1,"item_id":"i1","output_index":0,"content_index":0,"delta":"hi \\"world\\"\\ncafé 🚀","logprobs":[]}\n\n',
+    'event: response.refusal.delta\ndata: {"type":"response.refusal.delta","delta":"no\\tway"}\n\n',
+    // Anomalous valid deltas: escaped slash `\/`, `\u0041`, and duplicate `"delta"` must fall back cleanly.
+    'data: {"type":"response.output_text.delta","delta":"a\\/b"}\n\n',
+    'data: {"type":"response.output_text.delta","delta":"\\u0041"}\n\n',
+    'data: {"type":"response.output_text.delta","delta":"first","delta":"second"}\n\n',
+    'event: response.completed\ndata: {"type":"response.completed","response":{"id":"r-fast","created_at":2,"model":"gpt-5","output":[]}}\n\n',
+  ]), true, false)).text()
+  const frames = canonicalText.trim().split("\n\n").slice(0, -1).map(block => JSON.parse(block.slice(6)))
+  assert.deepEqual(
+    frames.map(f => f.choices[0].delta),
+    [
+      { role: "assistant", content: "" },
+      { content: 'hi "world"\ncafé 🚀' },
+      { refusal: "no\tway" },
+      { content: "a/b" },
+      { content: "A" },
+      { content: "second" },
+      {},
+    ],
+  )
+
+  // 5. Malformed delta JSON MUST still throw SyntaxError (never emitted by fast path).
+  for (const badDelta of [
+    '{"type":"response.output_text.delta","delta":"ok", INVALID}',
+    '{"type":"response.output_text.delta","delta":"ok",}',
+    '{"type":"response.output_text.delta","delta":"ok"} trailing',
+    '{"type":"response.output_text.delta","delta":"bad\x01ctrl"}',
+    '{"type":"response.output_text.delta","delta":"ok","output_index":01}',
+  ]) {
+    const res = await chatReply(nodeSse([
+      'data: {"type":"response.created","response":{"id":"r-bad","created_at":1,"model":"gpt-5"}}\n\n',
+      `data: ${badDelta}\n\n`,
+    ]), true, false)
+    await assert.rejects(res.text(), SyntaxError, `expected SyntaxError for ${badDelta}`)
+  }
+
+  // 6. Duplicate `"type":"error"` after `"type":"response.output_text.delta"` must fall back and fail the stream.
+  const dupTypeRes = await chatReply(nodeSse([
+    'data: {"type":"response.created","response":{"id":"r-dup","created_at":1,"model":"gpt-5"}}\n\n',
+    'data: {"type":"response.output_text.delta","delta":"hi","type":"error"}\n\n',
+  ]), true, false)
+  await assert.rejects(dupTypeRes.text(), /Chat generation failed/)
+})
+
+test("Pool.select skips subscriptionEnds for pinned owners, applies new subscriptions.json for unpinned, and invalidates cached cancelledSubscriptionEndsAt", async t => {
+  const dir = fixture(t)
+  const day = 86_400_000
+  const now = Date.now()
+  // Add localName to both accounts so subscriptions.json applies.
+  for (const name of ["b", "c"]) {
+    const path = join(dir, `codex-${name}.json`)
+    const record = JSON.parse(readFileSync(path, "utf8"))
+    writeFileSync(path, JSON.stringify({ ...record, localName: name }), { mode: 0o600 })
+  }
+
+  // Absent subscriptions.json returns a shared empty Map instance.
+  const empty1 = subscriptionEnds(dir, now)
+  const empty2 = subscriptionEnds(dir, now)
+  assert.equal(empty1.size, 0)
+  assert.strictEqual(empty1, empty2)
+
+  const pool = new Pool(dir, {}, async () => new Response("ok"))
+  const [b, c] = pool.accounts
+  b.week = { left: 80, renews: now + 2 * day }
+  c.week = { left: 60, renews: now + 5 * day }
+
+  // Pin turn-state to b and write a new subscriptions.json that would otherwise favor c.
+  pool.bindTurnState("turn-pinned-b", b)
+  setSubscriptionEnd(dir, "codex:c", now + day)
+
+  // Pinned select returns b directly and skips applySubscriptionEnds (c.endsAt remains undefined).
+  const pinnedPick = await pool.select({}, new Headers({ "x-codex-turn-state": "turn-pinned-b" }))
+  assert.equal(pinnedPick?.id, b.id)
+  assert.equal(c.endsAt, undefined)
+
+  // Unpinned select picks up the new subscriptions.json and chooses c (earlier deadline).
+  const unpinnedPick = await pool.select({}, new Headers())
+  assert.equal(unpinnedPick?.id, c.id)
+  assert.ok(typeof c.endsAt === "number" && c.endsAt > now)
+
+  // Updating cancelledSubscriptionEndsAt on b invalidates the cached timestamp and shifts unpinned selection to b.
+  b.credentials.cancelledSubscriptionEndsAt = new Date(now + 6 * 3600_000).toISOString()
+  const updatedPick = await pool.select({}, new Headers())
+  assert.equal(updatedPick?.id, b.id)
+  assert.equal(b.endsAt, Date.parse(b.credentials.cancelledSubscriptionEndsAt))
+
+  // Pool.request reuses #webSocketOwner lookup for websocket-pinned sessions.
+  pool.acceptWebSocket(new Headers({ session_id: "ws-sess-1" }), undefined, c)
+  const res = await pool.request(
+    "/v1/responses",
+    new URLSearchParams(),
+    new Headers({ session_id: "ws-sess-1" }),
+    Buffer.from(JSON.stringify({ model: "test" })),
+    AbortSignal.timeout(1000),
+  )
+  assert.equal(res.status, 200)
+})
+
+test("an open WebSocket drains the current response but refuses another turn after cancellation", { timeout: 5000 }, async t => {
+  const dir = fixture(t)
+  const pool = new Pool(dir, {})
+  const owner = pool.accounts[0]
+  pool.acceptWebSocket(new Headers({ session_id: "live" }), undefined, owner)
+  const provider = createServer()
+  const received: Buffer[] = []
+  provider.on("upgrade", (_, peer) => {
+    t.after(() => { peer.destroy() })
+    peer.write("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n")
+    peer.on("data", chunk => {
+      received.push(chunk)
+      if (received.length === 1) {
+        owner.credentials.cancelledSubscriptionEndsAt = new Date(0).toISOString()
+        const done = Buffer.from('{"type":"response.completed"}')
+        peer.write(Buffer.concat([Buffer.from([0x81, done.length]), done]))
+      } else peer.end()
+    })
+    peer.on("end", () => peer.destroy())
+  })
+  provider.listen(0, "127.0.0.1")
+  await once(provider, "listening")
+  t.after(() => { provider.close() })
+  const upstream = pool.upstream.bind(pool)
+  pool.upstream = (...args) => ({ ...upstream(...args), target: new URL(`http://127.0.0.1:${(provider.address() as AddressInfo).port}`) })
+  const config = loadConfig({ TELEPROXY_CLIENT_TOKEN: "client".repeat(8), TELEPROXY_POOL_DIR: dir })
+  config.pool = pool
+  const server = createTeleproxy(config, () => {})
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  t.after(() => { server.close() })
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/responses`
+  const req = request(url, { headers: { "x-api-key": config.clientToken, session_id: "live", connection: "Upgrade",
+    upgrade: "websocket", "sec-websocket-version": "13", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" } })
+  req.end()
+  const [, socket] = await once(req, "upgrade")
+  t.after(() => { socket.destroy() })
+  const create = Buffer.from('{"type":"response.create"}')
+  const turn = Buffer.concat([Buffer.from([0x81, 0x80 | create.length, 0, 0, 0, 0]), create])
+  socket.write(turn)
+  const [response] = await once(socket, "data")
+  assert.match(response.toString(), /response.completed/)
+  socket.write(turn)
+  await once(socket, "end")
+  assert.deepEqual(Buffer.concat(received), turn)
 })

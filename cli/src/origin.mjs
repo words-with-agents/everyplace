@@ -5,3 +5,6 @@ export const HOSTED_ORIGIN = "https://everyplace.dev"
 export const isHostedOrigin = (origin) => origin === HOSTED_ORIGIN
 
 export const pairingOrigin = (server) => new URL(server).origin
+
+/** The CLI run straight from a server's archive, for a computer that has not installed it. */
+export const npxCli = (server) => `npx --yes --allow-remote=root --package=${server}/everyplace.tgz everyplace`

@@ -95,7 +95,59 @@ describe("request", () => {
     assert.deepEqual((translate("77u/YQ==").messages as Payload[])[0]!.content, [
       { type: "document", source: { type: "text", media_type: "text/plain", data: "a" } },
     ])
-    assert.throws(() => translate("YQ==!"), { name: "InvalidCharacterError" })
+    // Multi-byte UTF-8 (accented, CJK, emoji) with leading BOM stripped and interior BOM preserved.
+    const multiByte = "\uFEFFcafé 東京 🚀\uFEFFtail"
+    const encodedMulti = Buffer.from(multiByte, "utf8").toString("base64")
+    assert.deepEqual((translate(encodedMulti).messages as Payload[])[0]!.content, [
+      { type: "document", source: { type: "text", media_type: "text/plain", data: "café 東京 🚀\uFEFFtail" } },
+    ])
+    assert.deepEqual((translate("").messages as Payload[])[0]!.content, [
+      { type: "document", source: { type: "text", media_type: "text/plain", data: "" } },
+    ])
+    for (const invalid of ["YQ==!", "a", "@@@@", "YWJjZA="]) {
+      assert.throws(() => translate(invalid), { name: "InvalidCharacterError" })
+    }
+  })
+
+  it("handles parseDataUrl edge cases including parameters, commas, newlines and 10 MB payloads", () => {
+    const imageReq = (imageUrl: string) => request({
+      max_output_tokens: 10,
+      input: [{ role: "user", content: [{ type: "input_image", image_url: imageUrl }] }],
+    })
+
+    // Reject extra parameters, commas in media type, empty media type, uppercase scheme
+    for (const bad of [
+      "data:image/png;charset=utf-8;base64,AAAA",
+      "data:image/png,extra;base64,AAAA",
+      "data:;base64,AAAA",
+      "DATA:image/png;base64,AAAA",
+      "data:image/png;notbase64,AAAA",
+    ]) {
+      assert.throws(() => imageReq(bad), unsupported("input.0.content.0.image_url"), `expected rejection for ${bad}`)
+    }
+
+    // Uppercase media type normalized to lowercase
+    assert.deepEqual((imageReq("data:IMAGE/PNG;base64,AAAA").messages as Payload[])[0]!.content, [
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } },
+    ])
+
+    // Empty data payload
+    assert.deepEqual((imageReq("data:image/png;base64,").messages as Payload[])[0]!.content, [
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "" } },
+    ])
+
+    // Newlines and repeated ";base64," inside payload preserved verbatim
+    assert.deepEqual((imageReq("data:image/png;base64,AA\nBB\r\nCC;base64,DD").messages as Payload[])[0]!.content, [
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "AA\nBB\r\nCC;base64,DD" } },
+    ])
+
+    // Large 10 MB base64 image payload
+    const largeData = "A".repeat(10 * 1024 * 1024)
+    const largeOut = imageReq(`data:image/webp;base64,${largeData}`)
+    const content = (largeOut.messages as Payload[])[0]!.content as Payload[]
+    const source = content[0]!.source as Payload
+    assert.equal(source.media_type, "image/webp")
+    assert.equal(source.data, largeData)
   })
 
   it("translates images and files", () => {
@@ -196,6 +248,37 @@ describe("request", () => {
     assert.deepEqual(ids(next).slice(0, 2), ids(first))
     assert.throws(() => request({ max_output_tokens: 10, input: [{ type: "function_call_output", call_id: "nope", output: "x" }] }), unsupported("input.0.call_id"))
     assert.throws(() => request({ max_output_tokens: 10, input: [{ type: "function_call", call_id: "c", name: "f", arguments: "{bad" }] }), unsupported("input.0.arguments"))
+  })
+
+  it("resolves 2,000 colliding call ids while skipping pre-existing explicit suffixed ids", () => {
+    const input: Payload[] = [
+      { type: "function_call", call_id: "call_a_2", name: "Read", arguments: "{}" },
+      { type: "function_call", call_id: "call_a_3", name: "Read", arguments: "{}" },
+      { type: "function_call", call_id: "call_a_5", name: "Read", arguments: "{}" },
+    ]
+    const rawIds: string[] = []
+    for (let i = 0; i < 2000; i++) {
+      const id = `call${String.fromCodePoint(0x0100 + i)}a`
+      rawIds.push(id)
+      input.push({ type: "function_call", call_id: id, name: "Read", arguments: "{}" })
+    }
+    input.push(
+      { type: "function_call_output", call_id: rawIds[0]!, output: "first" },
+      { type: "function_call_output", call_id: rawIds[1]!, output: "second" },
+      { type: "function_call_output", call_id: rawIds[2]!, output: "third" },
+      { type: "function_call_output", call_id: rawIds[1999]!, output: "last" },
+    )
+    const out = request({ max_output_tokens: 10, input })
+    const turns = Array.isArray(out.messages) ? out.messages : []
+    const toolUses = Array.isArray(turns[0]?.content) ? turns[0].content : []
+    const assigned = toolUses.map((block: Payload) => block.id)
+
+    const expected = ["call_a_2", "call_a_3", "call_a_5", "call_a", "call_a_4", "call_a_6"]
+    for (let n = 7; expected.length < 2003; n++) expected.push(`call_a_${n}`)
+    assert.deepEqual(assigned, expected)
+
+    const results = Array.isArray(turns[1]?.content) ? turns[1].content : []
+    assert.deepEqual(results.map((block: Payload) => block.tool_use_id), ["call_a", "call_a_4", "call_a_6", "call_a_2003"])
   })
 
   // Ported: RedactedReasoningItemRestoresRedactedThinking, EmptyRedactedReasoningItemIsDropped.

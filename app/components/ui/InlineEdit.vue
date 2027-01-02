@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, useId, useTemplateRef, watch } from "vue"
 import { useInlineEdit } from "vite-hub/ui/headless"
-import { shake } from "vite-hub/ui/motion/core"
 
 const props = withDefaults(defineProps<{
   modelValue?: string
@@ -82,7 +81,12 @@ watch(draft, () => void nextTick(fit))
 async function commit() {
   if (composing.value) return false
   const ok = await edit.commit()
-  if (!ok && field.value && (status.value === "invalid" || status.value === "error")) shake(field.value)
+  if (!import.meta.server && !ok && field.value && (status.value === "invalid" || status.value === "error")) {
+    const target = field.value
+    void import("vite-hub/ui/motion/core").then(({ shake }) => {
+      if (!unmounting && target === field.value) shake(target)
+    }).catch(() => {})
+  }
   return ok
 }
 

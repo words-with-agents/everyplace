@@ -1,6 +1,20 @@
+<script lang="ts">
+const DAY = 86_400_000
+const WEEKDAY_FORMAT = new Intl.DateTimeFormat("en", { weekday: "short", timeZone: "UTC" })
+const weekdayCache = new Map<string, string>()
+
+function shortWeekday(day: string) {
+  let formatted = weekdayCache.get(day)
+  if (formatted !== undefined) return formatted
+  formatted = WEEKDAY_FORMAT.format(new Date(`${day}T00:00:00Z`))
+  if (weekdayCache.size >= 400) weekdayCache.clear()
+  weekdayCache.set(day, formatted)
+  return formatted
+}
+</script>
+
 <script setup lang="ts">
 import type { Machine } from "../../../shared/workspace"
-import { computerColor } from "../../utils/computer"
 import type { ComputerSession } from "../../../shared/computer-activity"
 import { type UsageRange, shortDay } from "../../../shared/usage-view"
 import { agentColor, agentName, sessionHistory } from "../../utils/computer-sessions"
@@ -8,10 +22,12 @@ import { agentColor, agentName, sessionHistory } from "../../utils/computer-sess
 const props = defineProps<{ rows: ComputerSession[]; now: number; machines?: Machine[] }>()
 const range = defineModel<UsageRange>("range", { required: true })
 defineEmits<{ history: [day?: string, agent?: string] }>()
-const history = computed(() => sessionHistory(props.rows, range.value, props.now))
+const computerColor = useComputerColor()
+const todayMs = computed(() => Math.floor(props.now / DAY) * DAY)
+const history = computed(() => sessionHistory(props.rows, range.value, todayMs.value))
 const weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 const count = (n: number) => n === 1 ? "1 session" : n + " sessions"
-const tick = (day: string) => range.value === 30 ? shortDay(day) : new Date(day).toLocaleDateString("en", { weekday: "short", timeZone: "UTC" })
+const tick = (day: string) => range.value === 30 ? shortDay(day) : shortWeekday(day)
 </script>
 
 <template>
@@ -63,7 +79,7 @@ const tick = (day: string) => range.value === 30 ? shortDay(day) : new Date(day)
       <button v-for="[agent, total] in history.agents" :key="agent" type="button" class="flex w-full items-center gap-3 py-1 text-xs hover:underline" @click="$emit('history', undefined, agent)">
         <span class="w-1/4 truncate text-left">{{ agentName(agent) }}</span>
         <span class="flex h-3 flex-1 overflow-hidden rounded-full bg-muted">
-          <span v-for="machine in machines" :key="machine.id" :style="{ width: (history.computers.get(agent)?.get(machine.id) ?? 0) / history.count * 100 + '%', background: computerColor(machine.icon) }"
+          <span v-for="machine in machines" :key="machine.id" :style="{ width: (history.computers.get(agent)?.get(machine.id) ?? 0) / history.count * 100 + '%', background: computerColor(machine.id) }"
             :title="machine.name + ' · ' + count(history.computers.get(agent)?.get(machine.id) ?? 0)" />
         </span>
         <span class="w-8 text-right tabular-nums">{{ total }}</span>

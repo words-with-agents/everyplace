@@ -1,11 +1,13 @@
 import { readFileSync, readdirSync, rmSync } from "node:fs"
 import { join, resolve } from "node:path"
-import { hostProblem, sshRun, standardPlaces } from "fleethosts"
-import { withExecSignal } from "fleethosts/exec"
-import { linkOnPath } from "skillrc/io"
-import { hash, lexists, PRIVATE_BUNDLES, regularFile, SKILL_NAME, writeFile } from "./files.mjs"
-import { inspect, saved } from "./bundle-files.mjs"
+import { hash, lexists, linkOnPath, PRIVATE_BUNDLES, regularFile, SKILL_NAME, writeFile } from "./files.mjs"
 import { destinations, install } from "./bundles.mjs"
+import { toolFailure } from "./usage/failure.mjs"
+
+let hostsMod, execMod, bundleFilesMod
+const loadHosts = () => (hostsMod ??= import("fleethosts"))
+const loadExec = () => (execMod ??= import("fleethosts/exec"))
+const loadBundleFiles = () => (bundleFilesMod ??= import("./bundle-files.mjs"))
 
 const MACHINE = /^mc_[a-z0-9]{1,40}$/
 const DIGEST = /^[a-f0-9]{64}$/
@@ -69,7 +71,7 @@ function pairing(where) {
   return config
 }
 
-function approved(dir) {
+function approved(dir, saved) {
   const bundle = saved(dir)
   if (bundle.digest !== hash(JSON.stringify(bundle.baseline))) throw new Error("The saved bundle changed.")
   return bundle
@@ -93,10 +95,11 @@ async function serve(where, root, config, { input, output, post }) {
   }
   check()
   const verified = await post(config.server, "/api/device/bundle-peer", peer, config.token, "error", AbortSignal.timeout(10_000))
+  const { saved } = await loadBundleFiles()
   if (verified.machineId !== peer.machineId || verified.source !== config.machineId || pairing(where).token !== config.token)
     throw new Error("Pairing changed.")
   check()
-  const bundle = approved(dir)
+  const bundle = approved(dir, saved)
   if (bundle.digest !== peer.revision) throw new Error("Review the current revision.")
   let totalBytes = 2 + Math.max(0, bundle.files.size - 1)
   for (const [path, { bytes, execute }] of bundle.files) {
@@ -117,11 +120,26 @@ async function serve(where, root, config, { input, output, post }) {
   return 0
 }
 
+class InvalidRequest extends Error {
+  constructor() {
+    super("Invalid restore request.")
+  }
+}
+
 async function receive(where, config, request, { log, post }, signal, unreachableHosts) {
+  const [{ hostProblem, sshRun, standardPlaces }, { withExecSignal }, { inspect }] = await Promise.all([
+    loadHosts(), loadExec(), loadBundleFiles(),
+  ])
   const saved = readFileSync(request, "utf8")
-  const { name, host, source, revision, target } = JSON.parse(saved)
+  let details
+  try {
+    details = JSON.parse(saved)
+  } catch {
+    throw new InvalidRequest()
+  }
+  const { name, host, source, revision, target } = details ?? {}
   if (config.machineId !== target || !SKILL_NAME.test(name) || !MACHINE.test(source) || !DIGEST.test(revision) || hostProblem(host))
-    throw new Error("Invalid restore request.")
+    throw new InvalidRequest()
   if (unreachableHosts?.has(host)) return -1
   const peer = await post(config.server, "/api/device/bundle-ticket", { source, revision }, config.token, "error", AbortSignal.timeout(10_000))
   const input = JSON.stringify({ name, peer })
@@ -139,7 +157,14 @@ async function receive(where, config, request, { log, post }, signal, unreachabl
     return 2
   }
   const files = new Map()
-  for (const [path, data, execute] of JSON.parse(run.stdout)) {
+  let entries
+  try {
+    entries = JSON.parse(run.stdout)
+  } catch {
+    throw new Error("Check the source computer’s SSH shell for extra output before the bundle.")
+  }
+  if (!Array.isArray(entries)) throw new Error("Invalid bundle from the source computer.")
+  for (const [path, data, execute] of entries) {
     if (files.has(path) || !isCanonicalBase64(data) || !Number.isInteger(execute) || (execute & 0o111) !== execute)
       throw new Error("Invalid bundle file.")
     files.set(path, { bytes: Buffer.from(data, "base64"), execute })
@@ -181,16 +206,19 @@ export async function retryBundles(where, config, io, signal, backoff) {
       if (code === -1) continue
       if (code === 0) backoff?.delete(name)
       else recordFailure(name)
-    } catch {
+    } catch (error) {
       if (signal.aborted) return
       recordFailure(name)
-      io.log("Could not verify or install " + name + ". Check the restore request.")
+      // A removed computer or a broken request stays so until someone asks for the restore again.
+      const stale = error?.status === 404 || error instanceof InvalidRequest
+      io.log("Could not verify or install " + name + ". " + (stale ? "Check the restore request." : toolFailure("Restoring it", error)))
     }
   }
 }
 
 export async function transfer(args, where, root, io) {
   const [action, name, peer, pin] = args
+  const reader = action === "allow" ? await loadBundleFiles() : undefined
   const config = pairing(where)
   if (action === "serve") return serve(where, root, config, io)
   if (action === "identity") {
@@ -204,7 +232,7 @@ export async function transfer(args, where, root, io) {
     const file = join(dir, "allow", peer)
     if (action === "revoke") rmSync(file, { force: true })
     else {
-      const revision = config.machineId + ":" + approved(dir).digest
+      const revision = config.machineId + ":" + approved(dir, reader.saved).digest
       writeFile(file, revision)
       io.log("Approved " + name + " for " + peer + ". Restore with " + revision)
     }
@@ -217,6 +245,7 @@ export async function transfer(args, where, root, io) {
     return 0
   }
   const [source, revision] = (pin ?? "").split(":")
+  const { hostProblem } = await loadHosts()
   if (action !== "restore" || pin !== source + ":" + revision || !peer || hostProblem(peer) || !MACHINE.test(source) || !DIGEST.test(revision) || lexists(dir))
     throw new Error("Use bundles restore <new name> <trusted SSH host> <source:revision>.")
   writeFile(request, JSON.stringify({ name, host: peer, source, revision, target: config.machineId }))

@@ -16,5 +16,6 @@ export default defineHandler(async (event) => {
       views: dashboardRole(user.id, env.everyplace.teleproxyUsers.unseal(), env.everyplace.productAdmins.unseal()).statements.dashboard,
     } : null,
     providers: authProviders(env),
+    ...(env.everyplace.services === "on" ? { services: true as const } : {}),
   }
 })

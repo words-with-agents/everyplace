@@ -3,7 +3,9 @@ import { formatTimeAgo } from "@vueuse/core"
 import type { WorkspaceDetail } from "../../../shared/workspace"
 import LoadError from "./LoadError.vue"
 import PageHeader from "./PageHeader.vue"
+import RunBlocker from "./RunBlocker.vue"
 import RunSettings from "./RunSettings.vue"
+import { runSettings } from "../../../shared/computer-runs"
 import { deliveryFailed, deliveryStatus, type Delivery } from "../../utils/deliveries"
 
 type Hook = {
@@ -18,7 +20,20 @@ const { data, error, status, refresh } = await useFetch<{ webhooks: Hook[]; deli
 const toast = useToast()
 const hooks = computed(() => data.value?.webhooks ?? [])
 const names = computed(() => new Map(props.workspace.machines.map(m => [m.id, m.name])))
-const recent = (id: string) => (data.value?.deliveries ?? []).filter(d => d.webhookId === id).slice(0, 5)
+const EMPTY_DELIVERIES: readonly Delivery[] = []
+const recentByHook = computed(() => {
+  const grouped = new Map<string, Delivery[]>()
+  for (const delivery of data.value?.deliveries ?? EMPTY_DELIVERIES) {
+    let list = grouped.get(delivery.webhookId)
+    if (!list) {
+      list = []
+      grouped.set(delivery.webhookId, list)
+    }
+    if (list.length < 5) list.push(delivery)
+  }
+  return grouped
+})
+const recent = (id: string) => recentByHook.value.get(id) ?? EMPTY_DELIVERIES
 const now = useClock(30_000)
 const ago = (at: number) => formatTimeAgo(new Date(at), { max: "week" }, now.value)
 
@@ -34,7 +49,7 @@ async function request<T>(url: string, options: Record<string, unknown>, key: st
   try {
     return await $fetch<T>(url, options)
   } catch (e) {
-    failure.value = (e as { data?: { message?: string } }).data?.message ?? "That didn’t work. Try again."
+    failure.value = problemText(e)
   } finally {
     busy.value = ""
   }
@@ -50,7 +65,7 @@ async function create() {
   if (!result) return
   created.value = { name: form.name, ...result }
   creating.value = false
-  Object.assign(form, { name: "", prompt: "", model: "", project: "", signed: false })
+  Object.assign(form, { name: "", prompt: "", provider: "", model: "", project: "", signed: false })
   await refresh()
 }
 
@@ -94,6 +109,7 @@ const runsOn = (hook: Hook) => hook.machineId ? names.value.get(hook.machineId) 
     </section>
 
     <form v-if="creating" class="flex flex-col gap-4" @submit.prevent="create">
+      <RunBlocker :machines="workspace.machines" :machine-id="form.machineId" :provider="form.provider" :project="form.project" />
       <UiFormField label="Name"><UiInput v-model="form.name" required maxlength="80" placeholder="Review new pull requests" autocomplete="off" /></UiFormField>
       <UiFormField label="Prompt">
         <UiTextarea v-model="form.prompt" class="min-h-28 w-full" :rows="4" autoresize required />
@@ -114,12 +130,12 @@ const runsOn = (hook: Hook) => hook.machineId ? names.value.get(hook.machineId) 
       <p v-else class="text-muted">Pair a computer first.</p>
     </div>
 
-    <ul v-if="hooks.length" class="flex flex-col">
+    <ul v-if="hooks.length" v-memo="[hooks, names, recentByHook, busy, now]" class="flex flex-col">
       <li v-for="hook in hooks" :key="hook.id" class="flex flex-col gap-3 border-t border-default py-4">
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div class="min-w-0">
             <h2 class="font-medium wrap-anywhere">{{ hook.name }}</h2>
-            <p class="mt-1 text-xs text-muted wrap-anywhere">{{ hook.provider }} · {{ hook.model }} · {{ hook.project }} · {{ runsOn(hook) }}</p>
+            <p class="mt-1 text-xs text-muted wrap-anywhere">{{ runSettings(hook) }} · {{ runsOn(hook) }}</p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
             <UiBadge v-if="!hook.enabled" label="Disabled" color="warning" />
@@ -140,13 +156,13 @@ const runsOn = (hook: Hook) => hook.machineId ? names.value.get(hook.machineId) 
       </li>
     </ul>
 
-    <UiModal v-if="removing" :open="true" title="Delete this webhook?" :description="`${removing.name} and its request history will be removed. Anything still calling its URL will get a 404.`" @update:open="removing = undefined">
+    <LazyUiModal v-if="removing" :open="true" title="Delete this webhook?" :description="`${removing.name} and its request history will be removed. Anything still calling its URL will get a 404.`" @update:open="removing = undefined">
       <template #footer>
         <div class="flex justify-end gap-2">
           <UiButton variant="ghost" label="Keep it" @click="removing = undefined" />
           <UiButton color="error" label="Delete webhook" :loading="busy === removing.id" @click="remove" />
         </div>
       </template>
-    </UiModal>
+    </LazyUiModal>
   </div>
 </template>

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto"
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
-import { readFile } from "node:fs/promises"
+import { readFile, stat } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import * as v from "valibot"
 import { HOSTED_ORIGIN } from "../cli/src/origin.mjs"
@@ -20,6 +20,33 @@ const details = v.object({
   tier, renewsOn: day, endsOn: day, changesOn: day, nextTier: tier,
   benefits: v.optional(v.pipe(v.array(v.pipe(v.string(), v.trim(), v.nonEmpty(), v.maxLength(160))), v.maxLength(24))),
 })
+
+const RACY_NS = 20_000_000n
+
+function stampOf(info) {
+  return { ino: info.ino, mtimeNs: info.mtimeNs, ctimeNs: info.ctimeNs, size: info.size }
+}
+
+async function statOptional(file) {
+  try {
+    return stampOf(await stat(file, { bigint: true }))
+  } catch (error) {
+    if (error?.code === "ENOENT") return null
+    throw error
+  }
+}
+
+function sameStamp(a, b) {
+  if (a === b) return true
+  if (!a || !b) return false
+  return a.ino === b.ino && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs && a.size === b.size
+}
+
+function settled(stamp, scannedAtNs) {
+  if (!stamp) return true
+  const latest = stamp.mtimeNs > stamp.ctimeNs ? stamp.mtimeNs : stamp.ctimeNs
+  return scannedAtNs - latest >= RACY_NS
+}
 
 function readOptional(file) {
   try {
@@ -80,19 +107,58 @@ export async function createReader({ file, storage, parse, changed, revalidated 
   }
 
   const local = join(dir, "local-summary.json")
+  const detailsFile = join(dir, "account-details.json")
   if (!existsSync(file) && existsSync(local)) {
     loadAliases()
     state = { ...empty, local: true, status: "loading" }
+    let cached
     async function readSummary() {
       try {
-        const report = parse(JSON.parse(await readFile(local, "utf8")))
-        const extra = readOptional(join(dir, "account-details.json"))
+        const scannedAtNs = BigInt(Date.now()) * 1_000_000n
+        const [localStamp, detailsStamp] = await Promise.all([
+          stat(local, { bigint: true }).then(stampOf),
+          statOptional(detailsFile),
+        ])
+        if (
+          state.status === "ready"
+          && cached
+          && sameStamp(cached.local, localStamp)
+          && sameStamp(cached.details, detailsStamp)
+          && settled(cached.local, cached.scannedAtNs)
+          && settled(cached.details, cached.scannedAtNs)
+          && settled(localStamp, scannedAtNs)
+          && settled(detailsStamp, scannedAtNs)
+        ) {
+          revalidated?.(state)
+          return state
+        }
+        let detailsFailed = false
+        const [rawLocal, rawDetails] = await Promise.all([
+          readFile(local, "utf8"),
+          detailsStamp ? readFile(detailsFile, "utf8").catch(() => {
+            detailsFailed = true
+            return null
+          }) : null,
+        ])
+        const report = parse(JSON.parse(rawLocal))
+        let extra = {}
+        if (rawDetails !== null) {
+          try {
+            extra = JSON.parse(rawDetails) ?? {}
+          } catch {
+            extra = {}
+          }
+        }
         const accounts = report.accounts.map(a => {
           const info = v.safeParse(details, extra[a.id])
           return info.success ? { ...a, details: info.output } : a
         })
-        return update({ ...report, accounts, server: HOSTED_ORIGIN, local: true, status: "ready" })
+        const next = update({ ...report, accounts, server: HOSTED_ORIGIN, local: true, status: "ready" })
+        // The details file can be readable on the next refresh without changing its stamp.
+        cached = detailsFailed ? undefined : { local: localStamp, details: detailsStamp, scannedAtNs }
+        return next
       } catch {
+        cached = undefined
         return update({ ...state, status: "error", error: "Couldn’t read the local quota report." })
       } finally {
         refreshing = undefined

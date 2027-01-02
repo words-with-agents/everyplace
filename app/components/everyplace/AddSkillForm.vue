@@ -3,6 +3,7 @@ import PageHeader from "./PageHeader.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 // Four ways in: write a task in your own words, paste a SKILL.md, upload files, or import from npm, GitHub or a skill
 // index. Imports show a preview first, with the skills that would replace one of the same name marked.
+import { itemBatches } from "../../../shared/items-batch"
 import { useFileDialog } from "@vueuse/core"
 import { SKILL_NAME } from "../../../shared/item-rules"
 import { skillFields } from "../../../shared/skill-fields"
@@ -41,7 +42,14 @@ watch([way, pasted, importSource], () => {
   failure.value = ""
 })
 
-const existing = (name: string) => props.workspace.items.find((item) => item.kind === "skill" && item.name === name)
+const skillsByName = computed(() => {
+  const byName = new Map<string, Item>()
+  for (const item of props.workspace.items) {
+    if (item.kind === "skill" && !byName.has(item.name)) byName.set(item.name, item)
+  }
+  return byName
+})
+const existing = (name: string) => skillsByName.value.get(name)
 
 function previewPaste() {
   const name = skillSlug(skillFields(pasted.value).name)
@@ -93,7 +101,12 @@ async function lookUp() {
 }
 
 const chosen = computed(() => candidates.value.filter((c) => c.selected))
-const duplicate = (name: string) => chosen.value.filter(c => c.name === name).length > 1
+const nameCounts = computed(() => {
+  const counts = new Map<string, number>()
+  for (const { name } of chosen.value) counts.set(name, (counts.get(name) ?? 0) + 1)
+  return counts
+})
+const duplicate = (name: string) => (nameCounts.value.get(name) ?? 0) > 1
 const invalid = computed(() => chosen.value.some(c => !SKILL_NAME.test(c.name) || duplicate(c.name) || !c.body.trim()))
 const canSave = computed(() =>
   way.value === "write" ? !!writeName.value && !existing(writeName.value) : chosen.value.length > 0 && !invalid.value,
@@ -111,9 +124,13 @@ const action = computed(() => {
 function submit() {
   if (!saving.value && !loading.value && !action.value.disabled) return action.value.run()
 }
+type BatchEntryResult = { ok: true; item: Item } | { ok: false; status: number; message: string }
+type BatchResponse = { results: BatchEntryResult[]; revision?: number }
+type BatchSkill = { name: string; body: string; source: string; selected?: boolean }
+
 async function save() {
   const stringifyYaml = way.value === "write" ? (await import("yaml")).stringify : undefined
-  const batch =
+  const batch: BatchSkill[] =
     way.value === "write"
       ? [
           {
@@ -138,28 +155,45 @@ async function save() {
             ].join("\n"),
           },
         ]
-      : chosen.value
+      : chosen.value.slice()
+  if (!batch.length) return
+  const existingByName = skillsByName.value
   saving.value = true
-  let last: Item | undefined
   let failed = 0
-  for (const skill of batch) {
-    const match = existing(skill.name)
-    try {
-      last = await $fetch<Item>(`/api/workspaces/${props.workspace.id}/items`, {
-        method: "POST",
-        body: {
-          ...(match ? { id: match.id, version: match.version } : {}),
-          kind: "skill",
-          name: skill.name,
-          body: skill.body,
-          source: skill.source,
-        },
-      })
-    } catch {
-      failed++
+  let last: Item | undefined
+  try {
+    for (const { chunk, body } of itemBatches(batch, (skill) => {
+      const match = existingByName.get(skill.name)
+      return {
+        ...(match ? { id: match.id, version: match.version } : {}),
+        kind: "skill",
+        name: skill.name,
+        body: skill.body,
+        source: skill.source,
+      }
+    })) {
+      try {
+        const response = await $fetch<BatchResponse>(`/api/workspaces/${props.workspace.id}/items/batch`, {
+          method: "POST",
+          body,
+        })
+        for (let i = 0; i < chunk.length; i++) {
+          const outcome = response.results[i]
+          if (outcome?.ok) {
+            last = outcome.item
+            const entry = chunk[i]!
+            if ("selected" in entry) entry.selected = false
+          } else {
+            failed++
+          }
+        }
+      } catch {
+        failed += chunk.length
+      }
     }
+  } finally {
+    saving.value = false
   }
-  saving.value = false
   emit("refresh")
   if (failed) toast.add({ title: `${failed} of ${batch.length} didn't save`, description: "The rest are in your library.", color: "error" })
   else toast.add({ title: batch.length === 1 ? `Added ${batch[0]!.name}` : `Added ${batch.length} skills` })
@@ -227,7 +261,11 @@ async function save() {
         <p v-if="failure" class="text-sm text-error" role="alert">{{ failure }}</p>
 
         <ul v-if="way !== 'write' && candidates.length" class="max-h-72 overflow-y-auto px-1">
-          <li v-for="(candidate, index) in candidates" :key="index" class="flex items-start gap-3 py-3">
+          <li
+            v-for="(candidate, index) in candidates" :key="index"
+            v-memo="[candidate, candidate.name, candidate.body, candidate.selected, duplicate(candidate.name), existing(candidate.name)?.version]"
+            class="flex items-start gap-3 py-3"
+          >
             <UiCheckbox v-model="candidate.selected" class="mt-0.5" :aria-label="`Include ${candidate.name}`" />
             <div class="min-w-0 flex-1">
               <input

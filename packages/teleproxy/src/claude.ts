@@ -6,10 +6,9 @@ import { isAbsolute, join } from "node:path"
 import { isPrivateDirectory, privateDirectory } from "./accounts.ts"
 import { activeQuotaWindow, claudeEnvironment, quote, refreshStatusLine, runClaude, runPoolClaude, snapshot } from "./claude-launch.mjs"
 import { remaining, type Window } from "./routing.ts"
-import { subscriptionEnds } from "./subscriptions.ts"
+import { isFreshMs, subscriptionEnds } from "./subscriptions.ts"
 
 const label = /^[a-z0-9][a-z0-9_-]{0,47}$/
-const RACY_MS = 20
 
 type RawQuota = {
   session?: { left?: number, renews?: number }
@@ -24,17 +23,15 @@ type RawQuota = {
 
 const rootCache = new Map<string, { ino: number, mtimeMs: number, ctimeMs: number, scannedAt: number, names: string[] }>()
 const registrationCache = new Map<string, { ino: number, birthtimeMs: number, registration: string }>()
+const registrationIndex = new Map<string, { root: string, home: string, executable: string, ino: number, birthtimeMs: number }>()
 const quotaCache = new Map<string, { ino: number, mtimeMs: number, ctimeMs: number, size: number, scannedAt: number, data: RawQuota | null }>()
+const launcherUrl = new URL("./claude-launch.mjs", import.meta.url)
+let launcherSource: Buffer | undefined
+const launcherCache = new Map<string, { ino: number, mtimeMs: number, ctimeMs: number, size: number, scannedAt: number }>()
 
-function isFresh(
-  stat: { ino: number, mtimeMs: number, ctimeMs: number, size?: number },
-  cached: { ino: number, mtimeMs: number, ctimeMs: number, size?: number, scannedAt: number },
-) {
-  return stat.ino === cached.ino
-    && stat.mtimeMs === cached.mtimeMs
-    && stat.ctimeMs === cached.ctimeMs
-    && (cached.size === undefined || stat.size === cached.size)
-    && cached.scannedAt - Math.max(stat.mtimeMs, stat.ctimeMs) >= RACY_MS
+function readLauncherSource() {
+  launcherSource ??= readFileSync(launcherUrl)
+  return launcherSource
 }
 
 function readCachedQuota(home: string, now: number) {
@@ -45,7 +42,7 @@ function readCachedQuota(home: string, now: number) {
     return {}
   }
   let cached = quotaCache.get(file)
-  if (!cached || !isFresh(stat, cached)) {
+  if (!cached || !isFreshMs(stat, cached)) {
     const scannedAt = Date.now()
     let data: RawQuota | null = null
     try {
@@ -102,8 +99,39 @@ export interface ClaudeProfile {
   endsAt?: number
 }
 
+function readOnlyPrivateDirectory(dir: string) {
+  if (!isAbsolute(dir)) throw new Error("Use an absolute pool directory")
+  if (isPrivateDirectory(dir)) return dir
+  return privateDirectory(dir)
+}
+
+export function hasClaudeRegistration(dir: string, registration: string): boolean {
+  if (!isAbsolute(dir)) throw new Error("Use an absolute pool directory")
+  if (!isPrivateDirectory(dir)) {
+    privateDirectory(dir)
+    return false
+  }
+  const root = join(dir, "claude")
+  if (!isPrivateDirectory(root)) {
+    rootCache.delete(root)
+    return false
+  }
+  const indexed = registrationIndex.get(registration)
+  if (indexed && indexed.root === root) {
+    if (isPrivateDirectory(indexed.home)) {
+      const file = lstatSync(indexed.executable, { throwIfNoEntry: false })
+      if (file?.isFile() && file.ino === indexed.ino && file.birthtimeMs === indexed.birthtimeMs) {
+        return true
+      }
+      if (!file?.isFile()) registrationCache.delete(indexed.executable)
+    }
+    registrationIndex.delete(registration)
+  }
+  return claudeProfiles(dir).some(p => p.registration === registration)
+}
+
 export function claudeProfiles(dir: string): ClaudeProfile[] {
-  const root = join(privateDirectory(dir), "claude")
+  const root = join(readOnlyPrivateDirectory(dir), "claude")
   const rootStat = lstatSync(root, { throwIfNoEntry: false })
   if (!rootStat?.isDirectory() || rootStat.uid !== process.getuid?.() || (rootStat.mode & 0o077)) {
     rootCache.delete(root)
@@ -111,7 +139,7 @@ export function claudeProfiles(dir: string): ClaudeProfile[] {
   }
   const now = Date.now()
   let cachedRoot = rootCache.get(root)
-  if (!cachedRoot || !isFresh(rootStat, cachedRoot)) {
+  if (!cachedRoot || !isFreshMs(rootStat, cachedRoot)) {
     const names = readdirSync(root, { withFileTypes: true })
       .filter(entry => entry.isDirectory() && label.test(entry.name))
       .map(entry => entry.name)
@@ -123,16 +151,31 @@ export function claudeProfiles(dir: string): ClaudeProfile[] {
   const ranked: Array<{ profile: ClaudeProfile, empty: number, deadline: number }> = []
   for (const name of cachedRoot.names) {
     const home = join(root, name)
-    if (!isPrivateDirectory(home)) continue
     const executable = join(home, "launch.mjs")
+    if (!isPrivateDirectory(home)) {
+      const prevReg = registrationCache.get(executable)
+      if (prevReg) {
+        registrationCache.delete(executable)
+        registrationIndex.delete(prevReg.registration)
+      }
+      continue
+    }
     const file = lstatSync(executable, { throwIfNoEntry: false })
     if (!file?.isFile()) {
-      registrationCache.delete(executable)
+      const prevReg = registrationCache.get(executable)
+      if (prevReg) {
+        registrationCache.delete(executable)
+        registrationIndex.delete(prevReg.registration)
+      }
       continue
     }
     let cachedReg = registrationCache.get(executable)
     if (!cachedReg || cachedReg.ino !== file.ino || cachedReg.birthtimeMs !== file.birthtimeMs) {
-      if (registrationCache.size > 256) registrationCache.clear()
+      if (cachedReg) registrationIndex.delete(cachedReg.registration)
+      if (registrationCache.size > 256) {
+        registrationCache.clear()
+        registrationIndex.clear()
+      }
       cachedReg = {
         ino: file.ino,
         birthtimeMs: file.birthtimeMs,
@@ -140,6 +183,14 @@ export function claudeProfiles(dir: string): ClaudeProfile[] {
       }
       registrationCache.set(executable, cachedReg)
     }
+    if (registrationIndex.size > 256) registrationIndex.clear()
+    registrationIndex.set(cachedReg.registration, {
+      root,
+      home,
+      executable,
+      ino: cachedReg.ino,
+      birthtimeMs: cachedReg.birthtimeMs,
+    })
     const { models, ...limits } = readCachedQuota(home, now)
     const profile: ClaudeProfile = {
       name,
@@ -160,18 +211,38 @@ export function claudeProfiles(dir: string): ClaudeProfile[] {
 // T3 runs a standalone copy. Keep it current even when the selection itself has not changed.
 export function ensureClaudeLauncher(dir: string) {
   const root = privateDirectory(join(privateDirectory(dir), "claude"))
+  const source = readLauncherSource()
   const path = join(root, "auto.mjs")
   const stat = lstatSync(path, { throwIfNoEntry: false })
-  if (stat?.isFile() && (stat.mode & 0o777) === 0o700 && readFileSync(path).equals(readFileSync(new URL("./claude-launch.mjs", import.meta.url)))) return
+  const cached = launcherCache.get(path)
+  if (stat?.isFile() && (stat.mode & 0o777) === 0o700 && stat.size === source.length && cached && isFreshMs(stat, cached)) {
+    return
+  }
+  if (stat?.isFile() && (stat.mode & 0o777) === 0o700 && stat.size === source.length) {
+    const scannedAt = Date.now()
+    if (readFileSync(path).equals(source)) {
+      if (launcherCache.size > 256) launcherCache.clear()
+      launcherCache.set(path, { ino: stat.ino, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, size: stat.size, scannedAt })
+      return
+    }
+  }
   autoLauncher(root)
+  const created = lstatSync(path, { throwIfNoEntry: false })
+  if (created?.isFile() && (created.mode & 0o777) === 0o700 && created.size === source.length) {
+    if (launcherCache.size > 256) launcherCache.clear()
+    launcherCache.set(path, { ino: created.ino, mtimeMs: created.mtimeMs, ctimeMs: created.ctimeMs, size: created.size, scannedAt: Date.now() })
+  } else {
+    launcherCache.delete(path)
+  }
 }
 
 function autoLauncher(root: string) {
   const path = join(root, "auto.mjs")
   const tmp = path + "." + randomUUID()
-  copyFileSync(new URL("./claude-launch.mjs", import.meta.url), tmp, constants.COPYFILE_EXCL)
+  writeFileSync(tmp, readLauncherSource(), { flag: "wx", mode: 0o700 })
   chmodSync(tmp, 0o700)
   renameSync(tmp, path)
+  launcherCache.delete(path)
   return path
 }
 
@@ -280,7 +351,13 @@ export function claudeCommand(args: string[], dir: string, env: NodeJS.ProcessEn
     const statusLine = { type: "command", command: quote(executable) + " --teleproxy-status-line" }
     const config = { forceLoginMethod: "claudeai", autoContinueAtUsageLimit: true, statusLine,
       promptCacheTtl: "1h", subagentPromptCacheTtl: "1h" }
-    writeFileSync(settings, JSON.stringify(config, null, 2) + "\n", { mode: 0o600, flag: "wx" })
+    const tmp = settings + "." + randomUUID()
+    try {
+      writeFileSync(tmp, JSON.stringify(config, null, 2) + "\n", { mode: 0o600, flag: "wx" })
+      linkSync(tmp, settings)
+    } finally {
+      rmSync(tmp, { force: true })
+    }
   }
   const auth = action === "login" ? ["auth", "login", "--claudeai"] : ["auth", "logout"]
   const result = spawnSync("claude", auth, { stdio: "inherit", env: claudeEnvironment(home, env), cwd: home })

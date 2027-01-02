@@ -3,7 +3,7 @@
 // State lives under `dir/apps/<origin>/`, one folder per connected app: `token.json` (0600), `settings.json`,
 // `status.json` and `queue.json`. Another process may change these files; each reader reads them every turn.
 import { createHash, randomBytes, randomUUID } from "node:crypto"
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { closeSync, existsSync, fchmodSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import * as v from "valibot"
 import {
@@ -11,6 +11,7 @@ import {
   FEED_PAGE,
   FEED_PATH,
   FeedEventSchema,
+  HALT_REASONS,
   LISTENER_HEADER,
   MAX_PROJECTS,
   MAX_WAIT_SECONDS,
@@ -160,14 +161,37 @@ export interface Pending {
   state: string
 }
 
+const isEnoent = (error: unknown): boolean =>
+  typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT"
+
 type Json = Record<string, unknown>
 const readJson = <T = Json>(file: string): T | undefined => (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : undefined)
-function writeJson(file: string, value: unknown, mode = 0o600) {
-  mkdirSync(join(file, ".."), { recursive: true, mode: 0o700 })
+function writeJson(file: string, value: unknown, mode = 0o600, createDir = true) {
   const temp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}`
-  writeFileSync(temp, JSON.stringify(value, null, 2) + "\n", { mode })
-  chmodSync(temp, mode)
-  renameSync(temp, file)
+  const payload = JSON.stringify(value, null, 2) + "\n"
+  let fd: number
+  try {
+    fd = openSync(temp, "wx", mode)
+  } catch (error) {
+    if (!createDir || !isEnoent(error)) throw error
+    mkdirSync(join(file, ".."), { recursive: true, mode: 0o700 })
+    fd = openSync(temp, "wx", mode)
+  }
+  try {
+    writeFileSync(fd, payload)
+    fchmodSync(fd, mode)
+  } catch (error) {
+    try { closeSync(fd) } catch {}
+    rmSync(temp, { force: true })
+    throw error
+  }
+  closeSync(fd)
+  try {
+    renameSync(temp, file)
+  } catch (error) {
+    rmSync(temp, { force: true })
+    throw error
+  }
 }
 
 const halt = (message: string, reason: HaltReason) => Object.assign(new Error(message), { halt: reason })
@@ -218,24 +242,165 @@ function migrate(dir: string) {
   for (const file of [old.queue, old.status, old.token]) rmSync(file, { force: true })
 }
 
+const RACY_NS = 20_000_000n
+const CACHE_MAX = 256
+const SETTLED_MAX = 2000
+const SETTLED_TTL_MS = 2 * SENT_MS
+
+const wallClockNs = () => BigInt(Math.trunc(performance.timeOrigin + performance.now())) * 1_000_000n
+
+type FileStamp = { ino: bigint; mtimeNs: bigint; ctimeNs: bigint; size: bigint; scannedAtNs: bigint }
+
+function isFreshStat(
+  stat: { ino: bigint; mtimeNs: bigint; ctimeNs: bigint; size: bigint },
+  cached: FileStamp,
+) {
+  const latestNs = stat.mtimeNs > stat.ctimeNs ? stat.mtimeNs : stat.ctimeNs
+  return stat.ino === cached.ino
+    && stat.mtimeNs === cached.mtimeNs
+    && stat.ctimeNs === cached.ctimeNs
+    && stat.size === cached.size
+    && cached.scannedAtNs - latestNs >= RACY_NS
+}
+
+interface StateCache {
+  origins(): string[]
+  readTokens(file: string): Tokens | undefined
+  readSettings(file: string): Settings | undefined
+  readStatus(file: string): Partial<AppStatus> | undefined
+  invalidate(file?: string): void
+  invalidateDir(): void
+}
+
+const TokensSchema = v.object({
+  origin: v.string(),
+  resource: v.string(),
+  clientId: v.string(),
+  tokenEndpoint: v.string(),
+  accessToken: v.string(),
+  refreshToken: v.optional(v.string()),
+  expiresAt: v.number(),
+})
+
+const SettingsSchema = v.object({
+  enabled: v.optional(v.boolean(), false),
+  starts: v.optional(v.boolean(), false),
+})
+
+const StatusFileSchema = v.object({
+  lastPollAt: v.optional(v.nullable(v.string())),
+  error: v.optional(v.nullable(v.string())),
+  stopped: v.optional(v.nullable(v.picklist(HALT_REASONS))),
+})
+
+const stateCaches = new WeakMap<ConnectState, StateCache>()
+
+function createJsonCache<T extends object>(schema: v.GenericSchema<unknown, T>) {
+  const entries = new Map<string, FileStamp & { value: T }>()
+  return {
+    read(file: string): T | undefined {
+      const stat = statSync(file, { bigint: true, throwIfNoEntry: false })
+      if (!stat) {
+        entries.delete(file)
+        return undefined
+      }
+      let cached = entries.get(file)
+      if (!cached || !isFreshStat(stat, cached)) {
+        const scannedAtNs = wallClockNs()
+        let raw: string
+        try {
+          raw = readFileSync(file, "utf8")
+        } catch (error) {
+          if (isEnoent(error)) {
+            entries.delete(file)
+            return undefined
+          }
+          throw error
+        }
+        const parsed: unknown = JSON.parse(raw)
+        const value = v.parse(schema, parsed)
+        if (entries.size >= CACHE_MAX) entries.clear()
+        cached = { ino: stat.ino, mtimeNs: stat.mtimeNs, ctimeNs: stat.ctimeNs, size: stat.size, scannedAtNs, value }
+        entries.set(file, cached)
+      }
+      return { ...cached.value }
+    },
+    invalidate(file?: string) {
+      if (file) entries.delete(file)
+      else entries.clear()
+    },
+  }
+}
+
+function createStateCache(dir: string): StateCache {
+  const root = appsDir(dir)
+  let dirCache: (FileStamp & { entries: Array<{ origin: string; token: string }> }) | undefined
+  const tokensCache = createJsonCache<Tokens>(TokensSchema)
+  const settingsCache = createJsonCache<Settings>(SettingsSchema)
+  const statusCache = createJsonCache<Partial<AppStatus>>(StatusFileSchema)
+
+  return {
+    origins() {
+      const stat = statSync(root, { bigint: true, throwIfNoEntry: false })
+      if (!stat) {
+        dirCache = undefined
+        return []
+      }
+      if (!dirCache || !isFreshStat(stat, dirCache)) {
+        const scannedAtNs = wallClockNs()
+        let names: string[]
+        try {
+          names = readdirSync(root)
+        } catch (error) {
+          if (isEnoent(error)) {
+            dirCache = undefined
+            return []
+          }
+          throw error
+        }
+        const entries = names
+          .map((name) => {
+            const origin = decodeURIComponent(name)
+            return { origin, token: files(appDir(dir, origin)).token }
+          })
+          .sort((a, b) => (a.origin < b.origin ? -1 : a.origin > b.origin ? 1 : 0))
+        dirCache = { ino: stat.ino, mtimeNs: stat.mtimeNs, ctimeNs: stat.ctimeNs, size: stat.size, scannedAtNs, entries }
+      }
+      const found: string[] = []
+      for (const entry of dirCache.entries) {
+        if (existsSync(entry.token)) found.push(entry.origin)
+      }
+      return found
+    },
+    readTokens: (file: string) => tokensCache.read(file),
+    readSettings: (file: string) => settingsCache.read(file),
+    readStatus: (file: string) => statusCache.read(file),
+    invalidate(file?: string) {
+      tokensCache.invalidate(file)
+      settingsCache.invalidate(file)
+      statusCache.invalidate(file)
+    },
+    invalidateDir() {
+      dirCache = undefined
+    },
+  }
+}
+
 /** The files of every connected app, and changes to them. Safe to use from another process than the readers. */
 export function connectState(dir: string) {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   migrate(dir)
   const folder = (origin: string) => appDir(dir, origin)
+  const cache = createStateCache(dir)
 
   function origins() {
-    if (!existsSync(appsDir(dir))) return []
-    return readdirSync(appsDir(dir))
-      .map((name) => decodeURIComponent(name))
-      .filter((origin) => existsSync(files(folder(origin)).token))
-      .sort()
+    return cache.origins()
   }
 
   function status(origin: string): AppStatus {
     const app = files(folder(origin))
-    const settings = readJson<Settings>(app.settings)
-    const seen = readJson<Partial<AppStatus>>(app.status)
+    const settings = cache.readSettings(app.settings)
+    const seen = cache.readStatus(app.status)
     return {
       origin,
       enabled: settings?.enabled === true,
@@ -246,11 +411,11 @@ export function connectState(dir: string) {
     }
   }
 
-  return {
+  const api = {
     dir,
     folder,
     origins,
-    tokens: (origin: string) => readJson<Tokens>(files(folder(origin)).token),
+    tokens: (origin: string) => cache.readTokens(files(folder(origin)).token),
     status: () => origins().map(status),
     /** Saves a new sign-in for its origin, replacing an older one there, and turns the reader on. */
     save(tokens: Tokens, settings: Partial<Settings> = {}) {
@@ -259,21 +424,36 @@ export function connectState(dir: string) {
       writeJson(app.settings, { enabled: true, starts: false, ...before, ...settings })
       rmSync(app.status, { force: true })
       writeJson(app.token, tokens)
+      cache.invalidate(app.settings)
+      cache.invalidate(app.status)
+      cache.invalidate(app.token)
+      cache.invalidateDir()
     },
     /** Changes whether the app's reader runs and whether the app may start sessions. Turning it on clears a halt. */
     set(origin: string, patch: Partial<Settings>) {
       const app = files(folder(origin))
       if (!existsSync(app.token)) throw new Error(`This computer is not connected to ${origin}.`)
       writeJson(app.settings, { enabled: false, starts: false, ...readJson<Settings>(app.settings), ...patch })
-      if (patch.enabled) writeJson(app.status, { ...readJson<Json>(app.status), stopped: null, error: null })
+      cache.invalidate(app.settings)
+      if (patch.enabled) {
+        writeJson(app.status, { ...cache.readStatus(app.status), stopped: null, error: null })
+        cache.invalidate(app.status)
+      }
       return status(origin)
     },
     disconnect(origin: string) {
+      const app = files(folder(origin))
       const existed = existsSync(folder(origin))
       rmSync(folder(origin), { recursive: true, force: true })
+      cache.invalidate(app.token)
+      cache.invalidate(app.settings)
+      cache.invalidate(app.status)
+      cache.invalidateDir()
       return existed
     },
   }
+  stateCaches.set(api, cache)
+  return api
 }
 export type ConnectState = ReturnType<typeof connectState>
 
@@ -451,15 +631,79 @@ const toAck = (id: string, result: WakeResult): Ack => ({
   ...(result.via && { via: result.via }),
   ...(result.session && { session: result.session }),
 })
+const CONNECT_CONCURRENCY = 6
+
+class AckRefused extends Error {
+  constructor(status: number) {
+    super(`The acknowledgement failed (HTTP ${status}). Retrying.`)
+  }
+}
+
+async function runConcurrent<T>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<void>,
+  shouldStop?: () => boolean,
+) {
+  if (!items.length) return
+  let next = 0
+  let failed = false
+  const run = async () => {
+    while (!failed && !shouldStop?.() && next < items.length) {
+      const item = items[next++]!
+      try {
+        await worker(item)
+      } catch (error) {
+        failed = true
+        throw error
+      }
+    }
+  }
+  const outcomes = await Promise.allSettled(
+    Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, run),
+  )
+  throwFailure(outcomes)
+}
+
+function throwFailure(outcomes: PromiseSettledResult<unknown>[]) {
+  const failures = outcomes.filter((outcome) => outcome.status === "rejected")
+  const rejection = failures.find((failure) => failure.reason?.halt) ?? failures[0]
+  if (rejection) throw rejection.reason
+}
+
 // A claude or codex session takes one turn at a time, so a wake for a busy one waits in this queue. T3 queues its own.
 const waits = (ack: Ack) => ack.status === "queued" && ack.via !== "t3"
 
 function startReader(origin: string, state: ConnectState, listener: string, options: Required<Omit<ConnectOptions, "joinRoom" | "label" | "dir">> & Pick<ConnectOptions, "joinRoom" | "label">) {
   const { host, logger, joinRoom, label, now, idleMs, gapMs, backoffMs, maxBackoffMs, byeMs, roomRestMs, recheckMs, waitSeconds } = options
   const app = files(state.folder(origin))
+  const cache = stateCaches.get(state)
+  const readSettings = () => (cache ? cache.readSettings(app.settings) : readJson<Settings>(app.settings))
+  const readStatus = () => (cache ? cache.readStatus(app.status) : readJson<Partial<AppStatus>>(app.status))
   const stopping = new AbortController()
   const { signal } = stopping
-  const settled = new Map<string, Ack>()
+  const settled = new Map<string, { ack: Ack; at: number }>()
+  const pruneSettled = (ts: number) => {
+    for (const [id, entry] of settled) {
+      if (settled.size <= SETTLED_MAX && ts - entry.at <= SETTLED_TTL_MS) break
+      settled.delete(id)
+    }
+  }
+  const rememberSettled = (id: string, ack: Ack) => {
+    const ts = now()
+    settled.delete(id)
+    settled.set(id, { ack, at: ts })
+    pruneSettled(ts)
+  }
+  const getSettled = (id: string) => {
+    const entry = settled.get(id)
+    if (!entry) return undefined
+    if (now() - entry.at > SETTLED_TTL_MS) {
+      settled.delete(id)
+      return undefined
+    }
+    return entry.ack
+  }
   const pendingStarts = new Map<string, { account: string; event: FeedEvent; result?: WakeResult }>()
   const replaced = new Error("Sign-in replaced")
   const self: Record<string, string> = { id: listener, ...(label && { machine: label }) }
@@ -468,16 +712,40 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
   let cursor = 0
   let backoff = 0
   // Wakes that wait for a turn to end, in order, and the turns whose end the app has yet to hear. Both outlive a restart.
-  const saved = readJson<{ queue?: QueueEntry[]; turns?: TurnRecord[] }>(app.queue) ?? {}
+  // One pending acknowledgement per wake until the app answers, removed on the next flush.
+  const saved = readJson<{ queue?: QueueEntry[]; turns?: TurnRecord[]; pending?: Ack[]; account?: string }>(app.queue) ?? {}
+  const initialAccount = account(state.tokens(origin))
+  const pendingAcks = new Map((saved.account === initialAccount ? saved.pending ?? [] : []).map((ack) => [ack.id, ack]))
   let queue = saved.queue ?? []
   let turns = saved.turns ?? []
-  const save = () => existsSync(app.token) && writeJson(app.queue, { queue, turns })
+  // The queue or the turns have a change the file lacks. It stays set when a save fails.
+  let batchDirty = false
+  const save = () => {
+    if (!existsSync(app.token)) return false
+    try {
+      const pending = pendingAcks.size ? { pending: [...pendingAcks.values()], account: tokens ? account(tokens) : initialAccount } : {}
+      writeJson(app.queue, { queue, turns, ...pending }, 0o600, false)
+      batchDirty = false
+      return true
+    } catch (error) {
+      if (isEnoent(error) && !existsSync(app.token)) return false
+      throw error
+    }
+  }
+  // Wakes handled side by side share one write. Await it before the app or a session hears of the change.
+  let saving: Promise<void> | undefined
+  const persist = () =>
+    (saving ??= new Promise<void>((resolve) => setImmediate(resolve)).then(() => {
+      saving = undefined
+      save()
+    }))
   const unqueue = (id: string) => {
     queue = queue.filter((entry) => entry.event.id !== id)
-    save()
+    batchDirty = true
   }
   const woken = new Map<string, { turn: Turn; ended: Promise<boolean> }>()
   const blocked = new Set<string>()
+  const busy = (session: string) => blocked.has(session) || queue.some((entry) => entry.session === session)
   const hold = (session: string, ended: Promise<boolean>) => {
     blocked.add(session)
     void ended.finally(() => blocked.delete(session))
@@ -485,8 +753,13 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
   const track = (record: TurnRecord, ended: Promise<boolean>) =>
     ended.then((yes) => {
       turns = yes ? turns.map((item) => (item === record ? { ...item, ended: true } : item)) : turns.filter((item) => item !== record)
-      save()
-      wake()
+      batchDirty = true
+      // On failure the next reader turn retries the dirty snapshot under its normal backoff.
+      const tell = () => {
+        wake()
+        tellEnds()
+      }
+      void persist().then(tell, tell)
     })
   // A turn from before a restart: its process may still run, and then it holds the session.
   for (const record of turns.filter((item) => !item.ended)) {
@@ -498,7 +771,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
     origin,
     account: signIn,
     queued,
-    busy: (session) => blocked.has(session),
+    busy: queued ? (session) => blocked.has(session) : busy,
     onTurn: (turn, ended) => woken.set(id, { turn, ended }),
   })
 
@@ -514,12 +787,26 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
   let recheckAt = 0
   let sentStarts: number | undefined
   let wake = () => {}
+  // Sends ended turns beside an open long poll. Cutting the poll could lose an event the app just handed over.
+  let tellEnds = () => {}
+  let telling = Promise.resolve()
+  let endHalt: Error | undefined
   // A room notice shortens the gap between two turns to a short pause that a burst of notices keeps pushing back.
   let hasten = () => {}
   let noticed = false
 
   const note = (entry: Json) => logger.info({ connect: { origin, ...entry } })
-  const record = (change: Json) => existsSync(app.token) && writeJson(app.status, { ...readJson<Json>(app.status), ...change })
+  const record = (change: Json) => {
+    if (!existsSync(app.token)) return false
+    try {
+      writeJson(app.status, { ...readStatus(), ...change }, 0o600, false)
+    } catch (error) {
+      if (isEnoent(error) && !existsSync(app.token)) return false
+      throw error
+    }
+    cache?.invalidate(app.status)
+    return true
+  }
   // A notice or a change of the socket's status ends an idle pause early. The gap between two turns throttles
   // reading only: a notice cuts it to NOTICE_MS, a status change doesn't.
   const pause = (ms: number, early = false, gap = false) =>
@@ -580,24 +867,28 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
   const current = (other?: Tokens) => other?.accessToken === tokens?.accessToken && other?.refreshToken === tokens?.refreshToken
   const checkConnection = () => {
     if (!current(state.tokens(origin))) throw replaced
+    if (endHalt) throw endHalt
   }
 
   type Send = (path: string, init?: RequestInit) => Promise<Response>
 
   async function turn(): Promise<number> {
+    if (settled.size) pruneSettled(now())
     const saved = state.tokens(origin)
     if (!saved) return -1
+    if (batchDirty) await persist()
     if (!current(saved)) {
       settled.clear()
       pendingStarts.clear()
+      if (account(saved) !== (tokens ? account(tokens) : initialAccount)) pendingAcks.clear()
       cursor = 0
       roomId = null
       roomAsked = false
       dirty = true
     }
     tokens = saved
-    const settings = readJson<Settings>(app.settings)
-    if (!settings?.enabled || readJson<AppStatus>(app.status)?.stopped) {
+    const settings = readSettings()
+    if (!settings?.enabled || readStatus()?.stopped) {
       closeRoom()
       return idleMs
     }
@@ -615,6 +906,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
         })
         checkConnection()
         writeJson(app.token, next)
+        cache?.invalidate(app.token)
         tokens = next
       })().finally(() => (renewing = undefined)))
     const send: Send = async (path, init = {}) => {
@@ -639,6 +931,24 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
 
     if (tokens.expiresAt - EARLY_MS < now()) await renew()
     syncRoom()
+    // An acknowledgement the app refuses holds up neither the others nor the read. The turn fails at its end, so the retry backs off.
+    let refused: AckRefused | undefined
+    const rememberRefusal = (error: unknown) => {
+      if (!(error instanceof AckRefused)) throw error
+      refused ??= error
+    }
+    const flush = async <T>(items: readonly T[], worker: (item: T) => Promise<void>) => {
+      const attempt = (item: T) => worker(item).catch(rememberRefusal)
+      // Save successful changes even on failure, without masking a halt if the save also fails.
+      const outcomes = await Promise.allSettled([runConcurrent(items, CONNECT_CONCURRENCY, attempt, () => signal.aborted)])
+      if (batchDirty) outcomes.push(...await Promise.allSettled([persist()]))
+      throwFailure(outcomes)
+    }
+    await flush([...pendingAcks.values()], async (ack) => {
+      await (await post(ack, send)).body?.cancel()
+      pendingAcks.delete(ack.id)
+      batchDirty = true
+    })
     let waiting = false
     for (const [key, pending] of pendingStarts) {
       if (pending.account !== signIn) continue
@@ -647,71 +957,144 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
         continue
       }
       pendingStarts.delete(key)
-      await handle(pending.event, send, signIn, settings, pending.result)
+      await handle(pending.event, send, signIn, settings, pending.result).catch(rememberRefusal)
     }
-    for (const entry of ready()) await drain(entry, send, signIn)
-    for (const item of turns.filter((item) => item.ended)) await end(item, send)
+    await flush(ready(), (entry) => drain(entry, send, signIn))
+    // The app accepts an end only after it has recorded the wake, even if the turn finished during a failed save.
+    // Each completion during a poll can trigger another flush. Retry failures only on the next reader turn.
+    const attemptedEnds = new Set<string>()
+    const flushEnds = () => flush(
+      turns.filter((item) => item.ended && !pendingAcks.has(item.id) && !attemptedEnds.has(item.id)),
+      (item) => {
+        attemptedEnds.add(item.id)
+        return end(item, send)
+      },
+    )
+    await flushEnds()
     if (queue.length) waiting = true
     const starts = settings.starts ? 1 : 0
     const live = room?.connected()
     // The app learns whether this computer may start sessions only from a read.
-    if (live && !dirty && starts === sentStarts && now() < recheckAt) return idleMs
+    if (live && !dirty && starts === sentStarts && now() < recheckAt) {
+      if (refused) throw refused
+      return idleMs
+    }
     dirty = false
     polledWith = tokens
     poll = new AbortController()
     const asking = Boolean(joinRoom) && !roomAsked && now() >= restUntil
-    pollLong = !live && !asking
-    const query = new URLSearchParams({ after: String(cursor), wait: String(live || asking ? 0 : waiting ? 2 : waitSeconds), ...self, starts: String(starts) })
+    const wait = live || asking || refused ? 0 : waiting ? 2 : waitSeconds
+    pollLong = wait > 0
+    const query = new URLSearchParams({ after: String(cursor), wait: String(wait), ...self, starts: String(starts) })
     if (starts) {
       // Older apps reject the entire read if a project contains a slash, but ignore unknown parameters.
       for (const project of projectNames((await host.projects?.()) ?? [])) query.append(project.includes("/") ? "repo" : "project", project)
     }
-    const res = await send(`${FEED_PATH}?${query}`, { signal: AbortSignal.any([signal, poll.signal]) }).catch((error) => {
-      if (signal.aborted || !poll?.signal.aborted) throw error
-    })
-    poll = undefined
-    if (!res) return 0
-    if (!res.ok) {
-      await res.body?.cancel()
-      throw new Error(`The app answered ${res.status}. Retrying.`)
+    let endError: Error | undefined
+    if (pollLong) {
+      // Transient failures retry next turn. Loss of permission stops even an open poll.
+      tellEnds = () => {
+        telling = telling.then(flushEnds).catch((error) => {
+          if (!error?.halt) {
+            endError ??= error
+            return
+          }
+          endHalt = error
+          poll?.abort()
+        })
+      }
+      // A turn may have ended since the flush above.
+      tellEnds()
     }
-    sentStarts = starts
-    roomAsked = true
-    roomId = res.headers.get(ROOM_HEADER)
-    syncRoom()
-    const page = res.status === 204 ? null : v.parse(PageSchema, await res.json())
+    const readPage = async (controller: AbortController) => {
+      const res = await send(`${FEED_PATH}?${query}`, { signal: AbortSignal.any([signal, controller.signal]) })
+        .catch((error) => {
+          if (signal.aborted || !poll?.signal.aborted) throw error
+        })
+        .finally(() => (tellEnds = () => {}))
+      poll = undefined
+      if (!res) {
+        await telling
+        if (endError) throw endError
+        if (refused) throw refused
+        return undefined
+      }
+      if (!res.ok) {
+        await res.body?.cancel()
+        throw new Error(`The app answered ${res.status}. Retrying.`)
+      }
+      sentStarts = starts
+      roomAsked = true
+      roomId = res.headers.get(ROOM_HEADER)
+      syncRoom()
+      return res.status === 204 ? null : v.parse(PageSchema, await res.json())
+    }
+    let page = await readPage(poll)
+    const seen = new Set<string>()
+    const replayLimit = pendingAcks.size + SETTLED_MAX
+    if (page === undefined) return 0
     checkConnection()
     record({ lastPollAt: new Date(now()).toISOString(), error: null })
     // Read again within a minute, whether or not this turn gets to the end. An empty read keeps a recheck already set for events.
     if (page?.events.length || recheckAt <= now()) recheckAt = now() + recheckMs
-    if (page) {
+    while (page) {
+      const before = seen.size
       // One session's events go in order, and distinct sessions go side by side, so a slow wake holds up only its own.
-      const sessions = new Map<unknown, unknown[]>()
+      type ParsedItem = { ok: true; event: FeedEvent } | { ok: false; raw: unknown }
+      const sessions = new Map<unknown, ParsedItem[]>()
       for (const raw of page.events) {
-        const event = v.safeParse(FeedEventSchema, raw)
-        const key = event.success ? (event.output.session ?? event.output.dropId) : raw
-        sessions.set(key, [...(sessions.get(key) ?? []), raw])
+        const parsed = v.safeParse(FeedEventSchema, raw)
+        const id = parsed.success ? parsed.output.id : rawEventId(raw)
+        if (typeof id === "string") {
+          if (seen.has(id)) continue
+          seen.add(id)
+          // Count replays for pagination, but only the flush may retry a saved acknowledgement.
+          if (pendingAcks.has(id)) continue
+        }
+        const key = parsed.success ? (parsed.output.session ?? parsed.output.dropId) : raw
+        const item: ParsedItem = parsed.success ? { ok: true, event: parsed.output } : { ok: false, raw }
+        let bucket = sessions.get(key)
+        if (!bucket) {
+          bucket = []
+          sessions.set(key, bucket)
+        }
+        bucket.push(item)
       }
       const outcomes = await Promise.allSettled(
-        [...sessions.values()].map(async (events) => {
-          for (const raw of events) {
+        [...sessions.values()].map(async (items) => {
+          for (const item of items) {
             // A read or an earlier wake may have outlasted the permission to dispatch.
             checkConnection()
-            const latest = readJson<Settings>(app.settings)
+            const latest = readSettings()
             if (signal.aborted || !latest?.enabled) return false
-            const event = v.safeParse(FeedEventSchema, raw)
-            if (event.success) await handle(event.output, send, signIn, latest)
-            else await refuse(raw, send)
+            if (item.ok) await handle(item.event, send, signIn, latest).catch(rememberRefusal)
+            else await refuse(item.raw, send).catch(rememberRefusal)
           }
           return true
         }),
       )
-      const failure = outcomes.find((outcome) => outcome.status === "rejected")
-      if (failure) throw failure.reason
+      throwFailure(outcomes)
       if (outcomes.some((outcome) => outcome.status === "fulfilled" && !outcome.value)) return idleMs
+      const advanced = page.cursor > cursor
       cursor = Math.max(cursor, page.cursor)
-      if (page.events.length >= FEED_PAGE) dirty = true
+      if (page.events.length >= FEED_PAGE) {
+        dirty = true
+        // More is waiting, so the next read takes the short pause of a notice. A page that repeats keeps the full gap.
+        if (advanced) noticed = true
+      }
+      // Backoff can outlast the resend interval. Read past refused replays while
+      // the app holds them, stopping on repeats or at the replay cache budget.
+      if (!refused || page.events.length < FEED_PAGE || seen.size === before || seen.size >= replayLimit) break
+      checkConnection()
+      query.set("after", String(cursor))
+      query.set("wait", "0")
+      pollLong = false
+      poll = new AbortController()
+      page = await readPage(poll)
     }
+    await telling
+    if (endError) throw endError
+    if (refused) throw refused
     backoff = 0
     return 0
   }
@@ -720,14 +1103,17 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
     const session = event.session
     if (session !== null) {
       if (!(await host.find(session))) return { status: "elsewhere", session }
-      if (blocked.has(session)) return { status: "queued", via: session.split(":")[0], session }
+      // A wake the app won't let go yet still goes before this one.
+      if (busy(session)) return { status: "queued", via: session.split(":")[0], session }
     }
     return host.send(event, context(event.id, signIn))
   }
 
   // Matched by id: an unacknowledged event comes back, possibly with a seq below the cursor.
   async function handle(event: FeedEvent, send: Send, signIn: string, settings: Settings, startResult?: WakeResult) {
-    let ack = settled.get(event.id)
+    // After a restart only the saved acknowledgement remembers this wake. The flush owns its retries.
+    if (pendingAcks.has(event.id)) return
+    let ack = getSettled(event.id)
     if (!ack) {
       const known = plain(event)
       if (event.kind === "start" && known && settings.starts && !startResult) {
@@ -752,58 +1138,78 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       }
       ack = toAck(event.id, result)
       if (ack.status === "elsewhere") ack.listener = listener
-      settled.set(event.id, ack)
-      follow(event, ack)
+      rememberSettled(event.id, ack)
+      if (waits(ack) || (woken.has(event.id) && (ack.status === "delivered" || ack.status === "queued"))) pendingAcks.set(event.id, ack)
+      await follow(event, ack)
+    } else if (batchDirty) {
+      // The save failed the first time this event came, so the app still waits for its answer.
+      await persist()
     }
     const res = await acknowledge(ack, send)
+    if (pendingAcks.delete(event.id)) batchDirty = true
     await res.body?.cancel()
     note({ event: "acknowledged", id: event.id, kind: event.kind, status: ack.status, http: res.status })
   }
 
+  function rawEventId(raw: unknown) {
+    return typeof raw === "object" && raw !== null && "id" in raw ? raw.id : undefined
+  }
+
   /** Acknowledges an event that isn't one as failed, so the app stops sending it. One with no id can't be answered. */
   async function refuse(raw: unknown, send: Send) {
-    const id = (raw as { id?: unknown } | null)?.id
+    const id = rawEventId(raw)
     if (typeof id !== "string") return note({ event: "malformed" })
     await (await acknowledge({ id, status: "failed" }, send)).body?.cancel()
     note({ event: "acknowledged", id, status: "failed" })
   }
 
   /** Queues a wake that waits for a busy session, and keeps a delivered wake's turn until the app hears that it ended. */
-  function follow(event: FeedEvent, ack: Ack) {
+  async function follow(event: FeedEvent, ack: Ack, dirtyQueue = false) {
     const woke = woken.get(event.id)
     woken.delete(event.id)
     const queued = queue.some((entry) => entry.event.id === event.id)
     if (waits(ack) && !queued) {
       queue = [...queue, { event, via: ack.via, session: ack.session! }]
-      save()
+      dirtyQueue = true
+    } else if (!waits(ack) && queued) {
+      queue = queue.filter((entry) => entry.event.id !== event.id)
+      dirtyQueue = true
     }
-    if (!waits(ack) && queued) unqueue(event.id)
-    if (!woke) return
-    if (waits(ack) || (ack.status === "delivered" && ack.via !== "t3")) hold(ack.session!, woke.ended)
-    if (ack.status === "delivered" || (ack.status === "queued" && ack.via === "t3")) {
-      const item: TurnRecord = { id: event.id, ...woke.turn }
-      turns = [...turns, item]
-      save()
-      void track(item, woke.ended)
+    if (woke) {
+      if (waits(ack) || (ack.status === "delivered" && ack.via !== "t3")) hold(ack.session!, woke.ended)
+      if (ack.status === "delivered" || (ack.status === "queued" && ack.via === "t3")) {
+        const item: TurnRecord = { id: event.id, ...woke.turn }
+        turns = [...turns, item]
+        dirtyQueue = true
+        void track(item, woke.ended)
+      }
+    }
+    if (dirtyQueue) {
+      batchDirty = true
+      await persist()
     }
   }
 
-  /** The first queued wake of each session that no running turn holds. */
+  /** The first queued wake of each session that no running turn holds. One with an older acknowledgement to send waits for it. */
   function ready() {
     const heads = new Map<string, QueueEntry>()
     for (const entry of queue) if (!heads.has(entry.session)) heads.set(entry.session, entry)
-    return [...heads.values()].filter((entry) => !blocked.has(entry.session))
+    return [...heads.values()].filter((entry) => !blocked.has(entry.session) && !pendingAcks.has(entry.event.id))
+  }
+
+  async function post(ack: Ack, send: Send) {
+    const res = await send(`${FEED_PATH}/ack`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(ack) })
+    if (!retryable(res.status)) return res
+    await res.body?.cancel()
+    throw new AckRefused(res.status)
   }
 
   async function acknowledge(ack: Ack, send: Send) {
-    const res = await send(`${FEED_PATH}/ack`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(ack) })
-    if (!res.ok) {
-      await res.body?.cancel()
-      throw new Error(`The acknowledgement failed (HTTP ${res.status}). Retrying.`)
-    }
-    return res
+    const res = await post(ack, send)
+    if (res.ok) return res
+    await res.body?.cancel()
+    throw new AckRefused(res.status)
   }
-  const post = (ack: Ack, send: Send) => send(`${FEED_PATH}/ack`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(ack) })
 
   // Claims the wake as delivered first: the app answers with the status it keeps, so a message cancelled meanwhile never reaches the session.
   async function drain(entry: QueueEntry, send: Send, signIn: string) {
@@ -812,29 +1218,33 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
     if (entry.sending) {
       const res = await post({ id: event.id, status: "failed", ...(via && { via }), session }, send)
       await res.body?.cancel()
-      if (retryable(res.status)) throw new Error(`The acknowledgement failed (HTTP ${res.status}). Retrying.`)
       unqueue(event.id)
       return note({ event: "unqueued", id: event.id, status: "uncertain" })
     }
     const claim = await post({ id: event.id, status: "delivered", ...(via && { via }), session }, send)
-    if (retryable(claim.status)) {
-      await claim.body?.cancel()
-      throw new Error(`The acknowledgement failed (HTTP ${claim.status}). Retrying.`)
-    }
     const kept = claim.ok ? (v.safeParse(AckResponseSchema, await claim.json()).output as { status?: string } | undefined)?.status ?? "delivered" : (await claim.body?.cancel(), claim.status)
     if (kept !== "delivered") {
       unqueue(event.id)
       return note({ event: "unqueued", id: event.id, status: kept })
     }
     entry.sending = true
-    save()
+    try {
+      await persist()
+    } catch (error) {
+      // Nothing went out, so the next turn sends it instead of reporting it as uncertain.
+      delete entry.sending
+      throw error
+    }
     const ack = toAck(event.id, await host.send({ ...event, session }, context(event.id, signIn, true)))
     delete entry.sending
-    if (waits(ack)) save()
-    else unqueue(event.id)
-    settled.set(event.id, ack)
-    follow(event, ack)
-    if (ack.status !== "delivered") await (await acknowledge(ack, send)).body?.cancel()
+    rememberSettled(event.id, ack)
+    if (ack.status !== "delivered") pendingAcks.set(event.id, ack)
+    await follow(event, ack, true)
+    if (ack.status !== "delivered") {
+      await (await acknowledge(ack, send)).body?.cancel()
+      pendingAcks.delete(event.id)
+      batchDirty = true
+    }
     note({ event: "acknowledged", id: event.id, kind: event.kind, status: ack.status })
   }
 
@@ -842,9 +1252,8 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
   async function end(item: TurnRecord, send: Send) {
     const res = await post({ id: item.id, status: "ended" }, send)
     await res.body?.cancel()
-    if (retryable(res.status)) throw new Error(`The acknowledgement failed (HTTP ${res.status}). Retrying.`)
     turns = turns.filter((other) => other !== item)
-    save()
+    batchDirty = true
     note({ event: "ended", id: item.id, http: res.status })
   }
 
@@ -857,7 +1266,13 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       let next: number
       let failed = false
       try {
-        next = await turn()
+        endHalt = undefined
+        try {
+          next = await turn()
+        } finally {
+          await telling
+          if (endHalt) checkConnection()
+        }
         if (next < 0) break
       } catch (error) {
         if (signal.aborted) break
@@ -874,7 +1289,10 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
         dirty = true
         backoff = Math.min(backoff ? backoff * 2 : backoffMs, maxBackoffMs)
         const message = error instanceof TypeError ? `Could not reach the app (${(error.cause as { code?: string })?.code ?? "network error"}). Retrying.` : (error as Error).message
-        record({ error: message })
+        // The same disk failure can prevent writing the status. Keep retrying the queue.
+        try {
+          record({ error: message })
+        } catch {}
         note({ event: "poll_failed", reason: message })
         next = backoff
       }
@@ -911,6 +1329,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       (stopped ??= (async () => {
         stopping.abort()
         await running
+        if (saving) await saving
         await goodbye()
       })()),
   }
@@ -934,9 +1353,10 @@ export function startConnect(options: ConnectOptions) {
 
   function sync() {
     const origins = state.origins()
+    const current = new Set(origins)
     for (const origin of origins) if (!readers.has(origin) && !leaving.has(origin)) readers.set(origin, startReader(origin, state, listener, settings))
     for (const [origin, reader] of readers) {
-      if (origins.includes(origin)) continue
+      if (current.has(origin)) continue
       readers.delete(origin)
       void reader.stop()
     }

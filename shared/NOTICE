@@ -1,0 +1,5 @@
+codex-shadow.ts
+
+Adapted from ViteHub (https://github.com/vite-hub/vitehub), Apache-2.0,
+and modified for use outside ViteHub. The source has the license in
+shared/LICENSE-APACHE.

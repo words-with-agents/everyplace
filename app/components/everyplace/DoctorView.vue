@@ -1,20 +1,36 @@
 <script setup lang="ts">
+import { defineAsyncComponent, effectScope, type EffectScope, type Ref } from "vue"
 import { formatTimeAgo } from "@vueuse/core"
 import { bytes, online } from "../../utils/computer"
 import MachineStatus from "./MachineStatus.vue"
 import { agents } from "../../../shared/agents"
-import { agentCells, agentSetup, diagnoseItems, diagnoseMachines, startupCost } from "../../../shared/doctor"
+import { agentCells, agentSetup, diagnoseItems, diagnoseMachines, startupCost, type Finding } from "../../../shared/doctor"
 import type { Machine, View, WorkspaceDetail } from "../../../shared/workspace"
 import ComputerDevice from "./ComputerDevice.vue"
 import ComputerScope from "./ComputerScope.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 import PageHeader from "./PageHeader.vue"
-import PairModal from "./PairModal.vue"
+
+const PairModal = defineAsyncComponent(() => import("./PairModal.vue"))
 
 const props = defineProps<{ workspace: WorkspaceDetail; refresh: () => Promise<void> }>()
 const emit = defineEmits<{ go: [view: View] }>()
 const toast = useToast()
-const now = useClock(5000)
+const { everyplaceBuilt } = useRuntimeConfig().public
+const slowNow = useClock(15_000)
+const fastClock = shallowRef<{ now: Ref<Date> } | null>(null)
+let fastScope: EffectScope | null = null
+function stopFastClock() {
+  fastScope?.stop()
+  fastScope = null
+  fastClock.value = null
+}
+let lastNow = slowNow.value
+const now = computed(() => {
+  const candidate = fastClock.value?.now.value ?? slowNow.value
+  if (candidate.getTime() >= lastNow.getTime()) lastNow = candidate
+  return lastNow
+})
 const pairing = ref(false)
 const sending = ref<string | null>(null)
 const opened = ref<string[]>([])
@@ -26,20 +42,83 @@ const itemFindings = computed(() => diagnoseItems(items.value))
 const startup = computed(() => startupCost({ items: items.value }))
 const empty = computed(() => !props.workspace.machines.length && !itemFindings.value.length && !startup.value.rows.length)
 const routes = { teleproxy: "Teleproxy", "local-proxy": "Local proxy", "remote-proxy": "Remote proxy", default: "Default" }
-const rows = computed(() => machines.value.map(machine => {
-  const findings = diagnoseMachines({ revision: props.workspace.revision, items: items.value, machines: [machine] }, now.value.getTime())
+const machineAgents = computed(() => machines.value.map(machine => {
+  const setup = agentSetup(machine)
   return {
     machine,
-    online: online(machine, now.value),
-    cells: agentCells(machine, props.workspace.revision, items.value),
-    agents: agentSetup(machine),
-    result: machine.doctor?.result,
-    findings,
-    act: findings.some(finding => finding.level === "act"),
+    agents: setup,
+    cells: agentCells(machine, props.workspace.revision, items.value, setup),
   }
 }))
+
+type DoctorRow = {
+  machine: Machine
+  online: boolean
+  cells: ReturnType<typeof agentCells>
+  agents: ReturnType<typeof agentSetup>
+  result: NonNullable<Machine["doctor"]>["result"] | undefined
+  findings: Finding[]
+  act: boolean
+}
+
+function sameFindings(a: readonly Finding[], b: readonly Finding[]) {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const left = a[i]!
+    const right = b[i]!
+    if (left.level !== right.level || left.icon !== right.icon || left.title !== right.title || left.detail !== right.detail || left.view !== right.view || left.action !== right.action) {
+      return false
+    }
+  }
+  return true
+}
+
+const rows = computed<DoctorRow[]>((previous) => {
+  const at = now.value.getTime()
+  const prevById = previous ? new Map(previous.map(row => [row.machine.id, row])) : undefined
+  let changed = !previous || previous.length !== machineAgents.value.length
+  const next = machineAgents.value.map(({ machine, agents, cells }, index) => {
+    const isOnline = online(machine, now.value)
+    const findings = diagnoseMachines({ revision: props.workspace.revision, items: items.value, machines: [machine] }, at, everyplaceBuilt)
+    const prev = prevById?.get(machine.id)
+    if (
+      prev
+      && prev.machine === machine
+      && prev.online === isOnline
+      && prev.cells === cells
+      && prev.agents === agents
+      && prev.result === machine.doctor?.result
+      && sameFindings(prev.findings, findings)
+    ) {
+      if (previous?.[index] !== prev) changed = true
+      return prev
+    }
+    changed = true
+    return {
+      machine,
+      online: isOnline,
+      cells,
+      agents,
+      result: machine.doctor?.result,
+      findings,
+      act: findings.some(finding => finding.level === "act"),
+    }
+  })
+  return changed ? next : previous!
+})
 const waiting = (m: Machine) => m.doctor && !m.doctor.result && now.value.getTime() - m.doctor.requestedAt < 90_000
 const running = computed(() => machines.value.some(m => waiting(m) && online(m, now.value)))
+watch(running, (active) => {
+  if (!active) {
+    stopFastClock()
+    return
+  }
+  if (fastScope) return
+  fastScope = effectScope()
+  const fastNow = fastScope.run(() => useClock(5000))
+  fastClock.value = fastNow ? { now: fastNow } : null
+}, { immediate: true })
+onBeforeUnmount(stopFastClock)
 const checked = computed(() => Math.max(0, ...machines.value.map(m => m.doctor?.result?.completedAt ?? 0)))
 
 function status(m: Machine) {
@@ -59,8 +138,8 @@ async function run(machineId?: string) {
   try {
     await $fetch(`/api/workspaces/${props.workspace.id}/doctor`, { method: "POST", query: { machineId: machineId ?? (scope.value || undefined) } })
     await props.refresh()
-  } catch {
-    toast.add({ title: "Couldn't start the check", description: "Check your connection and try again.", color: "error" })
+  } catch (error) {
+    toast.add({ title: "Couldn't start the check", description: problemText(error), color: "error" })
   } finally {
     sending.value = null
   }
@@ -234,7 +313,7 @@ async function run(machineId?: string) {
         <p v-if="startup.more" class="text-xs text-dimmed">and {{ startup.more }} more</p>
       </div>
     </details>
-    <PairModal v-model:open="pairing" :workspace="workspace" @refresh="refresh()" />
+    <PairModal v-if="pairing" v-model:open="pairing" :workspace="workspace" @refresh="refresh()" />
   </div>
 </template>
 
@@ -246,7 +325,8 @@ async function run(machineId?: string) {
   border-radius: 999px;
   background: var(--ink);
 }
-.doctor-mark[data-state="behind"] { background: var(--accent-ink); }
+/* Half filled: phones hide the revision beside it, and color alone can't set it apart from the full dot. */
+.doctor-mark[data-state="behind"] { background: linear-gradient(90deg, var(--accent-ink) 50%, transparent 50%); box-shadow: inset 0 0 0 1.5px var(--accent-ink); }
 .doctor-mark[data-state="attention"] { background: var(--accent-ink); border-radius: 1px; transform: rotate(45deg); }
 .doctor-mark[data-state="none"] { height: 1.5px; border-radius: 0; background: var(--quiet); opacity: 0.6; }
 .doctor-mark[data-state="unknown"] { background: none; border: 1.5px dotted var(--quiet); }

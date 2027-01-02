@@ -15,8 +15,8 @@ async function toggleSessions() {
   try {
     await $fetch(`/api/workspaces/${props.workspace.id}/share-sessions`, { method: "POST", body: { enabled: !props.shareSessions } })
     emit("access")
-  } catch {
-    toast.add({ title: "Couldn't change session sharing. Try again.", color: "error" })
+  } catch (e) {
+    toast.add({ title: "Couldn't change session sharing", description: problemText(e), color: "error" })
   } finally {
     savingSessions.value = false
   }
@@ -26,13 +26,16 @@ async function save() {
   if (busy.value || !name.value.trim()) return
   busy.value = true
   try {
+    const trimmed = name.value.trim()
+    const body = logo.value === props.workspace.logo || Boolean(logo.value?.startsWith("/"))
+      ? { name: trimmed }
+      : { name: trimmed, logo: logo.value }
     await $fetch(`/api/workspaces/${props.workspace.id}`, {
-      method: "PATCH", body: { name: name.value.trim(), logo: logo.value },
+      method: "PATCH", body,
     })
     emit("saved")
   } catch (e) {
-    error.value = (e as { statusCode?: number }).statusCode === 409
-      ? "You already have a profile with that name." : "Couldn't save changes. Try again."
+    error.value = `Couldn't save changes. ${problemText(e)}`
   } finally {
     busy.value = false
   }
@@ -44,7 +47,7 @@ async function save() {
     <template #body>
       <form id="edit-workspace" class="flex flex-col gap-2" @submit.prevent="save">
         <div class="mb-4 flex flex-wrap items-center gap-2">
-          <UiAvatar :src="logo ?? undefined" :alt="name" size="lg" class="rounded-lg" />
+          <UiAvatar :src="logo ?? undefined" :alt="name" size="lg" class="rounded-lg!" />
           <UiButton variant="outline" :label="logo ? 'Change logo' : 'Upload logo'" :disabled="busy" @click="choose()" />
           <UiButton v-if="logo" variant="ghost" label="Remove logo" :disabled="busy" @click="logo = null" />
         </div>

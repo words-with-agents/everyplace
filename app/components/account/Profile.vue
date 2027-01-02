@@ -37,7 +37,7 @@ async function save() {
 <template>
   <form class="flex max-w-lg flex-col gap-6 text-sm" @submit.prevent="save">
     <div class="flex flex-wrap items-center gap-3">
-      <UiAvatar :src="image ?? undefined" :alt="name" size="lg" class="size-16 ring-1 ring-default" />
+      <UiAvatar :src="image ?? undefined" :alt="name" size="lg" class="size-16! ring-1 ring-default" />
       <UiButton variant="outline" :label="image ? 'Change photo' : 'Upload photo'" :disabled="saving" :loading="busy" @click="choose()" />
       <UiButton v-if="image" variant="ghost" label="Remove photo" :disabled="saving || busy" @click="image = null" />
     </div>

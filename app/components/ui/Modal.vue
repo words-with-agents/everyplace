@@ -15,7 +15,7 @@ watch(open, (visible) => {
     <DialogBackdrop class="fixed inset-0 z-50 bg-inverted/40 dark:bg-default/75" />
     <DialogContent
       data-slot="dialog-content"
-      class="fixed inset-0 z-50 m-auto flex max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] flex-col overflow-hidden rounded-xl bg-default p-0 text-default ring-1 ring-surface"
+      class="fixed inset-0 z-50 m-auto flex max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] flex-col gap-0 overflow-hidden rounded-xl bg-default p-0 text-default ring-1 ring-surface"
       :class="$slots.navigation ? 'h-[min(85dvh,48rem)] max-w-5xl md:flex-row' : 'h-fit max-w-lg'"
       :initial-focus="initialFocus"
       :final-focus="() => opener?.isConnected ? opener : fallbackFocus?.()"
@@ -28,7 +28,7 @@ watch(open, (visible) => {
           </div>
           <DialogClose :disabled="busy">
             <template #render="{ props }">
-              <UiButton v-bind="props" class="-m-1" :class="$slots.navigation && 'md:absolute md:top-5 md:right-5'" variant="ghost" icon="i-mingcute-close-line" aria-label="Close" />
+              <UiButton v-bind="props" data-slot="button" class="-m-1" :class="$slots.navigation && 'md:absolute md:top-5 md:right-5'" variant="ghost" icon="i-mingcute-close-line" aria-label="Close" />
             </template>
           </DialogClose>
         </header>

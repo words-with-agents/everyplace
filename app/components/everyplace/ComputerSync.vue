@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { viewPath } from "../../../shared/workspace-routes"
-import type { Item, Machine, WorkspaceDetail } from "../../../shared/workspace"
+import type { Machine, WorkspaceDetail } from "../../../shared/workspace"
 import { syncStatus } from "../../utils/computer"
 import ComputerDevice from "./ComputerDevice.vue"
 import SyncButton from "./SyncButton.vue"
@@ -19,13 +19,31 @@ const summary = computed(() => {
     : { label: `${ready} of ${machines.length} up to date` + (paused ? ` · ${paused} paused for local changes` : ""), color: "warning" }
 })
 const skills = computed(() => props.workspace.items.filter(item => item.kind === "skill").sort((a, b) => a.name.localeCompare(b.name)))
-function assignment(skill: Item, machine: Machine) {
-  const excluded = machine.exclusions.filter(e => e.itemId === skill.id)
-  if ((!machine.skillFiles && Object.keys(skill.files ?? {}).length) || (!machine.skillTargets && excluded.length)) return "Update CLI"
-  if (!excluded.length) return "Codex and Claude Code"
-  if (excluded.length === 2) return "Not assigned"
-  return excluded[0]?.agent === "codex" ? "Claude Code" : "Codex"
-}
+const skillAssignments = computed(() => {
+  const machine = props.machine
+  if (!machine) return []
+  const byItem = new Map<string, Machine["exclusions"]>()
+  for (const exclusion of machine.exclusions) {
+    const list = byItem.get(exclusion.itemId)
+    if (list) list.push(exclusion)
+    else byItem.set(exclusion.itemId, [exclusion])
+  }
+  return skills.value.map((skill) => {
+    const excluded = byItem.get(skill.id)
+    const count = excluded?.length ?? 0
+    let label: string
+    if ((!machine.skillFiles && (skill.filePaths?.length ?? Object.keys(skill.files ?? {}).length) > 0) || (!machine.skillTargets && count > 0)) {
+      label = "Update CLI"
+    } else if (!count) {
+      label = "Codex and Claude Code"
+    } else if (count === 2) {
+      label = "Not assigned"
+    } else {
+      label = excluded![0]?.agent === "codex" ? "Claude Code" : "Codex"
+    }
+    return { skill, label }
+  })
+})
 </script>
 
 <template>
@@ -61,14 +79,15 @@ function assignment(skill: Item, machine: Machine) {
       <p class="mt-1.5 wrap-anywhere text-sm text-muted">
         {{ skills.length ? `To change assignments on ${machine.name}, open a skill and choose Computers.` : "There are no skills in this profile." }}
       </p>
-      <dl>
-        <div v-for="skill in skills" :key="skill.id" class="computer-fact">
+      <!-- The clock re-renders this view every 15 seconds. The list only depends on these two values. -->
+      <dl v-memo="[workspace.id, skillAssignments]">
+        <div v-for="{ skill, label } in skillAssignments" :key="skill.id" class="computer-fact">
           <dt>
             <NuxtLink :to="{ path: viewPath('skills'), query: { workspace: workspace.id, item: skill.id } }" class="hover:underline">
               {{ skill.name }}
             </NuxtLink>
           </dt>
-          <dd>{{ assignment(skill, machine) }}</dd>
+          <dd>{{ label }}</dd>
         </div>
       </dl>
     </template>

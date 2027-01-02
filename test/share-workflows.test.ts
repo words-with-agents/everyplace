@@ -42,6 +42,24 @@ test("only complete days leave the device, with no private fields, and a complet
   assert.doesNotMatch(readFileSync(join(data, "workflows-shared.db"), "utf8"), /private|desktop|laptop|docs|publish/)
 })
 
+test("30 successful uploads are confirmed in one commit after the last response", async t => {
+  const { data, sent, send } = setup(t)
+  const days = Array.from({ length: 30 }, (_, i) => ({
+    day: new Date(now - i * 86_400_000).toISOString().slice(0, 10), complete: true, rows: [row],
+  }))
+  // SQLite increments the file change counter once per commit in rollback journal mode.
+  const commits = () => readFileSync(join(data, "workflows-shared.db")).readUInt32BE(24)
+  let reserved = 0
+  await shareWorkflows(data, "laptop", () => days, async (body: unknown) => {
+    if (!sent.length) reserved = commits()
+    assert.equal(commits(), reserved)
+    return send(body)
+  }, now)
+  assert.equal(commits(), reserved + 1)
+  await shareWorkflows(data, "laptop", () => days, send, now + 1)
+  assert.equal(sent.length, 30)
+})
+
 test("one request reports all 90 empty days, whose acknowledgment survives a restart", async t => {
   const { data, sent, send } = setup(t)
   const empty = Array.from({ length: 90 }, (_, i) => ({
@@ -106,25 +124,27 @@ test("parallel workflow uploads stop scheduling on 401, persist confirmed days, 
     complete: true,
     rows: [{ ...row, runs: i + 1 }],
   }))
-  let calls = 0
-  await assert.rejects(shareWorkflows(data, "laptop", () => days, async () => {
-    calls++
-    await new Promise(resolve => setTimeout(resolve, 10))
-    throw Object.assign(new Error("Unauthorized"), { status: 401 })
+  const calls: string[] = []
+  await assert.rejects(shareWorkflows(data, "laptop", () => days, async ({ day }: { day: string }) => {
+    calls.push(day)
+    if (day === days[0]!.day) throw Object.assign(new Error("Unauthorized"), { status: 401 })
+    return { stored: true }
   }, now), { status: 401 })
-  assert.ok(calls <= 5, `expected bounded workers to stop scheduling on 401, got ${calls} calls`)
+  assert.equal(calls.length, 5)
 
+  const pending: string[] = []
   await assert.rejects(shareWorkflows(data, "laptop", () => days, async (body: any) => {
-    await new Promise(resolve => setTimeout(resolve, 5))
-    if (body.day === "2026-12-03" || body.day === "2026-12-08") throw new Error("offline")
+    pending.push(body.day)
+    if (body.day === "2026-12-01" || body.day === "2026-12-08") throw new Error("offline")
     return { stored: true }
   }, now + 1), /offline/)
+  assert.deepEqual(pending, days.map(d => d.day).filter(day => !calls.slice(1).includes(day)))
   const retried: string[] = []
   await shareWorkflows(data, "laptop", () => days, async (body: any) => {
     retried.push(body.day)
     return { stored: true }
   }, now + 2)
-  assert.deepEqual(retried.sort(), ["2026-12-03", "2026-12-08"])
+  assert.deepEqual(retried.sort(), ["2026-12-01", "2026-12-08"])
 
   // Unchanged re-run leaves the shared database unchanged.
   const { statSync } = await import("node:fs")

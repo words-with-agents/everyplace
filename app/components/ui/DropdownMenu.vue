@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { createMenuController, Menu, MenuCheckboxItem, MenuContent, MenuGroup, MenuGroupLabel, MenuItem, MenuTrigger } from "@ui-sdk/vue/menu"
 
-interface Item {
+export interface Item {
   label: string
   type?: "label" | "checkbox"
   icon?: string
@@ -14,9 +14,12 @@ interface Item {
   onSelect?: () => void
 }
 
-defineProps<{ items: Item[][]; content: { align: "start" | "end"; side?: "top" | "bottom" } }>()
+const props = defineProps<{ items: Item[][]; content: { align: "start" | "end"; side?: "top" | "bottom" }; defaultOpen?: boolean; takeFocus?: boolean }>()
 defineEmits<{ "update:open": [open: boolean] }>()
 const menu = createMenuController()
+// A menu that mounts already open replaced the button the person pressed, so the keys have to be moved into it:
+// to the first item after a key, and to the menu itself after a click, as when it opens again later.
+onMounted(() => { if (props.defaultOpen) void menu.open({ focus: props.takeFocus ? "first" : "popup" }) })
 
 function select(item: Item) {
   // A dialog opened by this action needs a trigger to return to after the menu unmounts.
@@ -26,11 +29,11 @@ function select(item: Item) {
 </script>
 
 <template>
-  <Menu :controller="menu" :modal="false" @update:open="$emit('update:open', $event)">
+  <Menu :controller="menu" :modal="false" :default-open="defaultOpen" @update:open="$emit('update:open', $event)">
     <MenuTrigger>
       <template #render="{ props }"><slot :trigger="props" /></template>
     </MenuTrigger>
-    <MenuContent v-bind="content" :side-offset="6" :collision-padding="8" class="everyplace-menu w-58 divide-y divide-default">
+    <MenuContent v-bind="content" :side-offset="6" :collision-padding="8" class="everyplace-menu w-58 divide-y divide-default p-0">
       <slot name="header" />
       <MenuGroup v-for="(group, index) in items" :key="index" class="p-1">
         <template v-for="(item, key) in group" :key="key">

@@ -1,15 +1,15 @@
 import assert from "node:assert/strict"
 import { createHmac } from "node:crypto"
 import { test } from "node:test"
-import { eq } from "drizzle-orm"
+import { eq, sql } from "drizzle-orm"
 import { webhookDeliveries, teleproxyReports, everyplaceWorkspaces } from "../server/databases/default/everyplace.ts"
 import { deviceSync, machineFromToken, setPrimary } from "../server/utils/everyplace.ts"
 import {
-  claimDeliveries, createWebhook, deleteWebhook, listWebhooks, providerHasQuota, readLimited, receiveWebhook,
+  claimDeliveries, createWebhook, deleteWebhook, listWebhooks, passesFilters, providerHasQuota, readLimited, receiveWebhook,
   reportDelivery, rotateWebhookToken, setWebhookEnabled, WebhookBody,
 } from "../server/utils/webhooks.ts"
 import * as v from "valibot"
-import { privateWorkspaces, testDb, testKeys, pairComputer } from "./helpers.ts"
+import { privateWorkspaces, testDb, pairComputer } from "./helpers.ts"
 
 const runners = { t3: true, claude: true, codex: true }
 const base = { name: "Pull requests", prompt: "Review the pull request.", provider: "claudeAgent", model: "claude-sonnet-5-5", project: "everyplace" }
@@ -17,7 +17,7 @@ const base = { name: "Pull requests", prompt: "Review the pull request.", provid
 async function setup() {
   const db = testDb()
   const [ws] = await privateWorkspaces(db, "owner")
-  const pair = async (name: string) => machineFromToken(db, testKeys(db), "Bearer " + (await pairComputer(db, "owner", ws!.id, name)).token)
+  const pair = async (name: string) => machineFromToken(db, "Bearer " + (await pairComputer(db, "owner", ws!.id, name)).token)
   const create = async (extra: Record<string, unknown> = {}) => {
     const input = v.parse(WebhookBody, { ...base, id: ws!.id, ...extra })
     const made = await createWebhook(db, "owner", input)
@@ -72,6 +72,30 @@ test("the token is stored hashed, shown once and checked on every request", asyn
   await assert.rejects(receiveWebhook(db, hook.params, post({})), { status: 404 })
   assert.equal((await receiveWebhook(db, { id: hook.id, token: new URL(rotated.url).pathname.split("/")[4]! }, post({}))).status, 202)
   await assert.rejects(rotateWebhookToken(db, "stranger", ws.id, hook.id), { status: 404 })
+})
+
+test("a filter compares every kind of value and reads it once however many options it has", () => {
+  let serialized = 0
+  const counted = { id: 7, toJSON: () => { serialized++; return { id: 7 } } }
+  const source = { header: {}, body: { text: "x", empty: "", zero: 0, off: false, none: null, list: [1, 2], object: { a: 1 }, counted } }
+  const passes = (path: string, equals?: unknown, not?: true) => passesFilters([{ path: `body.${path}`, equals, not } as Parameters<typeof passesFilters>[0][number]], source)
+  const cases: [path: string, equals: unknown, matches: boolean][] = [
+    ["text", undefined, true], ["empty", undefined, true], ["zero", undefined, true], ["off", undefined, true],
+    ["none", undefined, false], ["missing", undefined, false], ["object", undefined, true],
+    ["text", "x", true], ["text", ["y", "x"], true], ["text", ["y", "z"], false], ["text", [], false], ["missing", [], false],
+    ["zero", 0, true], ["zero", "0", true], ["off", false, true], ["off", ["true", "false"], true],
+    ["none", "", true], ["missing", "", true], ["missing", "x", false],
+    ["list", "[1,2]", true], ["list", ["1", "2"], false], ["list.0", ["2", 1], true],
+    ["object", "{\"a\":1}", true], ["object", ["a", "b"], false],
+  ]
+  for (const [path, equals, matches] of cases) {
+    assert.equal(passes(path, equals), matches, `${path} ${JSON.stringify(equals)}`)
+    assert.equal(passes(path, equals, true), !matches, `not ${path} ${JSON.stringify(equals)}`)
+  }
+  assert.equal(passes("counted"), true)
+  assert.equal(serialized, 0, "a filter without options does not serialize the value")
+  assert.equal(passes("counted", Array.from({ length: 16 }, (_, i) => `n${i}`)), false)
+  assert.equal(serialized, 1)
 })
 
 test("a delivery has one outcome: accepted, duplicate, filtered, rate limited or disabled", async () => {
@@ -185,6 +209,21 @@ test("a computer that cannot run the provider leaves the delivery for another", 
   assert.equal((await claimDeliveries(db, capable, { t3: false, claude: false, codex: true })).deliveries.length, 1)
 })
 
+test("a webhook that leaves the agent and project open waits for a computer that said it can fill them in", async () => {
+  const { db, pair, create } = await setup()
+  const [old, out, ready] = [await pair("Old CLI"), await pair("Signed out"), await pair("Ready")]
+  const report = (id: string, runs?: object) => db.run(sql`UPDATE machines SET setup = ${JSON.stringify({ runs })} WHERE id = ${id}`)
+  await report(old.id)
+  await report(out.id, { on: true, agents: { claude: false } })
+  await report(ready.id, { on: true, agents: { claude: false, codex: true } })
+  const hook = await create({ provider: undefined, model: undefined, project: undefined })
+  await receiveWebhook(db, hook.params, post({}))
+  assert.deepEqual((await claimDeliveries(db, old, runners)).deliveries, [])
+  assert.deepEqual((await claimDeliveries(db, out, { t3: false, claude: true, codex: false })).deliveries, [])
+  const [taken] = (await claimDeliveries(db, ready, { t3: false, claude: true, codex: true })).deliveries
+  assert.deepEqual([taken?.provider, taken?.model, taken?.project], ["", "", ""])
+})
+
 test("deliveries a computer cannot run do not hide the ones it can", async () => {
   const { db, pair, create } = await setup()
   const laptop = await pair("Laptop")
@@ -199,7 +238,7 @@ test("deliveries a computer cannot run do not hide the ones it can", async () =>
 test("a computer that syncs skills only never gets a delivery", async () => {
   const { db, ws, create } = await setup()
   const { token, machineId } = await pairComputer(db, "owner", ws.id, "Shared", true)
-  const shared = await machineFromToken(db, testKeys(db), "Bearer " + token)
+  const shared = await machineFromToken(db, "Bearer " + token)
   const hook = await create()
   await receiveWebhook(db, hook.params, post({ private: true }))
   assert.equal("hooks" in await deviceSync(db, shared, { since: -1, applied: -1 }), false)
@@ -302,4 +341,161 @@ test("a webhook belongs to its owner's workspace and goes away with its deliveri
   await assert.rejects(createWebhook(db, "owner", v.parse(WebhookBody, { ...base, id: ws.id, machineId: "mc_unknown" })), { status: 404 })
   assert.deepEqual(await deleteWebhook(db, "owner", ws.id, hook.id), { id: hook.id, removed: true })
   assert.deepEqual(await db.select().from(webhookDeliveries), [])
+})
+
+test("receiveWebhook validates before writes, skips COUNT on accepted, and bounds prune deletes to 100", async () => {
+  const logged: { sql: string; params: unknown[] }[] = []
+  const db = testDb({ logQuery(sql, params) { logged.push({ sql, params }) } })
+  const [ws] = await privateWorkspaces(db, "owner")
+  const made = await createWebhook(db, "owner", v.parse(WebhookBody, {
+    ...base, id: ws!.id,
+    signature: { header: "x-sig", encoding: "hex", prefix: "sha256=", secret: "s".repeat(20) },
+    filters: [{ path: "body.ok", equals: true }],
+  }))
+  const [, , , id, token] = new URL(made.url).pathname.split("/")
+  const params = { id: id!, token: token! }
+  const sign = (body: string) => "sha256=" + createHmac("sha256", "s".repeat(20)).update(body).digest("hex")
+
+  // Invalid token & >64KiB body do zero writes
+  logged.length = 0
+  await assert.rejects(receiveWebhook(db, { id: id!, token: "whk_" + "a".repeat(43) }, post({ ok: true })), { status: 404 })
+  assert.equal(logged.filter(q => /^(insert|update|delete)/i.test(q.sql)).length, 0)
+  logged.length = 0
+  await assert.rejects(receiveWebhook(db, params, post("x".repeat(65 * 1024))), { status: 413 })
+  assert.equal(logged.filter(q => /^(insert|update|delete)/i.test(q.sql)).length, 0)
+
+  // Accepted webhook skips COUNT(*) and uses LIMIT 100 on prune delete
+  const goodBody = JSON.stringify({ ok: true })
+  logged.length = 0
+  assert.equal((await receiveWebhook(db, params, post(goodBody, { "x-sig": sign(goodBody) }))).outcome, "accepted")
+  assert.equal(logged.some(q => /count\(\*\)/i.test(q.sql)), false)
+  const del = logged.find(q => /^delete /i.test(q.sql))!
+  assert.match(del.sql, /rowid IN \(SELECT rowid FROM .* LIMIT 100\)/i)
+
+  // Refusals also clear overdue payloads while the computer is offline.
+  const later = Date.now() + 3_600_001
+  assert.equal((await receiveWebhook(db, params, post(goodBody, { "x-sig": "sha256=deadbeef" }), later)).outcome, "rejected_signature")
+  const [expired] = await db.select().from(webhookDeliveries).where(eq(webhookDeliveries.outcome, "expired"))
+  assert.equal(expired?.payload, null)
+})
+
+test("an accepted replay key past retention cannot block delivery behind a cleanup backlog", async () => {
+  const { db, create } = await setup()
+  const hook = await create({ replayKey: "{{body.id}}" })
+  const now = Date.now()
+  const old = now - 15 * 86_400_000
+  for (let i = 0; i < 101; i++) {
+    await db.insert(webhookDeliveries).values({
+      id: String(i), webhookId: hook.params.id!, at: old + i, outcome: "accepted", replayKey: String(i), finishedAt: old + i,
+    })
+  }
+  const send = () => receiveWebhook(db, hook.params, post({ id: "100" }), now)
+  assert.equal((await send()).outcome, "accepted")
+  assert.equal((await db.select().from(webhookDeliveries)).length, 2)
+  assert.equal((await send()).outcome, "duplicate")
+})
+
+test("claimDeliveries claims atomically in 1 UPDATE trip uncontended and under 6-row contention without over-claiming or double-claiming", async () => {
+  const logged: { sql: string; params: unknown[] }[] = []
+  let onClaimUpdate: (() => void) | undefined
+  const db = testDb({
+    logQuery(sql, params) {
+      logged.push({ sql, params })
+      if (/^update "webhook_deliveries" set "state" = \?, "machine_id" = \?, "claimed_at" = \?.*returning/i.test(sql)) {
+        const hook = onClaimUpdate
+        onClaimUpdate = undefined
+        hook?.()
+      }
+    },
+  })
+  const [ws] = await privateWorkspaces(db, "owner")
+  const pair = async (name: string) => machineFromToken(db, "Bearer " + (await pairComputer(db, "owner", ws!.id, name)).token)
+  const [first, second] = [await pair("Laptop"), await pair("Office")]
+  const made = await createWebhook(db, "owner", v.parse(WebhookBody, { ...base, id: ws!.id, maxPerHour: 100 }))
+  const [, , , id, token] = new URL(made.url).pathname.split("/")
+  const params = { id: id!, token: token! }
+  const at = Date.now()
+
+  // 1. Uncontended: 2 queued deliveries claimed in 1 UPDATE trip (down from 2), FIFO order preserved.
+  const u1 = await receiveWebhook(db, params, post({ n: 1 }), at + 1)
+  const u2 = await receiveWebhook(db, params, post({ n: 2 }), at + 2)
+  logged.length = 0
+  const uncontended = await claimDeliveries(db, first, runners, at + 10, 2)
+  const uncontendedUpdates = logged.filter((q) => /^update "webhook_deliveries".*returning/i.test(q.sql))
+  assert.deepEqual(uncontended.deliveries.map((d) => d.id), [u1.id, u2.id])
+  assert.equal(uncontendedUpdates.length, 1)
+
+  // 2. 6-row contention: 8 queued deliveries where another machine claims the first 6 right before our UPDATE.
+  const batch8: string[] = []
+  for (let i = 0; i < 8; i++) batch8.push((await receiveWebhook(db, params, post({ c: i }), at + 100 + i)).id)
+  const sqlite = db.$client
+  onClaimUpdate = () => {
+    const placeholders = batch8.slice(0, 6).map(() => "?").join(", ")
+    sqlite.prepare(`UPDATE webhook_deliveries SET state = 'claimed', machine_id = ?, claimed_at = ? WHERE id IN (${placeholders})`).run(second.id, at + 200, ...batch8.slice(0, 6))
+  }
+  logged.length = 0
+  const contested = await claimDeliveries(db, first, runners, at + 200, 2)
+  const contestedUpdates = logged.filter((q) => /^update "webhook_deliveries".*returning/i.test(q.sql))
+  assert.deepEqual(contested.deliveries.map((d) => d.id), batch8.slice(6, 8))
+  assert.equal(contestedUpdates.length, 1)
+
+  // Verify the claim UPDATE query plan uses PK search without full table scans.
+  const planRows = sqlite.prepare(`EXPLAIN QUERY PLAN ${contestedUpdates[0]!.sql}`).all(...contestedUpdates[0]!.params.map((p) => (typeof p === "string" || typeof p === "number" ? p : null)))
+  const plan = planRows.map((row) => String(row.detail)).join("; ")
+  assert.doesNotMatch(plan, /SCAN webhook_deliveries/, plan)
+
+  // 3. Never over-claims past limit (6 queued, limit=2 -> exactly 2 claimed; limit=1 -> exactly 1 claimed).
+  const batch6: string[] = []
+  for (let i = 0; i < 6; i++) batch6.push((await receiveWebhook(db, params, post({ lim: i }), at + 300 + i)).id)
+  const lim2 = await claimDeliveries(db, first, runners, at + 400, 2)
+  assert.deepEqual(lim2.deliveries.map((d) => d.id), batch6.slice(0, 2))
+  const lim1 = await claimDeliveries(db, first, runners, at + 401, 1)
+  assert.deepEqual(lim1.deliveries.map((d) => d.id), batch6.slice(2, 3))
+
+  // 4. Two racing machines across remaining 3 deliveries: zero double-claims, each within limit.
+  const [raceA, raceB] = await Promise.all([
+    claimDeliveries(db, first, runners, at + 402, 2),
+    claimDeliveries(db, second, runners, at + 402, 2),
+  ])
+  const raceIds = [...raceA.deliveries, ...raceB.deliveries].map((d) => d.id)
+  assert.equal(raceIds.length, 3)
+  assert.equal(new Set(raceIds).size, 3)
+  assert.ok(raceA.deliveries.length <= 2 && raceB.deliveries.length <= 2)
+})
+
+test("webhook write helpers reject non-owners without modifying rows or recording history", async () => {
+  const { db, ws, pair, create } = await setup()
+  const laptop = await pair("Laptop")
+  const hook = await create({ machineId: laptop.id })
+  await assert.rejects(createWebhook(db, "stranger", v.parse(WebhookBody, { ...base, id: ws.id, machineId: laptop.id })), { status: 404 })
+  await assert.rejects(setWebhookEnabled(db, "stranger", { id: ws.id, webhookId: hook.id, enabled: false }), { status: 404 })
+  await assert.rejects(rotateWebhookToken(db, "stranger", ws.id, hook.id), { status: 404 })
+  await assert.rejects(deleteWebhook(db, "stranger", ws.id, hook.id), { status: 404 })
+  assert.equal((await listWebhooks(db, "owner", ws.id)).webhooks.length, 1)
+  assert.equal((await listWebhooks(db, "owner", ws.id)).webhooks[0]?.enabled, true)
+})
+
+test("a default folder still needs the chosen agent signed in", async () => {
+  const { db, pair, create } = await setup()
+  const machine = await pair("Laptop")
+  const hook = await create({ project: "" })
+  await receiveWebhook(db, hook.params, post({}))
+  const local = { t3: false, claude: true, codex: true }
+  for (const claude of [false, true]) {
+    const runs = { on: true, agents: { claude, codex: true } }
+    await db.run(sql`UPDATE machines SET setup = ${JSON.stringify({ runs })} WHERE id = ${machine.id}`)
+    assert.equal((await claimDeliveries(db, machine, local)).deliveries.length, claude ? 1 : 0)
+  }
+})
+
+test("reported readiness applies to explicit settings and only T3 claims worktrees and options", async () => {
+  const { db, pair, create } = await setup()
+  const machine = await pair("Laptop")
+  for (const extra of [{}, { worktreeBase: "main" }, { options: { effort: "high" } }]) {
+    const hook = await create("worktreeBase" in extra || "options" in extra ? { ...extra, provider: "", model: "" } : extra)
+    await receiveWebhook(db, hook.params, post({}))
+  }
+  const runs = { on: true, agents: { claude: false, codex: true } }
+  await db.run(sql`UPDATE machines SET setup = ${JSON.stringify({ runs })} WHERE id = ${machine.id}`)
+  assert.deepEqual((await claimDeliveries(db, machine, { ...runners, t3: false })).deliveries, [])
 })

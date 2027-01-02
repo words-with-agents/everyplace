@@ -2,6 +2,7 @@
 import { nextRun, weekdays, type TaskSchedule } from "../../../shared/schedule"
 import type { Machine } from "../Workspace.vue"
 import { exactTime as exact } from "../../utils/deliveries"
+import RunBlocker from "./RunBlocker.vue"
 import RunSettings from "./RunSettings.vue"
 
 export interface TaskSettings {
@@ -24,7 +25,7 @@ const daily = source?.schedule.every === "day" || source?.schedule.every === "we
 // The task's computer was removed. The form says so until someone picks another, and saving leaves it as it is.
 const stranded = props.mode === "edit" && !!source && !source.machineId && !source.anyComputer
 const form = reactive({
-  name: source ? source.name + (props.mode === "duplicate" ? " copy" : "") : "",
+  name: source ? props.mode === "duplicate" ? source.name.slice(0, 75) + " copy" : source.name : "",
   prompt: source?.prompt ?? "",
   provider: source?.provider ?? "",
   model: source?.model ?? "",
@@ -76,8 +77,7 @@ async function save() {
     }
     emit("saved", form.name)
   } catch (e) {
-    const data = (e as { data?: { message?: string; data?: { issues?: { message: string }[] } } }).data
-    failure.value = data?.data?.issues?.[0]?.message ?? data?.message ?? "That didn’t work. Try again."
+    failure.value = (e as { data?: { data?: { issues?: { message: string }[] } } }).data?.data?.issues?.[0]?.message ?? problemText(e)
   } finally {
     busy.value = false
   }
@@ -86,6 +86,7 @@ async function save() {
 
 <template>
   <form class="flex max-w-2xl flex-col gap-4" @submit.prevent="save">
+    <RunBlocker :needs-t3="!!form.worktreeBase.trim() || !!Object.keys(source?.options ?? {}).length" :machines="machines" :machine-id="form.machineId" :provider="form.provider" :project="form.project" />
     <UiFormField label="Name"><UiInput v-model="form.name" required maxlength="80" placeholder="Morning review" autocomplete="off" autofocus /></UiFormField>
     <UiFormField label="Prompt"><UiTextarea v-model="form.prompt" class="min-h-28 w-full" :rows="4" autoresize required /></UiFormField>
     <fieldset class="flex flex-col gap-3">
@@ -108,7 +109,7 @@ async function save() {
       <p v-if="!valid" class="text-xs text-error">Pick at least one day.</p>
       <p v-else-if="nextAt" class="text-xs text-muted">Next run {{ exact.format(nextAt) }}<span v-if="timeZone !== localZone"> (local time, {{ localZone }})</span></p>
     </fieldset>
-    <RunSettings :workspace-id="workspaceId" v-model:provider="form.provider" v-model:model="form.model" v-model:project="form.project" v-model:machine-id="form.machineId" :machines="machines" :removed="stranded" />
+    <RunSettings :worktree-base="form.worktreeBase" :workspace-id="workspaceId" v-model:provider="form.provider" v-model:model="form.model" v-model:project="form.project" v-model:machine-id="form.machineId" :machines="machines" :removed="stranded" />
     <UiFormField label="Worktree base">
       <UiInput v-model="form.worktreeBase" placeholder="origin/main" autocomplete="off" spellcheck="false" />
     </UiFormField>

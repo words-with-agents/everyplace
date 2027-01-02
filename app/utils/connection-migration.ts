@@ -14,7 +14,7 @@ type Connection = { name: string; body: string; source?: string }
 const appSetupSource = (slug: string) => `app-setup:${slug}`
 
 export function connectionSetupSource(app: CatalogApp | undefined, inventory: ConnectionInventoryApp[]) {
-  if (app?.url && inventory.some(entry => entry.slug === app.id)) return appSetupSource(app.id)
+  if ((app?.url || app?.customUrl) && inventory.some(entry => entry.slug === app.id)) return appSetupSource(app.id)
 }
 
 export function connectionHost(url: string) {
@@ -32,7 +32,11 @@ export interface CatalogIndex {
   byName: Map<string, CatalogApp>
 }
 
+const catalogIndexCache = new WeakMap<readonly CatalogApp[], CatalogIndex>()
+
 export function indexCatalog(catalog: readonly CatalogApp[]): CatalogIndex {
+  const cached = catalogIndexCache.get(catalog)
+  if (cached) return cached
   const byId = new Map<string, CatalogApp>()
   const byHost = new Map<string, CatalogApp>()
   const byName = new Map<string, CatalogApp>()
@@ -44,7 +48,9 @@ export function indexCatalog(catalog: readonly CatalogApp[]): CatalogIndex {
     }
     if (!byName.has(app.name)) byName.set(app.name, app)
   }
-  return { apps: catalog, byId, byHost, byName }
+  const index = { apps: catalog, byId, byHost, byName }
+  catalogIndexCache.set(catalog, index)
+  return index
 }
 
 export function availableConnectionApps(catalog: CatalogApp[], connections: Connection[], inventory: ConnectionInventoryApp[]) {
@@ -54,20 +60,49 @@ export function availableConnectionApps(catalog: CatalogApp[], connections: Conn
   return catalog.filter(app => !slugs.has(app.id) && !names.has(app.name) && (!app.url || !hosts.has(connectionHost(app.url))))
 }
 
-export function currentConnection(connection: Inventory["apps"][number]["connection"], items: { kind: string; id: string; version: number; body: string }[]) {
+export function pickerApps(catalog: CatalogApp[], rows: ConnectionRow<Connection>[], inventory: ConnectionInventoryApp[]) {
+  const pending = rows.flatMap(({ app, items, setup, icon }) => {
+    if (!app || items.length) return []
+    return [setup ? { ...setup, icon } : { id: app.slug, name: app.name, category: "Connections", customUrl: true, icon }]
+  })
+  return [...pending, ...availableConnectionApps(catalog, rows.flatMap(row => row.items), inventory)]
+}
+
+type ConnectionItem = { kind: string; id: string; version: number; body: string }
+
+export function currentConnection(
+  connection: Inventory["apps"][number]["connection"],
+  items: readonly ConnectionItem[] | Map<string, ConnectionItem>,
+) {
   if (!connection) return
-  const item = items.find(item => item.kind === "connection" && item.id === connection.itemId)
-  if (!item || !isDirectConnection(item.body)) return
+  const item = items instanceof Map
+    ? items.get(connection.itemId)
+    : items.find(entry => entry.kind === "connection" && entry.id === connection.itemId)
+  if (!item || item.kind !== "connection" || !isDirectConnection(item.body)) return
   return connection.readVersion === item.version ? connection : { itemId: item.id }
 }
 
-export function recordDirectRead(inventory: Inventory | undefined, slug: string, item: { kind: string; id: string; version: number; body: string }, items: Parameters<typeof currentConnection>[1]) {
+export function recordDirectRead(
+  inventory: Inventory | undefined,
+  slug: string,
+  item: ConnectionItem,
+  items: Parameters<typeof currentConnection>[1],
+) {
   if (!inventory?.apps.some(app => app.slug === slug) || item.kind !== "connection" || !isDirectConnection(item.body)) return
+  let byId: Map<string, ConnectionItem>
+  if (items instanceof Map) {
+    byId = items
+  } else {
+    byId = new Map<string, ConnectionItem>()
+    for (const entry of items) {
+      if (entry.kind === "connection" && !byId.has(entry.id)) byId.set(entry.id, entry)
+    }
+  }
   return {
     version: inventory.version,
     apps: inventory.apps.map(app => ({
       ...app,
-      connection: app.slug === slug ? { itemId: item.id, readVersion: item.version } : currentConnection(app.connection, items),
+      connection: app.slug === slug ? { itemId: item.id, readVersion: item.version } : currentConnection(app.connection, byId),
     })),
   }
 }
@@ -172,8 +207,12 @@ export function connectionSearchText({ app, catalogName, items }: ConnectionRow<
   return [app?.name, app?.slug, catalogName, ...items.flatMap(item => [item.name, new URL(item.body).host])].join(" ")
 }
 
-export function matchesConnection(row: ConnectionRow<Connection>, term: string) {
-  return connectionSearchText(row).toLowerCase().includes(term.toLowerCase())
+/** The lowercase text of each row, in row order. Build it once per list and pass it to `filterConnections`. */
+export const connectionSearchIndex = (rows: ConnectionRow<Connection>[]) => rows.map(row => connectionSearchText(row).toLowerCase())
+
+export function filterConnections<T extends Connection>(rows: ConnectionRow<T>[], index: string[], term: string) {
+  const needle = term.toLowerCase()
+  return rows.filter((_, i) => index[i]!.includes(needle))
 }
 
 export { readPreference, readPreferenceComputer, readPreferenceName } from "../../shared/read-preference.ts"

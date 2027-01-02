@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { performance } from "node:perf_hooks"
@@ -8,7 +9,11 @@ import { parse } from "valibot"
 // @ts-expect-error plain JavaScript package
 import { apply, detach } from "../cli/src/apply.mjs"
 // @ts-expect-error plain JavaScript package
-import { AGENTS, agentFiles, managedBlocks } from "../cli/src/agent-files.mjs"
+import { AGENTS, agentFiles, locations, managedBlocks, writeGlobalInstructions } from "../cli/src/agent-files.mjs"
+// @ts-expect-error plain JavaScript package
+import { antigravityFile } from "../cli/src/antigravity.mjs"
+// @ts-expect-error plain JavaScript package
+import { codexHome } from "../cli/src/connection-commands.mjs"
 import { agentIds } from "../shared/agents.ts"
 import { AgentFilesBody } from "../server/utils/everyplace-schemas.ts"
 
@@ -50,6 +55,21 @@ test("apply writes the workspace instructions into each installed agent's global
   assert.equal(existsSync(codex), false, "a file that held only the block goes with it")
 })
 
+test("the user's text around the block keeps its bytes in any encoding", (t) => {
+  const { claude, sync } = setup(t)
+  const mine = Buffer.from("Responde en espa\u00f1ol.\n", "latin1")
+  writeFileSync(claude, mine)
+
+  sync("Usa ma\u00f1ana \u2705.")
+  const synced = readFileSync(claude)
+  assert.deepEqual(synced.subarray(0, mine.length), mine)
+  assert.match(synced.toString(), /\nUsa ma\u00f1ana \u2705\.\n<!-- everyplace:end/)
+  assert.deepEqual(sync("Usa ma\u00f1ana \u2705.").held, [])
+
+  sync("")
+  assert.deepEqual(readFileSync(claude), mine)
+})
+
 test("an agent turned off for this computer loses the block, and gets it back when turned on", (t) => {
   const { claude, codex, sync } = setup(t)
   sync("One.")
@@ -80,6 +100,62 @@ test("a symlinked file and an edited block are left alone without making the syn
   parse(AgentFilesBody, JSON.parse(JSON.stringify(reported)))
 })
 
+test("a sync from a session whose config folder links to the usual file updates that file and keeps its record", (t) => {
+  const { home, store, claude, sync } = setup(t)
+  sync("One.")
+  const account = join(home, "accounts", "claude", "one")
+  mkdirSync(account, { recursive: true })
+  symlinkSync(claude, join(account, "CLAUDE.md"))
+  const inSession = (body: string) => apply({ home, store, env: { CLAUDE_CONFIG_DIR: account }, items: [instruction(body)] })
+
+  const report = inSession("Two.")
+  assert.deepEqual(report.held, [])
+  assert.match(readFileSync(claude, "utf8"), /Two\./)
+  assert.deepEqual(agentFiles({ home, env: { CLAUDE_CONFIG_DIR: account }, managed: managedBlocks(store) })
+    .map((entry: { agent: string, instructions: { path: string, held?: string } }) => [entry.agent, entry.instructions.path, entry.instructions.held]), [["codex", "~/.codex/AGENTS.md", undefined], ["claude", "~/.claude/CLAUDE.md", undefined]])
+
+  // A folder of its own is a different file. The usual one is not visited, and is still Everyplace's afterwards.
+  const apart = join(home, "apart")
+  mkdirSync(apart)
+  apply({ home, store, env: { CLAUDE_CONFIG_DIR: apart }, items: [instruction("Three.")] })
+  assert.match(readFileSync(join(apart, "CLAUDE.md"), "utf8"), /Three\./)
+  assert.match(readFileSync(claude, "utf8"), /Two\./)
+  assert.deepEqual(sync("Four.").held, [])
+  assert.match(readFileSync(claude, "utf8"), /Four\./)
+
+  // A block the user changed is still theirs.
+  writeFileSync(claude, readFileSync(claude, "utf8").replace("Four.", "Four, my way."))
+  assert.deepEqual(inSession("Five.").held.map((entry: { path: string }) => entry.path), [claude])
+  assert.match(readFileSync(claude, "utf8"), /Four, my way\./)
+  detach(store)
+  assert.equal(existsSync(join(apart, "CLAUDE.md")), false)
+  assert.match(readFileSync(claude, "utf8"), /Four, my way\./)
+})
+
+test("detach skips an old config directory replaced by a file", (t) => {
+  const { home, store, claude, sync } = setup(t)
+  sync("One.")
+  const folder = join(home, ".codex")
+  rmSync(folder, { recursive: true })
+  writeFileSync(folder, "Mine.")
+  detach(store)
+  assert.equal(readFileSync(folder, "utf8"), "Mine.")
+  assert.equal(existsSync(claude), false)
+})
+
+test("a config folder that can't be read is reported and doesn't stop the other agents", (t) => {
+  const { home, store, claude, codex, sync } = setup(t)
+  sync("One.")
+  const broken = join(home, "not-a-folder")
+  writeFileSync(broken, "")
+  const report = { held: [], written: [], removed: [] } as { held: { path: string, note: string }[], written: string[], removed: string[] }
+  const previous = managedBlocks(store)
+  const next = writeGlobalInstructions({ texts: { claude: "Two.", codex: "Two." }, home, env: { CLAUDE_CONFIG_DIR: broken }, previous, report })
+  assert.deepEqual(report.held, [{ path: join(broken, "CLAUDE.md"), note: "couldn't update it (ENOTDIR)" }])
+  assert.match(readFileSync(codex, "utf8"), /Two\./)
+  assert.equal(next[claude], previous[claude])
+})
+
 test("a block the user deleted stays out on that computer until the agent is turned off and on", (t) => {
   const { home, store, claude, sync } = setup(t)
   writeFileSync(claude, "# Mine\n")
@@ -99,12 +175,12 @@ test("a block the user deleted stays out on that computer until the agent is tur
 })
 
 test("unpairing removes the blocks Everyplace wrote, and pairing again adopts an identical block", (t) => {
-  const { home, store, claude, codex, sync } = setup(t)
+  const { store, claude, codex, sync } = setup(t)
   writeFileSync(claude, "# Mine\n")
   sync("One.")
   writeFileSync(codex, readFileSync(codex, "utf8").replace("One.", "One, my way."))
 
-  detach(store, home)
+  detach(store)
   assert.equal(readFileSync(claude, "utf8").trim(), "# Mine")
   assert.match(readFileSync(codex, "utf8"), /One, my way\./, "an edited block stays")
 
@@ -161,6 +237,33 @@ test("removing one cached memory folder keeps the other projects and instruction
   assert.deepEqual(entry.memory.indexes, [{ project: "two", file: "MEMORY.md", text: "two", truncated: undefined }])
   mkdirSync(join(added, "memory"))
   assert.equal(report().memory.folders, 2)
+})
+
+test("a memory folder that cannot be opened keeps the other projects and instructions in the report", { skip: process.getuid?.() === 0 && "root reads every file" }, (t) => {
+  const { home, claude } = setup(t)
+  writeFileSync(claude, "Keep this.")
+  const memory = (project: string) => join(home, ".claude", "projects", project, "memory")
+  for (const project of ["one", "two"]) {
+    mkdirSync(memory(project), { recursive: true })
+    writeFileSync(join(memory(project), "MEMORY.md"), project)
+  }
+  const parent = join(memory("one"), "..")
+  chmodSync(parent, 0o000)
+  const locked = agentFiles({ home, env: {}, share: true })[1]
+  chmodSync(parent, 0o700)
+  assert.equal(locked.error, "1 memory folder skipped: EACCES")
+  assert.equal(locked.memory.files, 1)
+  chmodSync(memory("one"), 0o000)
+  const entry = agentFiles({ home, env: {}, share: true })[1]
+  chmodSync(memory("one"), 0o700)
+  chmodSync(join(memory("one"), "MEMORY.md"), 0o000)
+  const partial = agentFiles({ home, env: {}, share: true })[1]
+  assert.equal(partial.error, "1 memory index skipped: EACCES")
+  assert.equal(partial.instructions.text, "Keep this.")
+  assert.deepEqual(partial.memory.indexes.map((index: { text: string }) => index.text), ["two"])
+  assert.equal(entry.error, "1 memory folder skipped: EACCES")
+  assert.equal(entry.instructions.text, "Keep this.")
+  assert.deepEqual([entry.memory.folders, entry.memory.files], [1, 1])
 })
 
 test("agentFiles reports sizes by default and text only when shared, without secrets", (t) => {
@@ -247,13 +350,253 @@ test("instructions with $ patterns replace the block as written and leave the us
 })
 
 test("an edited instruction separator marker stays user-owned", (t) => {
-  const { claude, home, store, sync } = setup(t)
+  const { claude, store, sync } = setup(t)
   writeFileSync(claude, "# Mine\n\n")
   sync("One.")
   const edited = readFileSync(claude, "utf8").replace("separator=0", "separator=2")
   writeFileSync(claude, edited)
   const report = sync("One.")
   assert.equal(report.held[0]?.path, claude)
-  detach(store, home)
+  detach(store)
   assert.equal(readFileSync(claude, "utf8"), edited)
+})
+
+test("antigravityFile and codexHome delegate to whohosts/paths via locations", () => {
+  const home = "/tmp/example-home"
+  assert.equal(antigravityFile(home), locations("antigravity", home).mcp.files[0])
+  assert.equal(codexHome({ HOME: home }), locations("codex", home, {}).home)
+  assert.equal(codexHome({ HOME: home, CODEX_HOME: "profiles/work" }, "/tmp/workspace"), "/tmp/workspace/profiles/work")
+  assert.equal(codexHome({ HOME: home, CODEX_HOME: "" }, "/tmp/workspace"), `${home}/.codex`)
+})
+
+test("agentFiles reuses memory summary within memoryTtlMs, refreshes after expiry, and updates project dirs incrementally", (t) => {
+  const { home } = setup(t)
+  const projects = join(home, ".claude", "projects")
+  const memOne = join(projects, "one", "memory")
+  const memEmpty = join(projects, "two", "memory")
+  mkdirSync(memOne, { recursive: true })
+  mkdirSync(memEmpty, { recursive: true })
+  mkdirSync(join(projects, "three"), { recursive: true })
+  writeFileSync(join(memOne, "MEMORY.md"), "alpha")
+
+  let nowOffset = 1000
+  const baseNow = performance.now.bind(performance)
+  t.mock.method(performance, "now", () => baseNow() + nowOffset)
+
+  // Warm the memory summary and empty-dir caches.
+  const first = agentFiles({ home, env: {}, memoryTtlMs: 300_000 })[1]
+  assert.deepEqual([first.memory.folders, first.memory.files, first.memory.bytes], [2, 1, 5])
+
+  const origReaddir = fs.readdirSync
+  const origLstat = fs.lstatSync
+  const readdirs: string[] = []
+  const statProbes: string[] = []
+  fs.readdirSync = function (path: fs.PathLike, ...rest: unknown[]) {
+    readdirs.push(String(path))
+    return (origReaddir as (...args: unknown[]) => unknown).apply(this, [path, ...rest])
+  } as typeof fs.readdirSync
+  fs.lstatSync = function (path: fs.PathLike, ...rest: unknown[]) {
+    statProbes.push(String(path))
+    return (origLstat as (...args: unknown[]) => unknown).apply(this, [path, ...rest])
+  } as typeof fs.lstatSync
+  syncBuiltinESMExports()
+  t.after(() => {
+    fs.readdirSync = origReaddir
+    fs.lstatSync = origLstat
+    syncBuiltinESMExports()
+  })
+
+  // Cache hit within memoryTtlMs performs zero memory readdirSync calls.
+  readdirs.length = 0
+  const cached = agentFiles({ home, env: {}, memoryTtlMs: 300_000 })[1]
+  assert.deepEqual([cached.memory.folders, cached.memory.files, cached.memory.bytes], [2, 1, 5])
+  assert.equal(readdirs.length, 0)
+
+  // Standalone scan skips readdirSync on the unchanged empty memory dir and incrementally probes only new projects.
+  const memNew = join(projects, "four", "memory")
+  mkdirSync(memNew, { recursive: true })
+  writeFileSync(join(memNew, "MEMORY.md"), "beta")
+  nowOffset += 1000
+  readdirs.length = 0
+  statProbes.length = 0
+  const incremental = agentFiles({ home, env: {} })[1]
+  assert.deepEqual([incremental.memory.folders, incremental.memory.files, incremental.memory.bytes], [3, 2, 9])
+  assert.equal(readdirs.includes(memEmpty), false, "unchanged empty memory dir skips readdirSync")
+  assert.equal(statProbes.includes(join(projects, "three", "memory")), false, "known project without memory is not re-probed before TTL")
+  assert.equal(statProbes.includes(memNew), true, "new project directory is probed immediately")
+
+  // Adding a file to a previously empty memory dir invalidates the empty-dir stamp immediately.
+  writeFileSync(join(memEmpty, "MEMORY.md"), "gamma")
+  const filled = agentFiles({ home, env: {} })[1]
+  assert.deepEqual([filled.memory.folders, filled.memory.files, filled.memory.bytes], [3, 3, 14])
+
+  // Advancing past memoryTtlMs refreshes the cached summary in watch mode.
+  nowOffset += 300_000 + 1000
+  writeFileSync(join(memEmpty, "extra.md"), "123456")
+  const refreshed = agentFiles({ home, env: {}, memoryTtlMs: 300_000 })[1]
+  assert.deepEqual([refreshed.memory.folders, refreshed.memory.files, refreshed.memory.bytes], [3, 4, 20])
+})
+
+/** The next sync changes the agents' files and loses power before it records what it wrote. */
+function powerCut(t: TestContext, store: string) {
+  const rename = fs.renameSync
+  const cut = t.mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+    if (to === join(store, ".everyplace-manifest.json") && !readFileSync(from, "utf8").includes("globalPending")) throw new Error("power cut")
+    rename(from, to)
+  })
+  syncBuiltinESMExports()
+  const restore = () => {
+    cut.mock.restore()
+    syncBuiltinESMExports()
+  }
+  t.after(restore)
+  return restore
+}
+
+test("a block written just before a power cut is still Everyplace's", (t) => {
+  const { store, claude, codex, sync } = setup(t)
+  writeFileSync(claude, "# Mine\n")
+  sync("Run tests with fj.")
+
+  let restore = powerCut(t, store)
+  assert.throws(() => sync("Run tests with fj --light."), /power cut/)
+  restore()
+  assert.match(readFileSync(claude, "utf8"), /fj --light\./)
+  const recovered = sync("Run builds with fj.")
+  assert.deepEqual(recovered.held, [])
+  assert.deepEqual(recovered.kept, [])
+  assert.equal(readFileSync(join(store, "instructions", "AGENTS.md"), "utf8"), "Run builds with fj.")
+  assert.match(readFileSync(claude, "utf8"), /^# Mine\n\n<!-- everyplace:begin[^\n]*-->\nRun builds with fj\.\n<!-- everyplace:end -->\n$/)
+
+  restore = powerCut(t, store)
+  assert.throws(() => sync(""), /power cut/)
+  restore()
+  assert.equal(readFileSync(claude, "utf8"), "# Mine\n")
+  assert.deepEqual(sync("Run tests with fj.").held, [], "the block Everyplace took out is not one the person removed")
+  assert.match(readFileSync(codex, "utf8"), /Run tests with fj\./)
+
+  restore = powerCut(t, store)
+  assert.throws(() => sync("Run tests with fj --light."), /power cut/)
+  restore()
+  detach(store)
+  assert.equal(readFileSync(claude, "utf8"), "# Mine\n")
+  assert.equal(existsSync(codex), false)
+})
+
+test("a block the person edits after a power cut stays theirs", (t) => {
+  const { store, claude, sync } = setup(t)
+  sync("Run tests with fj.")
+  const restore = powerCut(t, store)
+  assert.throws(() => sync("Run tests with fj --light."), /power cut/)
+  restore()
+  writeFileSync(claude, readFileSync(claude, "utf8").replace("fj --light", "make"))
+
+  assert.deepEqual(sync("Run builds with fj.").held.map((held: { path: string }) => held.path), [claude])
+  assert.match(readFileSync(claude, "utf8"), /Run tests with make\./)
+})
+
+test("recovery keeps pending instructions in an inactive Claude directory", (t) => {
+  const { home, store, claude, sync } = setup(t)
+  sync("Original")
+  const restore = powerCut(t, store)
+  assert.throws(() => sync("Interrupted"), /power cut/)
+  restore()
+
+  const other = join(home, "other")
+  mkdirSync(other)
+  apply({ home, store, env: { CLAUDE_CONFIG_DIR: other }, items: [instruction("Elsewhere")] })
+  assert.deepEqual(sync("Returned").held, [])
+  assert.match(readFileSync(claude, "utf8"), /Returned/)
+})
+
+test("an edit while saving instruction ownership survives the replacement", (t) => {
+  const { home, claude } = setup(t)
+  writeFileSync(claude, "# Mine\n")
+  const report = { held: [], written: [], removed: [] }
+  writeGlobalInstructions({
+    home, env: {}, texts: { claude: "New instructions" }, report,
+    intend: () => writeFileSync(claude, "# Mine\nAnother note\n"),
+  })
+  assert.equal(report.held.length, 1)
+  assert.equal(readFileSync(claude, "utf8"), "# Mine\nAnother note\n")
+})
+
+test("detach removes project instruction links created before a power cut", (t) => {
+  const { home, store } = setup(t)
+  const project = join(home, "project")
+  mkdirSync(project)
+  const restore = powerCut(t, store)
+  assert.throws(() => apply({ home, store, project, items: [instruction("Original")] }), /power cut/)
+  restore()
+  assert.equal(readFileSync(join(project, "AGENTS.md"), "utf8"), "Original")
+  detach(store)
+  assert.deepEqual(fs.readdirSync(project), [])
+})
+
+test("an edit to stored instructions during the checkpoint survives", (t) => {
+  const { store, sync } = setup(t)
+  sync("Original")
+  const file = join(store, "instructions", "AGENTS.md")
+  const rename = fs.renameSync
+  const edit = t.mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+    if (to === join(store, ".everyplace-manifest.json") && readFileSync(from, "utf8").includes("pendingInstructions"))
+      writeFileSync(file, "My changes")
+    rename(from, to)
+  })
+  syncBuiltinESMExports()
+  try {
+    assert.throws(() => sync("Replacement"), /changed during sync/)
+  } finally {
+    edit.mock.restore()
+    syncBuiltinESMExports()
+  }
+  assert.deepEqual(sync("Next").kept, [file])
+  assert.equal(readFileSync(file, "utf8"), "My changes")
+})
+
+test("removing a completed first install before recovery opts out", (t) => {
+  const { store, claude, sync } = setup(t)
+  const restore = powerCut(t, store)
+  assert.throws(() => sync("Original"), /power cut/)
+  restore()
+  rmSync(claude)
+  assert.equal(sync("Replacement").held[0].path, claude)
+  assert.equal(existsSync(claude), false)
+})
+
+test("recovery writes instructions when a skill link creates the agent directory", (t) => {
+  const { home, store, claude } = setup(t)
+  rmSync(join(home, ".claude"), { recursive: true })
+  apply({ home, store, items: [instruction("Run tests."), { kind: "skill", name: "backup", body: "Save files." }] })
+  assert.equal(existsSync(join(home, ".claude", "skills", "backup")), true)
+  assert.match(readFileSync(claude, "utf8"), /Run tests\./)
+})
+
+test("a failed directory flush after replacement keeps the pending block", (t) => {
+  const { claude, sync } = setup(t)
+  sync("Original")
+  const rename = fs.renameSync
+  let replaced = false
+  const swap = t.mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+    rename(from, to)
+    replaced = to === claude
+  })
+  const flush = fs.fsyncSync
+  const fail = t.mock.method(fs, "fsyncSync", (fd: number) => {
+    if (replaced) {
+      replaced = false
+      throw new Error("flush failed")
+    }
+    flush(fd)
+  })
+  syncBuiltinESMExports()
+  try {
+    assert.equal(sync("Replacement").held[0].path, claude)
+  } finally {
+    swap.mock.restore()
+    fail.mock.restore()
+    syncBuiltinESMExports()
+  }
+  assert.deepEqual(sync("Next").held, [])
+  assert.match(readFileSync(claude, "utf8"), /Next/)
 })

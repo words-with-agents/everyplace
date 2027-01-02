@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { formatTimeAgo, useDocumentVisibility, useIntervalFn } from "@vueuse/core"
+import { runSettings } from "../../../shared/computer-runs"
 import { describeSchedule } from "../../../shared/schedule"
 import { formatDuration } from "../../../shared/usage-view"
 import { deliveryFailed, deliveryStatus, exactTime as exact } from "../../utils/deliveries"
@@ -17,11 +18,28 @@ interface Task extends TaskSettings { enabled: boolean; nextRunAt: number | null
 const props = defineProps<{ workspace: WorkspaceDetail }>()
 const base = `/api/workspaces/${props.workspace.id}/tasks`
 const { data, error, refresh, status } = useLazyFetch<{ tasks: Task[] }>(base, { server: false, deep: false })
+const TASKS_POLL_MS = 30_000
 const tasks = computed(() => data.value?.tasks ?? [])
+const editing = ref<{ mode: "new" | "edit" | "duplicate"; task?: Task }>()
 const visibility = useDocumentVisibility()
-useIntervalFn(() => {
-  if (visibility.value === "visible" && status.value !== "pending") void refresh()
-}, 30_000)
+const canPoll = computed(() => visibility.value === "visible" && !editing.value)
+let lastRefreshAt = Date.now()
+watch(data, () => { lastRefreshAt = Date.now() })
+function pollTasks() {
+  if (!canPoll.value || status.value === "pending") return
+  lastRefreshAt = Date.now()
+  void refresh()
+}
+const poll = useIntervalFn(pollTasks, TASKS_POLL_MS, { immediate: false })
+watch(canPoll, (active) => {
+  if (active && !import.meta.server) poll.resume()
+  else poll.pause()
+}, { immediate: true })
+watch(visibility, (state, prev) => {
+  if (state === "visible" && prev === "hidden" && !editing.value && Date.now() - lastRefreshAt >= TASKS_POLL_MS) {
+    pollTasks()
+  }
+})
 const toast = useToast()
 const now = useClock(30_000)
 const ago = (at: number) => formatTimeAgo(new Date(at), { max: "month" }, now.value)
@@ -39,14 +57,13 @@ const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
 const words = (task: Task) => describeSchedule(task.schedule) + ("at" in task.schedule && task.schedule.timeZone !== timeZone ? ` (${task.schedule.timeZone})` : "")
 const took = (run: Run) => run.claimedAt && run.finishedAt ? formatDuration(run.finishedAt - run.claimedAt) : ""
 
-const open = ref(new Set<string>())
+const open = shallowRef(new Set<string>())
 function toggle(id: string) {
   const next = new Set(open.value)
   if (!next.delete(id)) next.add(id)
   open.value = next
 }
 
-const editing = ref<{ mode: "new" | "edit" | "duplicate"; task?: Task }>()
 let opener: HTMLElement | null = null
 const header = useTemplateRef<{ $el: HTMLElement }>("header")
 function edit(mode: "new" | "edit" | "duplicate", task?: Task) {
@@ -71,7 +88,7 @@ async function act(task: Task, url: string, method: "POST" | "PATCH" | "DELETE",
     await $fetch(url, { method, body })
     return true
   } catch (e) {
-    toast.add({ title: (e as { data?: { message?: string } }).data?.message ?? "That didn’t work. Try again.", color: "error" })
+    toast.add({ title: problemText(e), color: "error" })
     return false
   } finally {
     busy.value = ""
@@ -130,7 +147,7 @@ const actions = (task: Task) => [
       </div>
 
       <ul v-else class="flex flex-col">
-        <li v-for="task in tasks" :key="task.id" class="border-t border-default py-3 first:border-t-0">
+        <li v-for="task in tasks" :key="task.id" v-memo="[task, open.has(task.id), busy === task.id, names, now]" class="border-t border-default py-3 first:border-t-0">
           <div class="flex flex-col gap-2 sm:grid sm:grid-cols-[minmax(0,1fr)_11rem_7rem_auto] sm:items-center sm:gap-4">
             <div class="min-w-0">
               <button
@@ -163,7 +180,7 @@ const actions = (task: Task) => [
           </div>
 
           <div v-if="open.has(task.id)" :id="`runs-${task.id}`" class="mt-3 flex flex-col gap-2 pb-1 text-xs">
-            <p class="text-muted wrap-anywhere">{{ task.provider }} · {{ task.model }} · {{ task.project }} · {{ target(task) }}</p>
+            <p class="text-muted wrap-anywhere">{{ runSettings(task) }} · {{ target(task) }}</p>
             <ul v-if="task.runs.length" class="flex flex-col tabular-nums" :aria-label="`Recent runs of ${task.name}`">
               <li v-for="run in task.runs" :key="run.id" class="border-t border-default py-2 first:border-t-0">
                 <div class="grid grid-cols-2 gap-x-4 gap-y-0.5 sm:grid-cols-[8rem_6rem_10rem_10rem_5rem]">
@@ -182,13 +199,13 @@ const actions = (task: Task) => [
       </ul>
     </div>
 
-    <UiModal v-if="removing" :open="true" title="Delete this task?" :description="`${removing.name} and its run history will be removed.`" @update:open="removing = undefined">
+    <LazyUiModal v-if="removing" :open="true" title="Delete this task?" :description="`${removing.name} and its run history will be removed.`" @update:open="removing = undefined">
       <template #footer>
         <div class="flex justify-end gap-2">
           <UiButton variant="ghost" label="Keep it" @click="removing = undefined" />
           <UiButton color="error" label="Delete task" :loading="busy === removing.id" @click="remove" />
         </div>
       </template>
-    </UiModal>
+    </LazyUiModal>
   </div>
 </template>

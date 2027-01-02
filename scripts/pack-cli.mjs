@@ -39,7 +39,7 @@ try {
     {
       entries: [
         "usage/model-library.mjs", "usage/workflow-library.mjs", "usage/read.mjs", "usage/workflow-sources.mjs",
-        "local-store.mjs", "recovery-policy.mjs", "continuity.mjs", "t3-threads.mjs", "shared.mjs", "gateway-data.mjs", "connect.mjs",
+        "local-store.mjs", "recovery-policy.mjs", "continuity.mjs", "t3-threads.mjs", "shared.mjs", "teleproxy-shared.mjs", "skill-folder.mjs", "gateway-data.mjs", "connect.mjs", "json-lines.mjs",
       ],
       external: ["valibot", "yaml"],
     },
@@ -54,15 +54,15 @@ try {
     { entries: ["agent-files.mjs"], external: ["./files.mjs", "./redaction.mjs"] },
   ]
   const packages = new Set()
-  for (const { entries, external } of groups) {
-    const { metafile } = await build({
-      metafile: true,
-      entryPoints: entries.map(entry => `cli/src/${entry}`),
-      outbase: "cli/src", outdir: join(stage, "src"), outExtension: { ".js": ".mjs" },
-      splitting: entries.length > 1,
-      bundle: true, platform: "node", format: "esm", target: "node22", external,
-    })
-    // Keep the license notices for the code that ships inside the CLI.
+  const results = await Promise.all(groups.map(({ entries, external }) => build({
+    metafile: true,
+    entryPoints: entries.map(entry => `cli/src/${entry}`),
+    outbase: "cli/src", outdir: join(stage, "src"), outExtension: { ".js": ".mjs" },
+    splitting: entries.length > 1,
+    bundle: true, platform: "node", format: "esm", target: "node22", external,
+  })))
+  // Keep the license notices for the code that ships inside the CLI.
+  for (const { metafile } of results) {
     for (const { inputs } of Object.values(metafile.outputs)) {
       for (const file of Object.keys(inputs)) {
         if (file.startsWith("node_modules/")) packages.add(file.split("/dist/")[0])
@@ -76,8 +76,10 @@ try {
     return `${name}@${version}\n${license}\n${bundled}`
   })
   notices.push(readFileSync("packages/ai-context/NOTICE", "utf8"))
-  notices.push(readFileSync("packages/ai-harnesses/NOTICE", "utf8"))
+  notices.push(readFileSync("shared/NOTICE", "utf8"))
   writeFileSync(join(stage, "src/THIRD-PARTY-LICENSES.txt"), notices.join("\n"))
+
+  writeFileSync(join(stage, "src/built.json"), execFileSync("git", ["log", "-1", "--format=%ct000"], { encoding: "utf8" }))
 
   const cli = manifest("cli")
   delete cli.private

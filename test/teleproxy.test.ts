@@ -17,7 +17,7 @@ import { hasQuota, limitingQuota, measuredQuota, remainingTime, savedResets, Tel
 import { machineFromToken, createWorkspace, removeMachine, setPrimary } from "../server/utils/everyplace.ts"
 import { deviceQuota, DeviceQuotaBody, queueReset, readTeleproxy } from "../server/utils/teleproxy.ts"
 import { teleproxyReports } from "../server/databases/default/everyplace.ts"
-import { testDb, testKeys, pairComputer } from "./helpers.ts"
+import { testDb, pairComputer } from "./helpers.ts"
 
 const now = Math.floor(Date.now() / 1000)
 test("savedResets counts unexpired tickets and keeps reset kind only when tickets remain", () => {
@@ -48,6 +48,31 @@ test("Home distinguishes measured quota from dispatch eligibility", async () => 
     assert.equal(hasQuota(unknown, checkedAt), true)
     assert.equal(measuredQuota(unknown, checkedAt), null)
   }
+})
+
+test("Home keeps the week of an account whose 5-hour window has renewed", async () => {
+  const checkedAt = now * 1000
+  const account = { ...(await makeReport()).accounts[1]!, provider: "claude" as const, state: "ready" as const, checkedAt, session: { left: 0, renews: checkedAt - 1 } }
+  const week = { left: 60, renews: checkedAt + 3_600_000 }
+  assert.equal(measuredQuota({ ...account, week }, checkedAt), week)
+  assert.equal(measuredQuota({ ...account, week: { ...week, renews: checkedAt - 1 } }, checkedAt), null)
+})
+
+test("a Claude account waiting out a limit takes no work until it can answer again", async () => {
+  const at = Date.now()
+  const hour = 3_600_000
+  const report = async (localQuota: object) => (await quotaReport(async () => ({ files: [{ id: "claude", provider: "claude", localQuota: { checked: at, ...localQuota } }] }), "machine", false)).report.accounts[0]
+  const windows = { session: { left: 40, renews: at + hour }, week: { left: 3, renews: at + 48 * hour } }
+  const states = async (retriesAt?: number) => [await report({ ...windows, retriesAt }), await report({ retriesAt })].map(account => [account.state, hasQuota(account, at)])
+  assert.deepEqual(await states(at + 10 * hour), [["unavailable", false], ["unavailable", false]])
+  assert.deepEqual(await states(), [["ready", true], ["untracked", true]])
+  const waiting = await report({ ...windows, session: { left: 0, renews: at + hour }, retriesAt: at + 2 * hour })
+  assert.equal(hasQuota(waiting, at + hour), false)
+  assert.equal(hasQuota(waiting, at + 2 * hour), true)
+  assert.equal(safeParse(TeleproxyReport, { snapshot: crypto.randomUUID(), accounts: [waiting] }).success, true)
+  // A spent window already says which limit it is and when it renews.
+  const spent = await report({ ...windows, week: { left: 0, renews: at + 48 * hour }, retriesAt: at + 48 * hour })
+  assert.deepEqual([spent.state, hasQuota(spent, at)], ["ready", false])
 })
 
 const files = [
@@ -199,7 +224,7 @@ test("resets require an unchanged preview and an uncertain result blocks another
   const apply = (proxy: ReturnType<typeof service>) => applyReset(proxy, preview, crypto.randomUUID(), pending)
   await assert.rejects(apply(service(1)), /changed/)
   assert.equal((await quotaReport(service(11), "machine", true)).resets.size, 0)
-  await apply(service(0, () => { spent++ }))
+  assert.equal(await apply(service(0, () => { spent++; rmSync(pending) })), "applied")
   assert.equal(spent, 1)
   await assert.rejects(apply(service(0, () => { spent++; throw new Error("timeout") })), /timeout/)
   await assert.rejects(apply(service(0, () => { spent++ })), { code: "EEXIST" })
@@ -231,6 +256,24 @@ test("only confirmed redemption clears the local cooldown, and unknown outcomes 
   await assert.rejects(apply({ outcome: "unexpected" }), /outcome/i)
   assert.equal(cleared, 1)
   assert.equal(existsSync(pending), true)
+})
+
+test("Antigravity shows its lowest model, the first one when several tie", async () => {
+  const account = (await makeReport()).accounts[1]!
+  const model = (name: string, left: number) => ({ name, left, renews: null })
+  const lowest = (...models: ReturnType<typeof model>[]) => {
+    const before = [...models]
+    const quota = limitingQuota({ ...account, provider: "antigravity", models })
+    assert.deepEqual(models, before, "the models keep their order")
+    return quota
+  }
+  assert.equal(lowest(), null)
+  const [full, low, tie, empty] = [model("full", 100), model("low", 5), model("tie", 5), model("empty", 0)]
+  assert.equal(lowest(full), full)
+  assert.equal(lowest(full, low, tie), low)
+  assert.equal(lowest(tie, full, low), tie)
+  assert.equal(lowest(low, full, empty), empty)
+  assert.equal(limitingQuota({ ...account, models: [empty] }), account.week, "other providers ignore their models")
 })
 
 test("the sidebar pairs the lowest quota with its renewal, independent of model-specific limits", async () => {
@@ -469,7 +512,7 @@ test("a read key follows the workspace primary and cannot act as a device or exp
   const auth = "Bearer " + token
   const read = () => teleproxySummary(db, auth, "owner", () => true)
   await assert.rejects(manageReader(db, "owner", id, "owner", "create"), { status: 409 })
-  await assert.rejects(machineFromToken(db, testKeys(db), auth), { status: 401 })
+  await assert.rejects(machineFromToken(db, auth), { status: 401 })
   await assert.rejects(teleproxySummary(db, auth, "", () => true), { status: 401 })
   await assert.rejects(teleproxySummary(db, auth, "owner", () => false), { status: 401 })
   assert.deepEqual(await read(), { updatedAt: null, accounts: [] })

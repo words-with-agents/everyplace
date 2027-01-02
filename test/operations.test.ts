@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { eq } from "drizzle-orm"
 import type { OperationApp } from "vite-hub/operations"
-import { actionPrompt, cliPrefix, migrationPrompt, resolvePromptItemId, syncCommand, type PromptContext } from "../app/utils/action-prompt.ts"
+import { actionPrompt, cliPrefix, firstPairingMethod, migrationPrompt, pairingCommand, resolvePromptItemId, syncCommand, type PromptContext } from "../app/utils/action-prompt.ts"
 import { user } from "../server/databases/default/auth.ts"
 import operations, { searchConnectionCatalog } from "../server/operations/everyplace.ts"
 import { operationUser } from "../server/utils/operation-user.ts"
@@ -81,8 +81,8 @@ test("prompts never copy user text, pairing codes, draft bodies or connection UR
 })
 
 test("usage commands use the current installation and its versioned CLI", () => {
-  assert.equal(cliPrefix("https://preview.example", "everyplace-cli/abc.tgz"), "npx --yes --package=https://preview.example/everyplace-cli/abc.tgz everyplace")
-  assert.equal(cliPrefix("https://preview.example"), "npx --yes --package=https://preview.example/everyplace.tgz everyplace")
+  assert.equal(cliPrefix("https://preview.example", "everyplace-cli/abc.tgz"), "npx --yes --allow-remote=root --package=https://preview.example/everyplace-cli/abc.tgz everyplace")
+  assert.equal(cliPrefix("https://preview.example"), "npx --yes --allow-remote=root --package=https://preview.example/everyplace.tgz everyplace")
 })
 
 test("dashboard sync commands check the selected workspace and server", () => {
@@ -139,13 +139,15 @@ test("private reports and contributions stay off MCP and only public Everyplace 
   const validate = (input: unknown) => grant.input["~standard"].validate(input)
   const target = { id: "ws_test", tool: "everyplace.search" }
   for (const enabled of [true, false]) assert.ok(!(await validate({ ...target, enabled })).issues)
+  for (const name of ["list_history", "write", "search_services", "read_service", "write_service", "check_approval"])
+    assert.ok(!(await validate({ ...target, tool: `everyplace.${name}`, enabled: true })).issues, name)
   assert.ok((await validate(target)).issues)
-  for (const tool of ["drop.publish", "everyplace.internal", "everyplace.*", "*"])
+  for (const tool of ["drop.publish", "everyplace.internal", "everyplace.get_teleproxy_usage", "everyplace.*", "*"])
     assert.ok((await validate({ ...target, tool, enabled: true })).issues)
 })
 
 test("publishing, removing, sharing and issuing credentials require confirmation", async () => {
-  for (const command of ["save", "remove", "clear-limitations", "unpair", "sync-scope", "primary", "tailscale"])
+  for (const command of ["save", "remove", "clear-limitations", "unpair", "set-computer-use", "sync-scope", "primary", "tailscale"])
     assert.equal(operations.find(o => o.name === "everyplace." + command)?.kind, "destructive")
   assert.equal(operations.find(o => o.name === "everyplace.run-doctor")?.kind, "write")
   assert.equal(operations.find(o => o.name === "everyplace.doctor")?.kind, "read")
@@ -153,6 +155,13 @@ test("publishing, removing, sharing and issuing credentials require confirmation
   const target = { id: "ws_test", machineId: "mc_a" }
   assert.ok((await scope.input["~standard"].validate(target)).issues)
   assert.ok(!(await scope.input["~standard"].validate({ ...target, skillsOnly: false })).issues)
+  const use = operations.find(o => o.name === "everyplace.set-computer-use")!
+  assert.ok(use.mcp)
+  const validateUse = (cua: unknown) => use.input["~standard"].validate({ ...target, cua })
+  for (const cua of [null, { preference: "preferred", instructions: "Use the work profile" }, { preference: "available" }])
+    assert.ok(!(await validateUse(cua)).issues)
+  for (const cua of [undefined, { preference: "automatic" }, { preference: "preferred", instructions: "x".repeat(1001) }])
+    assert.ok((await validateUse(cua)).issues)
   const primary = operations.find(o => o.name === "everyplace.primary")!
   const validate = (input: unknown) => primary.input["~standard"].validate(input)
   assert.ok((await validate({ id: "ws_test", machineId: "mc_a" })).issues)
@@ -234,6 +243,19 @@ test("an expired request cannot be approved or replace a matching verified accou
   await db.insert(user).values({ ...owner, id: "alice", email: "alice@example.org" })
   await assert.rejects(acceptConsoleLink(db, context, owner.email), { status: 403 })
   assert.equal((await operationUser(db, context)).id, "alice")
+})
+
+test("the Manual pairing command also keeps the computer in sync, and an agent's prompt still pairs and returns", () => {
+  const origin = "https://everyplace.dev"
+  assert.equal(pairingCommand(origin, "everyplace-cli/abc.tgz", { watch: "ws_demo", skillsOnly: true }), `${cliPrefix(origin, "everyplace-cli/abc.tgz")} pair --server ${origin} --watch --profile 'ws_demo' --skills-only`)
+  assert.equal(pairingCommand(origin, undefined, { watch: "ws_demo", tailscale: true }), `${cliPrefix(origin)} pair --tailscale`)
+  assert.match(actionPrompt({ action: "pair", workspace: { id: "ws_demo" } }, origin), /everyplace pair --server https:\/\/everyplace\.dev`/)
+})
+
+test("the Add computer dialog opens on Manual until a paired computer reports Tailscale peers", () => {
+  assert.equal(firstPairingMethod("https://everyplace.dev", false), "local")
+  assert.equal(firstPairingMethod("https://everyplace.dev", true), "tailscale")
+  assert.equal(firstPairingMethod("https://preview.example", true), "local")
 })
 
 test("the pairing prompt preserves skills-only for manual and Tailscale pairing", () => {

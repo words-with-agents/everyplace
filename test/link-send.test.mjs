@@ -7,6 +7,7 @@ import { join } from "node:path"
 import { test } from "node:test"
 import { isHostError } from "fleetlink"
 import { createSpanRecorder, newTrace } from "fleetlink/trace"
+import { claudePool } from "../cli/src/files.mjs"
 import { startLink } from "../cli/src/link.mjs"
 import { createSender } from "../cli/src/link-send.mjs"
 import { CLAUDE_ID, CODEX_ID, SITE, at, cli, fixtures, freePort, line, pairDevice, until } from "./link-fixtures.mjs"
@@ -18,13 +19,16 @@ const HOSTILE = "-p --help \"double\" 'single' $(touch pwned) `touch pwned` ; ec
 
 /** One script for `t3`, `claude`, the pool's `auto.mjs` and `codex`: records argv, stdin and cwd, then writes the turn into the transcript. */
 const FAKE = `#!/usr/bin/env node
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
 const tool = basename(process.argv[1])
 const args = process.argv.slice(2)
 const stdin = readFileSync(0)
 const env = process.env
-writeFileSync(join(env.FAKE_LOG, tool + "-" + process.pid + ".json"), JSON.stringify({ tool, args, stdin: stdin.toString("base64"), cwd: process.cwd(), config: env.CLAUDE_CONFIG_DIR ?? null, pid: process.pid }))
+// Publish complete records so polling never reads a partial JSON file.
+const log = join(env.FAKE_LOG, tool + "-" + process.pid + ".json")
+writeFileSync(log + ".tmp", JSON.stringify({ tool, args, stdin: stdin.toString("base64"), cwd: process.cwd(), config: env.CLAUDE_CONFIG_DIR ?? null, pid: process.pid }))
+renameSync(log + ".tmp", log)
 const target = tool === "t3" ? args[4] : tool === "codex" ? args.at(-2) : args[args.indexOf("--resume") + 1]
 const { path, format, session, cwd } = JSON.parse(env.FAKE_TRANSCRIPTS)[target]
 const now = new Date().toISOString()
@@ -41,24 +45,24 @@ function setup(root) {
   const base = fixtures(root, work)
   const { env, where, project, claude, codex } = base
   for (const folder of ["demo", "other"]) mkdirSync(join(work, folder), { recursive: true })
-  const account = join(where.data, "accounts", "claude", "work")
+  const account = join(claudePool(where.home, env), "claude", "work")
   copyFileSync(new URL("../packages/teleproxy/src/claude-launch.mjs", import.meta.url), join(account, "launch.mjs"))
   chmodSync(join(account, "launch.mjs"), 0o700)
   const plain = join(project, `${PLAIN_ID}.jsonl`)
   const claudeRecord = (id, uuid, role, content) => line({ sessionId: id, cwd: join(work, "demo"), version: "2.0.0", type: role, uuid, parentUuid: null, timestamp: at(0), message: { role, content } })
   writeFileSync(plain, claudeRecord(PLAIN_ID, "p1", "user", "Plain session"))
-  const signedOut = join(where.data, "accounts", "claude", "gone", "projects", "-work-demo")
+  const signedOut = join(claudePool(where.home, env), "claude", "gone", "projects", "-work-demo")
   mkdirSync(signedOut, { recursive: true })
   writeFileSync(join(signedOut, `${SIGNED_OUT_ID}.jsonl`), claudeRecord(SIGNED_OUT_ID, "s1", "user", "Signed out"))
   // An account that links its `projects` to the home folder, as `teleproxy claude --launcher` leaves it.
-  const linked = join(where.data, "accounts", "claude", "linked")
+  const linked = join(claudePool(where.home, env), "claude", "linked")
   const shared = join(where.home, ".claude", "projects", "-work-demo", `${SHARED_ID}.jsonl`)
   mkdirSync(join(where.home, ".claude", "projects", "-work-demo"), { recursive: true })
   mkdirSync(linked)
   copyFileSync(join(account, "launch.mjs"), join(linked, "launch.mjs"))
   symlinkSync(join(where.home, ".claude", "projects"), join(linked, "projects"))
   writeFileSync(shared, claudeRecord(SHARED_ID, "h1", "user", "Shared session"))
-  writeFileSync(join(where.data, "accounts", "claude", "auto.mjs"), FAKE, { mode: 0o755 })
+  writeFileSync(join(claudePool(where.home, env), "claude", "auto.mjs"), FAKE, { mode: 0o755 })
 
   const bin = join(root, "bin")
   const log = join(root, "log")
@@ -76,7 +80,7 @@ function setup(root) {
       [CODEX_ID]: { path: codex, format: "codex" },
     }),
   })
-  const calls = () => readdirSync(log).map(name => JSON.parse(readFileSync(join(log, name), "utf8")))
+  const calls = () => readdirSync(log).filter(name => name.endsWith(".json")).map(name => JSON.parse(readFileSync(join(log, name), "utf8")))
   return { ...base, work, account, linked, calls }
 }
 
@@ -96,9 +100,10 @@ test("session.send hands a message to T3, Claude Code and Codex and follows its 
   t.after(() => served.close())
 
   const reader = (await pairDevice(env, "reader")).open()
+  t.after(() => reader.close())
   const writerDevice = await pairDevice(env, "writer", "--send")
   const writer = writerDevice.open()
-  t.after(() => { reader.close(); writer.close() })
+  t.after(() => writer.close())
 
   const sends = async () => Object.fromEntries((await writer.request("sessions.list", {})).sessions.map(session => [session.id, session.send]))
   assert.deepEqual(await sends(), {
@@ -181,6 +186,9 @@ test("session.send hands a message to T3, Claude Code and Codex and follows its 
   assert.deepEqual(await writer.request("session.send", { ...plain, text: "third" }), { accepted: true, via: "claude" })
   await until(() => exited().length === 5, "the third turn to end")
 
+  // Stop automatic reconnects before reusing the port and writer credential in the CLI.
+  reader.close()
+  writer.close()
   await served.close()
   writeFileSync(env.FAKE_HOLD, "")
   const child = spawn(process.execPath, [cli, "link", "serve", "--no-tailscale", "--port", String(port)], { env, stdio: ["ignore", "pipe", "inherit"] })
@@ -194,8 +202,9 @@ test("session.send hands a message to T3, Claude Code and Codex and follows its 
   const before = calls().length
   assert.deepEqual(await again.request("session.send", { id: `codex:${CODEX_ID}`, text: "held" }), { accepted: true, via: "codex" })
   const held = await until(() => calls().length > before && calls().find(entry => entry.tool === "codex" && Buffer.from(entry.stdin, "base64").toString() === "held"), "the held codex call")
+  const exitedServe = once(child, "exit", { signal: AbortSignal.timeout(15_000) })
   child.kill("SIGTERM")
-  const [code] = await once(child, "exit")
+  const [code] = await exitedServe
   assert.equal(code, 0)
   assert.throws(() => process.kill(held.pid, 0), { code: "ESRCH" })
 })
@@ -204,7 +213,7 @@ test("T3 gets a message while the session's transcript is still being read", asy
   const root = mkdtempSync(join(tmpdir(), "everyplace-link-send-t3-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const { env, where, calls } = setup(root)
-  const sender = createSender({ env, home: where.home, pool: join(where.data, "accounts"), t3Dir: join(where.home, ".t3"), recorder: createSpanRecorder({ sink() {} }), logger: { info() {}, warn() {} } })
+  const sender = createSender({ env, home: where.home, pool: claudePool(where.home, env), t3Dir: join(where.home, ".t3"), recorder: createSpanRecorder({ sink() {} }), logger: { info() {}, warn() {} } })
   const follows = []
   const sessions = {
     entry: id => ({ id, tool: "claude", t3: { threadId: "thread-1" } }),
@@ -237,4 +246,130 @@ test("T3 gets a message while the session's transcript is still being read", asy
   follows[2].read.resolve(following(follows[2]))
   await follows[2].read.promise
   assert.equal(follows[2].stopped, 1)
+})
+
+const readProcSyscr = () => {
+  try {
+    const match = /^syscr:\s*(\d+)$/m.exec(readFileSync("/proc/self/io", "utf8"))
+    return match ? Number(match[1]) : null
+  } catch {
+    return null
+  }
+}
+
+test("describe.batch hoists pool and open-session scans across sessions without going stale", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-send-batch-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const home = join(root, "home")
+  const pool = join(root, "pool")
+  const sharedProjects = join(home, ".claude", "projects")
+  const projDir = join(sharedProjects, "proj-a")
+  mkdirSync(projDir, { recursive: true })
+  mkdirSync(join(home, ".claude", "sessions"), { recursive: true })
+  for (let p = 0; p < 30; p++) {
+    writeFileSync(join(home, ".claude", "sessions", `${100000 + p}.json`), JSON.stringify({ pid: process.pid, procStart: "1", sessionId: `idle-${p}` }))
+  }
+  mkdirSync(join(pool, "claude"), { recursive: true })
+  writeFileSync(join(pool, "claude", "auto.mjs"), "#!/bin/sh\n")
+  for (let a = 1; a <= 3; a++) {
+    const acc = join(pool, "claude", `acct-${a}`)
+    mkdirSync(join(acc, "sessions"), { recursive: true })
+    writeFileSync(join(acc, "launch.mjs"), "#!/bin/sh\n")
+    symlinkSync(sharedProjects, join(acc, "projects"))
+    for (let p = 0; p < 20; p++) {
+      writeFileSync(join(acc, "sessions", `${200000 + a * 100 + p}.json`), JSON.stringify({ pid: process.pid, procStart: "1", sessionId: `acct-${a}-${p}` }))
+    }
+  }
+  const liveFile = join(pool, "claude", "acct-2", "sessions", `${process.pid}.json`)
+  writeFileSync(liveFile, JSON.stringify({ pid: process.pid, procStart: procStart(process.pid), sessionId: "sess-3" }))
+
+  const sender = createSender({ env: {}, home, pool, t3Dir: join(root, "t3"), recorder: createSpanRecorder({ sink() {} }), logger: { info() {}, warn() {} } })
+  const list = Array.from({ length: 30 }, (_, i) => ({
+    id: `claude:sess-${i}`,
+    tool: "claude",
+    folder: projDir,
+    path: join(projDir, `sess-${i}.jsonl`),
+  }))
+
+  // Exact parity with single describe() calls.
+  const batched = sender.describe.batch()
+  assert.deepEqual(list.map(batched), list.map(sender.describe))
+  assert.deepEqual(batched(list[3]), { via: "claude", caveat: "open-elsewhere" })
+  assert.deepEqual(batched(list[0]), { via: "claude" })
+
+  // Work count: 30 sessions in one batch reads pid files once per config, not 30x.
+  const s0 = readProcSyscr()
+  const single = sender.describe.batch()
+  single(list[0])
+  const s1 = readProcSyscr()
+  const many = sender.describe.batch()
+  for (const session of list) many(session)
+  const s2 = readProcSyscr()
+  if (s0 !== null && s1 !== null && s2 !== null) {
+    const oneCost = Math.max(1, s1 - s0)
+    const thirtyCost = s2 - s1
+    assert.ok(thirtyCost <= oneCost * 2 + 20, `expected batched describe to reuse snapshot (1 session=${oneCost} syscr, 30 sessions=${thirtyCost} syscr)`)
+  }
+
+  // Freshness: a new batch sees pid-file removal immediately.
+  unlinkSync(liveFile)
+  assert.deepEqual(sender.describe.batch()(list[3]), { via: "claude" })
+})
+
+test("a send canceled before its command starts delivers nothing and frees the session", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-send-cancel-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where, work, claude, codex, calls } = setup(root)
+  const plain = join(claude, "..", `${PLAIN_ID}.jsonl`)
+  const sender = createSender({ env, home: where.home, pool: claudePool(where.home, env), t3Dir: join(where.home, ".t3"), recorder: createSpanRecorder({ sink() {} }), logger: { info() {}, warn() {} } })
+  t.after(() => sender.close())
+  const cases = [
+    { id: `claude:${CLAUDE_ID}`, tool: "claude", t3: { threadId: "thread-1" }, result: { accepted: true, via: "t3", threadId: "thread-1" } },
+    { id: `claude:${PLAIN_ID}`, tool: "claude", folder: join(work, "demo"), path: plain, result: { accepted: true, via: "claude" } },
+    { id: `codex:${CODEX_ID}`, tool: "codex", folder: join(work, "other"), path: codex, result: { accepted: true, via: "codex" } },
+  ]
+  for (const { result, ...session } of cases) {
+    const before = calls().length
+    for (const step of ["entry", "follow", "timeout"]) {
+      const request = new AbortController()
+      let started = 0
+      let stopped = 0
+      const sessions = {
+        async entry() {
+          if (step === "entry") request.abort()
+          return session
+        },
+        // T3 does not wait for the transcript, so the abort comes before the first await.
+        follow(_id, turn) {
+          started++
+          if (step === "timeout") turn.finish("timeout")
+          request.abort()
+          return Promise.resolve({ settle() {}, stop: () => stopped++ })
+        },
+      }
+      await assert.rejects(sender.send(sessions, { id: session.id, text: HOSTILE }, { signal: request.signal }), { code: "connection_closed", message: "The request was canceled before the message was sent." })
+      assert.equal(sender.turn(session.id), undefined)
+      assert.deepEqual([started, stopped], step === "entry" ? [0, 0] : [1, 1])
+    }
+
+    const sessions = { entry: async () => session, follow: async () => ({ settle() {}, stop() {} }) }
+    assert.deepEqual(await sender.send(sessions, { id: session.id, text: HOSTILE }, { signal: new AbortController().signal }), result)
+    await sender.turn(session.id)?.ended
+    assert.equal(calls().length, before + 1, `${result.via} runs only for the send nobody canceled`)
+  }
+  assert.deepEqual(calls().map(call => Buffer.from(call.stdin, "base64").toString("utf8")), cases.map(() => HOSTILE))
+})
+
+test("a session record that holds no object does not hide the sessions open elsewhere", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-send-null-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const config = join(root, ".claude")
+  const registry = join(config, "sessions")
+  mkdirSync(registry, { recursive: true })
+  for (const [pid, text] of [[1, "null"], [2, "42"], [3, "[]"], [4, "\"text\""]]) writeFileSync(join(registry, `${pid}.json`), text)
+  writeFileSync(join(registry, `${process.pid}.json`), JSON.stringify({ pid: process.pid, sessionId: "open", procStart: procStart(process.pid) }))
+  const sender = createSender({ env: {}, home: root, pool: join(root, "pool"), t3Dir: join(root, "t3"), recorder: createSpanRecorder({ sink() {} }), logger: { info() {}, warn() {} } })
+  const describe = id => sender.describe({ id: `claude:${id}`, tool: "claude", folder: root, path: join(config, "projects", "demo", `${id}.jsonl`) })
+  assert.deepEqual(describe("open"), { via: "claude", caveat: "open-elsewhere" })
+  assert.deepEqual(describe("idle"), { via: "claude" })
 })

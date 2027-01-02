@@ -1,3 +1,4 @@
+import { useRuntimeConfig } from "nuxt/server"
 import { defineHandler, HTTPError } from "h3"
 import { verifyMcpRequest } from "vite-hub/auth/mcp"
 import { db } from "vite-hub/database"
@@ -23,5 +24,12 @@ export default defineHandler(async event => {
   if (!isMember({ email: user.email ?? "", emailVerified: user.emailVerified === true }, env))
     throw new HTTPError({ status: 403, message: "Account unavailable." })
 
-  return agentMcp(db, caller, env.everyplace.productAdmins.unseal(), builtInSkills)(event)
+  // While the switch is off, an assistant gets the same list as before.
+  let onlineServices
+  if (env.everyplace.services === "on") {
+    const { mayAsk, serviceTools } = await import("../utils/service-tools.ts")
+    const canAsk = await mayAsk(db, user.id, caller.clientId, caller.scopes)
+    onlineServices = serviceTools(db, user.id, env.everyplace.servicesKeys.unseal(), event.url.origin, canAsk)
+  }
+  return agentMcp(db, caller, env.everyplace.productAdmins.unseal(), builtInSkills, useRuntimeConfig().public.everyplaceBuilt, onlineServices)(event)
 })

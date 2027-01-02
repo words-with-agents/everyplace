@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { currentConnection, indexCatalog, inventoryDisplay, connectionRows, linkedConnection, matchesConnection, readPreference, readPreferenceComputer, type ConnectionInventoryApp } from "../app/utils/connection-migration.ts"
+import { connectionSetupSource, pickerApps, currentConnection, indexCatalog, inventoryDisplay, connectionRows, connectionSearchIndex, filterConnections, linkedConnection, readPreference, readPreferenceComputer, type ConnectionInventoryApp } from "../app/utils/connection-migration.ts"
 import { connectionCatalog } from "../app/utils/connection-catalog.ts"
 import snapshot from "../public/executor-catalog.json" with { type: "json" }
 
@@ -24,9 +24,10 @@ test("the inventory groups accounts and keeps saved servers separate from access
   assert.deepEqual(rows[0]?.items, [legacy, direct])
   assert.ok(rows.every(row => !row.setup))
   assert.deepEqual(rows[4]?.items, [extra])
-  assert.ok(matchesConnection(rows[2]!, "WORK-calendar"))
-  assert.ok(matchesConnection(rows[0]!, "githubcopilot"))
-  assert.ok(!matchesConnection(rows[0]!, "scope"))
+  const index = connectionSearchIndex(rows)
+  assert.deepEqual(filterConnections(rows, index, "WORK-calendar"), [rows[2]])
+  assert.deepEqual(filterConnections(rows, index, "githubcopilot"), [rows[0]])
+  assert.deepEqual(filterConnections(rows, index, "scope"), [])
 })
 
 test("setup suggests a separate direct connection and preserves the existing Executor address", () => {
@@ -48,7 +49,7 @@ test("pending apps match catalog names and offer the existing Executor setup", (
   const entries = connectionCatalog(snapshot)
   const rows = connectionRows([], apps, entries)
   assert.deepEqual(rows.map(row => [row.setup?.name, row.setup?.url]), [["Slack", undefined], ["Perplexity AI", undefined]])
-  assert.ok(matchesConnection(rows[1]!, "Perplexity AI"))
+  assert.deepEqual(filterConnections(rows, connectionSearchIndex(rows), "Perplexity AI"), [rows[1]])
   const saved = { name: "Slack", body: "https://executor.example/mcp?connection=slack" }
   const [row] = connectionRows([saved], apps, entries)
   assert.deepEqual(row?.items, [saved])
@@ -147,4 +148,37 @@ test("inventoryDisplay matches the first saved item case-insensitively when unli
     { id: "it_2", version: 1, name: "MY APP", body: "https://executor.example/mcp?connection=second" },
   ]
   assert.equal(inventoryDisplay(inventory, items)[0]?.name, "My App")
+})
+
+test("the picker includes pending and custom apps once, with the inventory setup address", () => {
+  const inventory = [{ ...github, url: "https://private.example/mcp" }, { ...github, slug: "internal", name: "Internal" }]
+  const apps = pickerApps(catalog, connectionRows([], inventory, catalog), inventory)
+  assert.deepEqual(apps.filter(app => app.id === "github").map(app => app.url), [inventory[0]!.url])
+  const internal = apps.find(app => app.id === "internal")
+  assert.equal(internal?.name, "Internal")
+  assert.equal(internal?.customUrl, true)
+  const renamed = { name: "Team", body: "https://private.example/api/mcp", source: connectionSetupSource(internal, inventory) }
+  assert.equal(connectionRows([renamed], inventory, catalog).find(row => row.items.includes(renamed))?.app?.slug, "internal")
+  assert.ok(apps.some(app => app.id === "drop"))
+  const saved = pickerApps(catalog, connectionRows([legacy], inventory, catalog), inventory)
+  assert.ok(!saved.some(app => app.id === "github"))
+})
+
+test("search keeps the order and the rows of the list, for any script, port or address", () => {
+  const rows = connectionRows([
+    { name: "Καλημέρα", body: "https://münich.example:8443/path?q=secret" },
+    { name: "Team İstanbul", body: "https://mcp.example.org/mcp" },
+    { name: "Plain", body: "https://mcp.example.org:8443/other" },
+  ], [github], catalog)
+  const index = connectionSearchIndex(rows)
+  const found = (term: string) => filterConnections(rows, index, term).map(row => rows.indexOf(row))
+  assert.deepEqual(found(""), [0, 1, 2, 3])
+  assert.deepEqual(found("ΚΑΛΗ"), [1])
+  assert.deepEqual(found("xn--mnich"), [1], "hosts are searched as the URL stores them")
+  assert.deepEqual(found("İSTANBUL"), [2])
+  assert.deepEqual(found(":8443"), [1, 3])
+  assert.deepEqual(found("MCP.Example.org"), [2, 3])
+  assert.deepEqual(found("example.org:8443"), [3])
+  assert.deepEqual(found("secret"), [], "paths and queries stay out of the search")
+  assert.deepEqual(filterConnections([], connectionSearchIndex([]), "x"), [])
 })

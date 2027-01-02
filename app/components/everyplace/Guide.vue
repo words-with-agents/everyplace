@@ -1,33 +1,27 @@
 <script setup lang="ts">
-import { Markdown } from "@comark/vue"
 import { HOSTED_ORIGIN } from "~~/shared/origin"
 
 const { page = "docs" } = defineProps<{ embedded?: boolean; page?: "docs" | "privacy" | "terms" }>()
 const pages = {
-  docs: ["Documentation", () => import("~~/docs/guide.md?raw")],
-  privacy: ["Privacy policy", () => import("~~/docs/privacy.md?raw")],
-  terms: ["Terms of service", () => import("~~/docs/terms.md?raw")],
+  docs: ["Documentation", () => import("~~/docs/guide.md?guide-html")],
+  privacy: ["Privacy policy", () => import("~~/docs/privacy.md?guide-html")],
+  terms: ["Terms of service", () => import("~~/docs/terms.md?guide-html")],
 } as const
 const [heading, loadDoc] = pages[page]
 useHead({ title: heading + " · Everyplace" })
 if (import.meta.server) prioritizeText(injectHead())
 
-const content = (await loadDoc()).default
+const loaded = (await loadDoc()).default
 // A self-hosted Everyplace shows its own address in commands and links.
 const origin = useRequestURL().origin
-const sections = content.trim().split(/^## /m).filter(Boolean).map(section => {
-  const [title, ...body] = section.split("\n")
-  const markdown = body.join("\n")
-  return { title, id: title!.toLowerCase().replaceAll(" ", "-"), body: page !== "docs" ? markdown : markdown.replaceAll(HOSTED_ORIGIN, origin) }
-})
+const sections = page !== "docs" || origin === HOSTED_ORIGIN
+  ? loaded
+  : loaded.map(section => ({ ...section, html: section.html.replaceAll(HOSTED_ORIGIN, origin) }))
 </script>
 
 <template>
   <div class="mx-auto max-w-5xl px-5 pb-24">
-    <header v-if="!embedded" class="mb-6 flex items-center justify-between border-b border-default py-5">
-      <a href="/" class="flex items-center gap-2 font-semibold"><span aria-hidden="true" class="everyplace-mark size-5" /> Everyplace</a>
-      <a href="/dashboard" class="text-sm">Open Everyplace ↗</a>
-    </header>
+    <EveryplacePublicHeader v-if="!embedded" />
     <div class="grid gap-6 md:grid-cols-[12rem_minmax(0,1fr)] md:gap-16">
       <nav class="self-start md:sticky md:top-8 md:max-h-[calc(100dvh-4rem)] md:overflow-y-auto" :aria-label="heading">
         <h1 class="mb-3 text-sm font-semibold">{{ heading }}</h1>
@@ -38,7 +32,7 @@ const sections = content.trim().split(/^## /m).filter(Boolean).map(section => {
       <article class="guide min-w-0">
         <section v-for="section in sections" :id="section.id" :key="section.id" class="scroll-mt-8 border-default not-first:mt-12 not-first:border-t not-first:pt-10">
           <h2 class="text-2xl font-semibold sm:text-3xl tracking-tight text-highlighted">{{ section.title }}</h2>
-          <Markdown :value="section.body" />
+          <div class="comark-content" v-html="section.html" />
         </section>
       </article>
     </div>

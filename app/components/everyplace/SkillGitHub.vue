@@ -15,6 +15,7 @@ const result = shallowRef<Result>()
 const review = computed(() => result.value?.state === "review" ? result.value : undefined)
 
 async function sync(mode?: "direct" | "pull-request") {
+  if (props.item.bodyDeferred) return
   open.value = true
   pending.value = true
   error.value = ""
@@ -54,8 +55,8 @@ async function connect() {
 
 <template>
   <UiButton v-if="session?.providers.github" icon="i-simple-icons-github" label="Sync with GitHub" size="sm"
-    variant="outline" :disabled="disabled || pending" @click="sync()" />
-  <UiModal v-model:open="open" title="Sync with GitHub" :description="item.source">
+    variant="outline" :disabled="disabled || pending || item.bodyDeferred" @click="sync()" />
+  <LazyUiModal v-if="open" v-model:open="open" title="Sync with GitHub" :description="item.source">
     <template #body>
       <div class="space-y-3 text-sm wrap-anywhere">
         <p v-if="error" role="alert" class="text-error">{{ error }}</p>
@@ -69,7 +70,8 @@ async function connect() {
         </template>
         <template v-else-if="review">
           <p class="font-mono">{{ review.repo }} · {{ review.branch }} · {{ review.path }}</p>
-          <p v-if="review.body === item.body">GitHub matches v{{ item.version }}.</p>
+          <p v-if="item.bodyDeferred" role="status">Loading skill content…</p>
+          <p v-else-if="review.body === item.body">GitHub matches v{{ item.version }}.</p>
           <template v-else>
             <div class="grid gap-3 sm:grid-cols-2">
               <div v-for="entry in [{ label: 'GitHub', body: review.body }, { label: 'Everyplace v' + item.version, body: item.body }]" :key="entry.label" class="min-w-0">
@@ -89,7 +91,7 @@ async function connect() {
         <UiButton label="Close" variant="ghost" @click="open = false" />
         <UiButton v-if="!result" label="Compare again" :disabled="pending || disabled" @click="sync()" />
         <UiButton v-if="result?.state === 'connect'" label="Connect GitHub" :disabled="pending" @click="connect" />
-        <template v-if="review && review.body !== item.body">
+        <template v-if="review && !item.bodyDeferred && review.body !== item.body">
           <UiButton label="Open GitHub draft" variant="outline" :disabled="pending || disabled" @click="open = false; emit('pull', review.body)" />
           <UiButton v-if="review.access === 'authorize'" label="Authorize GitHub" :disabled="pending" @click="connect" />
           <template v-if="review.access === 'write'">
@@ -99,5 +101,5 @@ async function connect() {
         </template>
       </div>
     </template>
-  </UiModal>
+  </LazyUiModal>
 </template>

@@ -3,6 +3,7 @@ import type { Machine, TailscalePeer, WorkspaceDetail } from "../../../shared/wo
 import type { ComputerLink } from "../../utils/link-sessions"
 import { bytes } from "../../utils/computer"
 import ComputerAccounts from "./ComputerAccounts.vue"
+import ComputerCua from "./ComputerCua.vue"
 import ComputerActivitySharing from "./ComputerActivitySharing.vue"
 import ComputerDevice from "./ComputerDevice.vue"
 import CopyPrompt from "./CopyPrompt.vue"
@@ -20,8 +21,8 @@ async function changeScope(skillsOnly: boolean) {
     await $fetch(`/api/workspaces/${props.workspace.id}/machines/${props.machine.id}`, { method: "PATCH", body: { skillsOnly } })
     await props.refresh()
     toast.add({ title: "Sync settings saved", description: "Changes take effect on the next sync." })
-  } catch {
-    toast.add({ title: "Couldn't change sync settings", color: "error" })
+  } catch (error) {
+    toast.add({ title: "Couldn't change sync settings", description: problemText(error), color: "error" })
   } finally {
     busy.value = false
   }
@@ -33,8 +34,8 @@ async function remove() {
     toast.add({ title: `Removed ${props.machine.name}`, description: "It stops receiving updates from this profile." })
     removing.value = false
     await props.refresh()
-  } catch {
-    toast.add({ title: "Couldn't remove the computer", description: "Try again in a moment.", color: "error" })
+  } catch (error) {
+    toast.add({ title: "Couldn't remove the computer", description: problemText(error), color: "error" })
   } finally {
     busy.value = false
   }
@@ -60,6 +61,7 @@ async function remove() {
       </div>
     </div>
     <ComputerAccounts :machine="machine" :workspace="workspace" :refresh="refresh" />
+    <ComputerCua v-if="!machine.skillsOnly" :key="machine.id" :machine="machine" :workspace="workspace" :refresh="refresh" />
     <label class="flex items-center justify-between gap-3 border-b border-default py-5">
       <span>
         <strong class="text-base font-semibold">Skills only</strong>
@@ -84,8 +86,8 @@ async function remove() {
       </div>
       <UiButton variant="outline" class="text-error" label="Remove" :disabled="busy" @click="removing = true" />
     </div>
-    <UiModal
-      v-model:open="removing" :title="`Remove ${machine.name}?`"
+    <LazyUiModal
+      v-if="removing" v-model:open="removing" :title="`Remove ${machine.name}?`"
       :description="`It keeps the files it already has but stops receiving updates. Pair it again any time.${primary ? ' This profile will have no primary computer.' : ''}`"
     >
       <template #footer>
@@ -95,6 +97,6 @@ async function remove() {
           <UiButton color="error" label="Remove computer" :loading="busy" @click="remove" />
         </div>
       </template>
-    </UiModal>
+    </LazyUiModal>
   </section>
 </template>

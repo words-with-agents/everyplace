@@ -18,7 +18,7 @@ test("copies an older database with prefixed table names without firing triggers
     INSERT INTO user (id, name, email) VALUES ('u1', 'Ada', 'ada@example.org');
     INSERT INTO organization (id, name, slug, created_at, metadata) VALUES ('org1', 'Team', 'team', 1, '{"createdBy":"u1"}');
     INSERT INTO legacy_workspaces (id, user_id, name, created_at) VALUES ('ws1', 'u1', 'Personal', 1);
-    INSERT INTO legacy_machines (id, workspace_id, name, token_hash, last_seen, created_at) VALUES ('mc1', 'ws1', 'Laptop', 'hash', 2, 2);
+    INSERT INTO legacy_machines (id, workspace_id, name, token_hash, last_seen, created_at, cua) VALUES ('mc1', 'ws1', 'Laptop', 'hash', 2, 2, '{"instructions":"Use Preview"}');
     UPDATE legacy_workspaces SET primary_machine_id = 'mc1' WHERE id = 'ws1';
     INSERT INTO legacy_items (id, workspace_id, kind, name, body, files, digest, publisher, opt_in, updated_at) VALUES ('it1', 'ws1', 'skill', 'notes', '${body.replaceAll("'", "''")}', '{}', 'sha', 'ada', 1, 3);
     INSERT INTO legacy_usage (machine_id, day, updated_at, rows) VALUES ('mc1', '2026-12-19', 4, '[]');
@@ -78,4 +78,69 @@ test("copies legacy machines without retired session activity", () => {
   assert.deepEqual(counts, { machines: 1 })
   assert.match(sql, /mc1/)
   assert.doesNotMatch(sql, /private|activity_epoch/)
+})
+
+test("text with NUL characters arrives byte for byte, and other text keeps its SQL", () => {
+  const schema = ["CREATE TABLE notes (id TEXT PRIMARY KEY, body TEXT NOT NULL, title TEXT)"]
+  const long = "It's a long 🧭 line.\n".repeat(8_000)
+  const bodies = [
+    "\0start", "end\0", "a\0\0\0b", "\0", "\0\0", "'\0'", "''\0''", "a' || char(0) || 'b\0c", "",
+    long + "header\0tail", "x".repeat(14_999) + "\0" + "y".repeat(90_000), "x".repeat(15_000) + "\0" + "y".repeat(90_000),
+    "x".repeat(14_999) + "🧭\0" + "y".repeat(90_000), "\0".repeat(20_000), "'\0".repeat(41), "\0".repeat(40), "🧭\0".repeat(8_000),
+  ]
+  const source = new DatabaseSync(":memory:")
+  source.exec(schema[0])
+  const add = source.prepare("INSERT INTO notes VALUES (?, ?, ?)")
+  for (const [index, body] of bodies.entries()) add.run(`k\0${index}`, body, index % 2 ? body : null)
+
+  const { sql, counts } = copyDatabase(source, schema)
+  assert.deepEqual(counts, { notes: bodies.length })
+  assert.ok(!sql.includes("\0"))
+  // The limits D1 sets.
+  const copy = new DatabaseSync(":memory:", { limits: { exprDepth: 100, sqlLength: 100_000 } })
+  copy.exec(schema[0])
+  for (const statement of sql.split(/;\n(?=INSERT|UPDATE|$)/)) copy.exec(statement)
+  const bytes = (db: DatabaseSync) => db.prepare("SELECT hex(id) AS id, hex(body) AS body, hex(title) AS title, typeof(body) AS type FROM notes ORDER BY rowid").all()
+  assert.deepEqual(bytes(copy), bytes(source))
+
+  const plain = new DatabaseSync(":memory:")
+  plain.exec(schema[0])
+  plain.prepare("INSERT INTO notes VALUES (?, ?, ?)").run("it's", "two\nlines || char(0) 🧭", null)
+  assert.equal(copyDatabase(plain, schema).sql, `INSERT INTO "notes" ("id", "body", "title") VALUES ('it''s', 'two\nlines || char(0) 🧭', NULL);\n`)
+})
+
+test("NUL-heavy keys and deferred references fit D1 expression limits", () => {
+  const schema = ["CREATE TABLE notes (id TEXT PRIMARY KEY, body TEXT, parent TEXT REFERENCES notes(id))"]
+  const source = new DatabaseSync(":memory:")
+  source.exec(schema[0])
+  const key = "🧭\0".repeat(50)
+  const add = source.prepare("INSERT INTO notes VALUES (?, ?, ?)")
+  add.run("k".repeat(11_000), "界".repeat(14_959) + "\0".repeat(41), null)
+  add.run(key, "x".repeat(100_000), key)
+  add.run(null, "\0".repeat(41), null)
+  add.run(null, "\0".repeat(46_000), null)
+  add.run(null, "x".repeat(60_000) + "\0".repeat(41), null)
+  add.run(null, "x".repeat(99_500) + "\0".repeat(40), null)
+  add.run(null, "\0".repeat(20) + "x".repeat(60_000) + "\0".repeat(21), null)
+  add.run(null, ("\0" + "界".repeat(200)).repeat(100), null)
+  add.run(null, "\0" + ("x".repeat(2360) + "\0").repeat(41), null)
+  add.run(null, "\0" + ("x".repeat(900) + "\0").repeat(100), null)
+  add.run(null, "\0".repeat(41) + "it's 🧭".repeat(8_000), null)
+  const copy = new DatabaseSync(":memory:", { limits: { exprDepth: 100, sqlLength: 100_000 } })
+  copy.exec(schema[0])
+  for (const statement of copyDatabase(source, schema).sql.split(";\n")) copy.exec(statement)
+  const bytes = (db: DatabaseSync) => db.prepare("SELECT hex(id), hex(body), hex(parent), typeof(id), typeof(body) FROM notes ORDER BY rowid").all()
+  assert.deepEqual(bytes(copy), bytes(source))
+
+  add.run(null, "x".repeat(100_000), null)
+  assert.throws(() => copyDatabase(source, schema), /non-null primary key/)
+})
+
+test("rejects a deferred reference whose update exceeds D1's statement limit", () => {
+  const schema = ["CREATE TABLE notes (id TEXT PRIMARY KEY, parent TEXT REFERENCES notes(id))"]
+  const source = new DatabaseSync(":memory:")
+  source.exec(schema[0])
+  const key = "k".repeat(51_000)
+  source.prepare("INSERT INTO notes VALUES (?, ?)").run(key, key)
+  assert.throws(() => copyDatabase(source, schema), /too long for one D1 statement/)
 })

@@ -1,14 +1,21 @@
+import { itemBatches } from "../shared/items-batch.ts"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { test } from "node:test"
+import { test, type TestContext } from "node:test"
+import { transformSync } from "esbuild"
+import * as vue from "vue"
+import { compileScript, parse } from "vue/compiler-sfc"
 import * as v from "valibot"
-import { ItemBody } from "../server/utils/everyplace-schemas.ts"
-import { executorImport, importSource, importStatus, legacySkillUpdate, reviewImport, reviewInventory } from "../app/utils/executor-import.ts"
-import { createWorkspace, initializeWorkspaces, saveItem, getWorkspace, updateWorkspace } from "../server/utils/everyplace.ts"
+import { ItemBody, saveItemsBatchInput } from "../server/utils/everyplace-schemas.ts"
+import { addImportItem, executorImport, importSource, importStatus, indexImportItems, legacySkillUpdate, reviewImport, reviewInventory } from "../app/utils/executor-import.ts"
+import { createWorkspace, getWorkspaceWithInventory, initializeWorkspaces, saveItem, getWorkspace, updateWorkspace } from "../server/utils/everyplace.ts"
 import { saveInventory } from "../server/utils/connection-inventory.ts"
+import { saveItemsBatch } from "../server/utils/items-batch.ts"
+import type { WorkspaceDetail } from "../shared/workspace.ts"
 import { privateWorkspaces, testDb } from "./helpers.ts"
 
 const app = { kind: "app", name: "GitHub", slug: "github" }
+const skillText = (name: string, text: string) => `---\nname: ${name}\ndescription: ${name}\n---\n\n${text}`
 const scope = { kind: "scope", name: "Inbox", id: "inbox-1", access: { gmail: "readOnly" }, recent: true }
 
 test("only known direct servers and scoped Executor IDs produce addresses, recent first", () => {
@@ -199,4 +206,266 @@ test("a profile export can upgrade an unchanged legacy file marker exactly once"
   assert.equal(legacySkillUpdate(row, [saved], profile), undefined)
   await assert.rejects(saveItem(db, "user", workspace.id, input), { status: 409 })
   assert.equal((await getWorkspace(db, "user", workspace.id)).items.length, 1)
+})
+
+test("indexed importStatus matches array scan across connections, skills, instructions, and incremental saves", () => {
+  const hashA = "a".repeat(64)
+  const hashB = "b".repeat(64)
+  const baseItems = [
+    { kind: "connection", name: "Payments", body: "https://mcp.stripe.com/" },
+    { kind: "connection", name: "Broken", body: "not a url" },
+    { kind: "connection", name: "GitHub", body: "https://other.invalid/mcp" },
+    { kind: "skill", name: "notes", body: "Original", source: "file:skillrc-local" },
+    { kind: "skill", name: "review", body: "Check diffs", source: `file:skillrc-local:${hashA}` },
+    { kind: "skill", name: "plain", body: "Plain body", source: "file:everyplace-executor.json" },
+    { kind: "instruction", name: "rules.md", body: "Rule 1", source: "" },
+  ]
+  const cases = [
+    { kind: "connection", name: "Empty", body: "" },
+    { kind: "connection", name: "Stripe", body: "https://mcp.stripe.com" },
+    { kind: "connection", name: "github", body: "https://api.githubcopilot.com/mcp/" },
+    { kind: "connection", name: "Linear", body: "https://mcp.linear.app/mcp" },
+    { kind: "skill", name: "notes", body: "Original", localFiles: true as const },
+    { kind: "skill", name: "notes", body: "Original", localFiles: hashA },
+    { kind: "skill", name: "notes", body: "Original" },
+    { kind: "skill", name: "review", body: "Check diffs", localFiles: hashA },
+    { kind: "skill", name: "review", body: "Check diffs", localFiles: hashB },
+    { kind: "skill", name: "plain", body: "Plain body" },
+    { kind: "skill", name: "PLAIN", body: "Different" },
+    { kind: "skill", name: "fresh", body: "New skill" },
+    { kind: "instruction", name: "rules.md", body: "Rule 1" },
+    { kind: "instruction", name: "RULES.MD", body: "Rule 2" },
+    { kind: "instruction", name: "new.md", body: "Rule 3" },
+  ]
+
+  // Valid URL items only for array baseline (array scan throws on invalid URL when checking connections).
+  const validBase = baseItems.filter(item => item.name !== "Broken")
+  const index = indexImportItems(baseItems)
+  for (const row of cases) {
+    assert.equal(importStatus(row, index), importStatus(row, validBase), `${row.kind}:${row.name}`)
+  }
+
+  // Incremental extra index upgrades "Name in use" to "Saved" when the upgraded skill is added.
+  const upgraded = { kind: "skill", name: "notes", body: "Original", localFiles: hashA }
+  const extra = indexImportItems([])
+  assert.equal(importStatus(upgraded, index, extra), "Name in use")
+  addImportItem(extra, { kind: "skill", name: "notes", body: "Original", source: `file:skillrc-local:${hashA}` })
+  assert.equal(importStatus(upgraded, index, extra), "Saved")
+
+  // Incremental connection save transitions Available -> Saved and conflicting same-name row -> Name in use.
+  const linear = { kind: "connection", name: "Linear", body: "https://mcp.linear.app/mcp" }
+  const linearConflict = { kind: "connection", name: "linear", body: "https://other.linear.app/mcp" }
+  assert.equal(importStatus(linear, index, extra), "Available")
+  addImportItem(extra, linear)
+  assert.equal(importStatus(linear, index, extra), "Saved")
+  assert.equal(importStatus(linearConflict, index, extra), "Name in use")
+})
+
+type ImportState = {
+  review: (value: unknown) => void
+  save: () => Promise<void>
+  reset: () => void
+  rows: { index: number; status: string; selectable: boolean }[]
+  selected: boolean[]
+  saved: number
+  reviewStale: boolean
+  failure: string
+}
+
+/** Runs the real component without a DOM. `state` is its setup state. */
+function mountImport<Workspace extends { id: string }>(t: TestContext, workspace: vue.ShallowRef<Workspace>, $fetch: (url: string, opts: { body: { items?: Record<string, unknown>[] } }) => Promise<unknown>, { index = indexImportItems, onRefresh = () => {} } = {}) {
+  const source = readFileSync(new URL("../app/components/everyplace/ExecutorImport.vue", import.meta.url), "utf8")
+  const { content } = compileScript(parse(source, { filename: "ExecutorImport.vue" }).descriptor, { id: "ExecutorImport.vue" })
+  const { code } = transformSync(
+    `import { computed, ref, shallowRef } from "vue";\n${content}`,
+    { loader: "ts", format: "cjs" },
+  )
+  const mod: { exports: { default?: vue.ComponentOptions } } = { exports: {} }
+  const globals = { useToast: () => ({ add() {} }), $fetch }
+  const modules: Record<string, unknown> = {
+    vue,
+    "../../utils/action-prompt": { migrationGuidePath: "/guide" },
+    "@vueuse/core": { useFileDialog: () => ({ open() {}, onChange() {} }) },
+    "./CopyPrompt.vue": { render: () => null },
+    "~/utils/connection-migration": { currentConnection: () => undefined },
+    "../../../shared/items-batch": { itemBatches },
+    "~/utils/executor-import": {
+      addImportItem,
+      executorOrigin: () => "",
+      ImportProfileError: class extends Error {},
+      importSource,
+      importStatus,
+      indexImportItems: index,
+      legacySkillUpdate,
+      reviewImport,
+      reviewInventory,
+    },
+  }
+  new Function("require", "module", ...Object.keys(globals), code)(
+    (name: string) => modules[name] ?? {},
+    mod,
+    ...Object.values(globals),
+  )
+
+  const renderer = vue.createRenderer({
+    createComment: () => ({}),
+    insert() {},
+    remove() {},
+    createElement: () => ({}),
+    createText: () => ({}),
+    setElementText() {},
+    setText() {},
+    patchProp() {},
+    parentNode: () => null,
+    nextSibling: () => null,
+  })
+  const comp: vue.ComponentOptions = { ...mod.exports.default, render: () => null }
+  let state: ImportState | undefined
+  const Host = vue.defineComponent({
+    setup() {
+      return () => vue.h(comp, {
+        workspace: workspace.value,
+        onRefresh,
+        ref: (inst: { $?: { setupState?: ImportState } } | null) => {
+          state = inst?.$?.setupState
+        },
+      })
+    },
+  })
+  const app = renderer.createApp(Host)
+  app.mount({})
+  t.after(() => app.unmount())
+  return state!
+}
+
+test("ExecutorImport indexes workspace items once per items change and avoids re-indexing across save() loops", async t => {
+  let indexCalls = 0
+  let indexedWorkspaceItems = 0
+  const savedRequests: { url: string; body: { items?: Record<string, unknown>[] } }[] = []
+  const existingItems = Array.from({ length: 200 }, (_, i) => ({
+    id: `it_e_${i}`,
+    kind: "connection",
+    name: `Existing ${i}`,
+    body: `https://mcp.existing${i}.example/mcp`,
+    version: 1,
+    source: "",
+    updatedAt: 1,
+  }))
+  const workspace = vue.shallowRef({
+    id: "ws_1",
+    name: "Main",
+    importProfile: "default",
+    items: existingItems,
+    machines: [{ id: "m1", lastSeen: 1 }],
+  })
+  const state = mountImport(t, workspace, async (url, opts) => {
+    savedRequests.push({ url, body: opts.body })
+    const items = opts.body.items ?? []
+    return {
+      revision: items.length,
+      results: items.map((item, idx) => ({
+        ok: true,
+        item: { id: `it_saved_${idx + 1}`, version: 1, ...item },
+      })),
+    }
+  }, {
+    index(items) {
+      if (items.length > 0) {
+        indexCalls++
+        indexedWorkspaceItems += items.length
+      }
+      return indexImportItems(items)
+    },
+  })
+
+  // Closed modal with no entries must not index workspace items.
+  assert.equal(indexCalls, 0)
+
+  // Review 20 new scoped connections and select all of them.
+  const payload = Array.from({ length: 20 }, (_, i) => ({
+    kind: "scope",
+    name: `Scope ${i}`,
+    id: `scope-${i}`,
+    access: { gmail: "readOnly" },
+  }))
+  state.review(payload)
+  assert.equal(state.rows.length, 20)
+  assert.equal(state.saved, 0)
+  assert.equal(indexCalls, 1)
+  assert.equal(indexedWorkspaceItems, 200)
+
+  // Workspace heartbeat poll with unchanged items does not re-index.
+  workspace.value = { ...workspace.value, machines: [{ id: "m1", lastSeen: 20_001 }] }
+  await vue.nextTick()
+  void state.rows
+  assert.equal(indexCalls, 1)
+
+  // Saving all 20 items in one batch POST updates saved count without re-indexing workspace items!
+  state.selected = Array(20).fill(true)
+  await state.save()
+  assert.equal(savedRequests.length, 1)
+  assert.equal(savedRequests[0]!.url, "/api/workspaces/ws_1/items/batch")
+  assert.equal(savedRequests[0]!.body.items?.length, 20)
+  assert.equal(state.saved, 20)
+  assert.equal(indexCalls, 1)
+  assert.equal(indexedWorkspaceItems, 200)
+
+  // Reset clears added state cleanly.
+  state.reset()
+  assert.equal(state.rows.length, 0)
+  assert.equal(state.saved, 0)
+})
+
+/** The dialog over a real library, refreshed the way the page does it: without the text of skills and instructions. */
+async function libraryImport(t: TestContext) {
+  const db = testDb()
+  const [created] = await initializeWorkspaces(db, "user")
+  const id = created!.id
+  const read = () => getWorkspaceWithInventory(db, "user", id, undefined, undefined, undefined, undefined, "paths", "summary") as Promise<WorkspaceDetail>
+  const workspace = vue.shallowRef(await read())
+  let asked = 0
+  const state = mountImport(t, workspace, async (_url, { body }) => saveItemsBatch(db, "user", id, v.parse(saveItemsBatchInput, body)), { onRefresh: () => { asked++ } })
+  const refresh = async () => {
+    workspace.value = await read()
+    await vue.nextTick()
+  }
+  const elsewhere = (item: Omit<Parameters<typeof saveItem>[3], "kind">) => saveItem(db, "user", id, { source: "", ...item, kind: "skill" })
+  return { state, workspace, refresh, elsewhere, refreshes: () => asked }
+}
+
+test("ExecutorImport keeps its review after saving skills and instructions, until somebody else edits one", async t => {
+  const { state, workspace, refresh, elsewhere, refreshes } = await libraryImport(t)
+  state.review([
+    { kind: "skill", name: "draft", body: skillText("draft", "Write the draft.") },
+    { kind: "instruction", name: "tone", body: "Be brief." },
+    { kind: "app", name: "GitHub", slug: "github" },
+    { kind: "skill", name: "later", body: skillText("later", "Not selected.") },
+  ])
+  state.selected = [true, true, true, false]
+  await state.save()
+  assert.equal(state.failure, "")
+  assert.equal(refreshes(), 1)
+  await refresh()
+
+  assert.deepEqual(workspace.value.items.filter(item => item.bodyDeferred).map(item => item.name).sort(), ["draft", "tone"])
+  assert.equal(state.reviewStale, false)
+  assert.deepEqual(state.rows.map(row => row.status), ["Saved", "Saved", "Saved", "Available"])
+  assert.equal(state.saved, 3, "a saved row turns Cancel into Done")
+
+  const { id, version } = workspace.value.items.find(item => item.name === "draft")!
+  await elsewhere({ id, version, name: "draft", body: skillText("draft", "Edited elsewhere.") })
+  await refresh()
+  assert.equal(state.reviewStale, true)
+  assert.equal(state.rows.length, 0)
+})
+
+test("ExecutorImport reports a skill that somebody else adds under a name still in the review", async t => {
+  const { state, refresh, elsewhere } = await libraryImport(t)
+  state.review(["draft", "later"].map(name => ({ kind: "skill", name, body: skillText(name, "From the file.") })))
+  state.selected = [true, false]
+  await state.save()
+  await elsewhere({ name: "later", body: skillText("later", "Added elsewhere.") })
+  await refresh()
+  assert.equal(state.reviewStale, true)
+  assert.equal(state.rows.length, 0)
 })

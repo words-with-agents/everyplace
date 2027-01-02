@@ -12,13 +12,21 @@ import * as skillFieldsWrite from "../shared/skill-fields-write.ts"
 function compileSfc(path, filename, prelude = "") {
   const source = readFileSync(new URL(path, import.meta.url), "utf8")
   const script = compileScript(parse(source, { filename }).descriptor, { id: filename, inlineTemplate: true })
-  return transformSync(`${prelude}${script.content}`, { loader: "ts", format: "cjs" }).code
+  return transformSync(`${prelude}${script.content}`, { loader: "ts", format: "cjs", supported: { "dynamic-import": false } }).code
 }
 
+let motionLoads = 0
+let shakeCalls = 0
 const inlineEditMod = { exports: {} }
 const inlineEditCode = compileSfc("../app/components/ui/InlineEdit.vue", "InlineEdit.vue")
 new Function("require", "module", inlineEditCode)(
-  name => ({ vue, "vite-hub/ui/headless": { useInlineEdit }, "vite-hub/ui/motion/core": { shake() {} } })[name],
+  name => {
+    if (name === "vite-hub/ui/motion/core") {
+      motionLoads++
+      return { shake() { shakeCalls++ } }
+    }
+    return ({ vue, "vite-hub/ui/headless": { useInlineEdit } })[name]
+  },
   inlineEditMod,
 )
 const InlineEdit = inlineEditMod.exports.default
@@ -34,19 +42,26 @@ const itemCode = compile("ItemEditor.vue")
 const stub = { render: () => null }
 // The fake renderer has no document for the mode switch, so the layout only renders its slots.
 const layout = { inheritAttrs: false, render() { return Object.values(this.$slots).map(slot => slot({})) } }
+let writeLoads = 0
+let writeResolver = null
 const modules = {
   vue,
   "@comark/vue": { Markdown: stub },
   "./BlockEditor.vue": { render: () => vue.h("textarea") },
-  "@vueuse/core": { useEventListener() {}, useTimeAgo: () => vue.ref("") },
+  "@vueuse/core": { useEventListener() {}, formatTimeAgo: () => "" },
   "vite-hub/ui": { DocumentEditor: layout, DocumentHeaderRow: layout },
   "../ui/InlineEdit.vue": InlineEdit,
   "../../../shared/item-rules": itemRules,
   "../../../shared/skill-fields": skillFields,
-  "../../../shared/skill-fields-write": skillFieldsWrite,
   "../../utils/skill-import": {},
 }
-const load = name => modules[name] ?? (name.endsWith(".vue") ? stub : undefined)
+const load = name => {
+  if (name === "../../../shared/skill-fields-write") {
+    writeLoads++
+    return writeResolver ? writeResolver() : skillFieldsWrite
+  }
+  return modules[name] ?? (name.endsWith(".vue") ? stub : undefined)
+}
 
 class Element {
   constructor() { vue.markRaw(this) }
@@ -62,14 +77,15 @@ class Element {
   removeEventListener() {}
 }
 
-function mountEditor(t, { path, kind = "script", id = "", save = request => request } = {}) {
+function mountEditor(t, { path, kind = "script", id = "", body = "", save = request => request } = {}) {
   const globals = { HTMLInputElement: Element, HTMLElement: Element, window: {}, requestAnimationFrame: () => 0 }
   for (const [key, value] of Object.entries(globals)) {
     Object.defineProperty(globalThis, key, { value, configurable: true })
   }
   const requests = []
+  const toasts = []
   const module = { exports: {} }
-  const item = { id, name: kind === "skill" ? "old-skill" : "new-script.sh", kind, body: "", source: "", version: 1 }
+  const item = { id, name: kind === "skill" ? "old-skill" : "new-script.sh", kind, body, source: "", version: 1 }
   const workspace = { id: "workspace", items: [{ id: "other", kind, name: "taken.sh" }], machines: [] }
   const fetch = async (_url, { body }) => {
     requests.push(body)
@@ -83,7 +99,7 @@ function mountEditor(t, { path, kind = "script", id = "", save = request => requ
       return () => {}
     },
   }
-  new Function("require", "module", "useToast", "useRouter", "$fetch", code)(load, module, () => ({ add() {} }), () => router, fetch)
+  new Function("require", "module", "useToast", "useRouter", "$fetch", code)(load, module, () => ({ add: toast => toasts.push(toast) }), () => router, fetch)
   const renderer = vue.createRenderer({
     createElement: () => new Element(), createText: () => new Element(), createComment: () => new Element(),
     setText() {}, setElementText() {},
@@ -101,7 +117,21 @@ function mountEditor(t, { path, kind = "script", id = "", save = request => requ
   const button = { props: ["label", "disabled"], render() { return vue.h("button", { label: this.label, disabled: this.disabled }) } }
   const skill = { ...item, managed: true, files: { [path]: "original" } }
   const app = renderer.createApp(module.exports.default, path ? { skill, path, workspace } : { item, workspace })
-  for (const component of ["UiIcon", "UiBadge", "UiModal", "UiTextarea"]) app.component(component, stub)
+  const textarea = {
+    props: ["id", "modelValue", "disabled"],
+    emits: ["update:modelValue", "focus"],
+    render() {
+      return vue.h("textarea", {
+        id: this.id,
+        value: this.modelValue,
+        disabled: this.disabled,
+        onUpdateModelValue: value => this.$emit("update:modelValue", value),
+        onFocus: () => this.$emit("focus"),
+      })
+    },
+  }
+  for (const component of ["UiIcon", "UiBadge", "UiModal"]) app.component(component, stub)
+  app.component("UiTextarea", textarea)
   app.component("UiButton", button)
   const root = new Element()
   const instance = app.mount(root)
@@ -125,7 +155,7 @@ function mountEditor(t, { path, kind = "script", id = "", save = request => requ
     input.parent.parent.props.onInput?.(event)
     await vue.nextTick()
   }
-  return { guard, requests, field, type, find, finishEditing: instance.finishEditing, button: label => find(props => props.label === label) }
+  return { guard, requests, toasts, field, type, find, finishEditing: instance.finishEditing, button: label => find(props => props.label === label) }
 }
 
 test("clicking Publish directly rejects a duplicate draft and saves a corrected name", async t => {
@@ -139,6 +169,18 @@ test("clicking Publish directly rejects a duplicate draft and saves a corrected 
   await editor.type("renamed.sh")
   await editor.button("Publish").props.onClick()
   assert.deepEqual(editor.requests.map(request => request.name), ["renamed.sh"])
+})
+
+for (const kind of ["script", "instruction"]) test(`a new ${kind} whose name has a space says so instead of failing to publish`, async t => {
+  const editor = mountEditor(t, { kind })
+  await editor.type("polite emails")
+  await editor.button("Publish").props.onClick()
+  assert.deepEqual(editor.requests, [])
+  assert.equal(editor.field().props["aria-invalid"], "true")
+
+  await editor.type("polite-emails")
+  await editor.button("Publish").props.onClick()
+  assert.deepEqual(editor.requests.map(request => request.name), ["polite-emails"])
 })
 
 test("a name-only edit enables Publish changes before the field blurs", async t => {
@@ -208,4 +250,92 @@ test("an unpublished skill file blocks navigation until discard or publish", asy
   }
   assert.equal(editor.requests.length, 1)
   assert.equal(editor.requests[0].files[path], "edited")
+})
+
+for (const [data, title, description] of [
+  [{ message: "This profile already has a script named used.sh." }, "Couldn't publish", "This profile already has a script named used.sh."],
+  [{ message: "Someone saved this item after you opened it.", data: { current: { version: 3 } } }, "Someone published a newer version", "Copy your edits before loading the new version."],
+]) {
+  test(`a publish refused with "${data.message}" says ${title}`, async t => {
+    const editor = mountEditor(t, { save() { throw { statusCode: 409, data } } })
+    await editor.type("used.sh")
+    await editor.button("Publish").props.onClick()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(editor.toasts.map(toast => [toast.title, toast.description]), [[title, description]])
+  })
+}
+
+test("InlineEdit loads vite-hub/ui/motion/core only when commit fails validation", async t => {
+  motionLoads = 0
+  shakeCalls = 0
+  const editor = mountEditor(t)
+  assert.equal(motionLoads, 0, "mounting InlineEdit must not load motion/core")
+
+  // Valid commit must not load motion/core.
+  await editor.type("valid-script.sh")
+  await editor.button("Publish").props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(motionLoads, 0, "valid commit must not load motion/core")
+  assert.equal(shakeCalls, 0)
+
+  // Duplicate name triggers validation failure -> lazy-loads motion/core and shakes.
+  await editor.type("taken.sh")
+  await editor.button("Publish").props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(motionLoads, 1, "invalid commit should dynamically load motion/core")
+  assert.equal(shakeCalls, 1, "invalid commit should call shake(field)")
+})
+
+test("ItemEditor defers skill-fields-write until needed and writes frontmatter identically", async t => {
+  writeLoads = 0
+  writeResolver = null
+  const body = "---\nname: old-skill\ndescription: Old description\n---\n\n# Body\n"
+  const editor = mountEditor(t, { kind: "skill", id: "", body })
+  assert.equal(writeLoads, 0, "mounting ItemEditor must not load skill-fields-write")
+
+  const desc = () => editor.find(props => props.id === "desc-new")
+  assert.equal(desc().props.value, "Old description")
+
+  // Rapid description edits before the dynamic import resolves coalesce cleanly and publish the exact YAML frontmatter.
+  desc().props.onUpdateModelValue("First draft")
+  desc().props.onUpdateModelValue("Updated: # description\nLine two")
+  await vue.nextTick()
+  assert.equal(desc().props.value, "Updated: # description\nLine two")
+  await editor.button("Publish").props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+
+  assert.equal(writeLoads, 1, "editing description and publishing loads skill-fields-write once")
+  const expected = skillFieldsWrite.withField(
+    skillFieldsWrite.withField(body, "description", "Updated: # description\nLine two"),
+    "name",
+    "old-skill",
+  )
+  assert.equal(editor.requests.length, 1)
+  assert.equal(editor.requests[0].body, expected)
+  assert.deepEqual(skillFields.skillFields(expected), skillFieldsWrite.editorFields(expected))
+})
+
+test("editing a script never loads skill-fields-write", async t => {
+  writeLoads = 0
+  const editor = mountEditor(t, { kind: "script", id: "" })
+  await editor.type("deploy.sh")
+  await editor.button("Publish").props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(writeLoads, 0, "script editing must never load skill-fields-write")
+})
+
+test("description autosave retries a failed writer import without another edit", async t => {
+  const body = "---\nname: old-skill\ndescription: Old\n---\n\n# Body\n"
+  const editor = mountEditor(t, { kind: "skill", id: "skill-id", body })
+  editor.find(props => props["aria-pressed"] === false).props.onClick()
+  await vue.nextTick()
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  writeResolver = () => { throw new Error("Chunk unavailable") }
+  t.after(() => { writeResolver = null })
+  editor.find(props => props.id === "desc-skill-id").props.onUpdateModelValue("Updated")
+  await new Promise(resolve => setImmediate(resolve))
+  writeResolver = null
+  t.mock.timers.tick(500)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(editor.requests.map(request => request.body), [skillFieldsWrite.withField(body, "description", "Updated")])
 })

@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { test } from "node:test"
+import { describe, test } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 import { connectState, joinRoom, startConnect } from "../cli/src/connect.mjs"
 import { connectDir } from "../cli/src/connect-host.mjs"
@@ -16,7 +16,9 @@ const ACCESS = "access-secret-one"
 const ROOM = "owner-1"
 const LONG_POLL_MS = 200
 
-async function until(check, ms = 3000) {
+// A busy computer stalls a test for hundreds of milliseconds at a time. So a test waits for what it expects, and
+// where the reader acts on a deadline it gives the reader `clock()` and moves the time itself.
+async function until(check, ms = 10_000) {
   const end = Date.now() + ms
   while (!check()) {
     if (Date.now() > end) throw new Error("timed out")
@@ -70,7 +72,7 @@ async function fakeDrop(t, { room } = {}) {
   })
   server.on("upgrade", (req, socket) => {
     const url = new URL(req.url, "http://drop")
-    joins.push({ at: Date.now(), path: url.pathname, query: Object.fromEntries(url.searchParams), auth: req.headers.authorization })
+    joins.push({ at: Date.now(), reads: reads.length, path: url.pathname, query: Object.fromEntries(url.searchParams), auth: req.headers.authorization })
     socket.on("error", () => {})
     if (!room || refused > 0) {
       refused--
@@ -123,7 +125,15 @@ async function reader(t, site, options = {}) {
     idleMs: 20, gapMs: 10, backoffMs: 100, ...timings,
   })
   t.after(() => feed.stop())
-  return { feed, logs, delivered }
+  /** When the reader last finished a read, by its own clock. */
+  const lastRead = () => connectState(dir).status()[0]?.lastPollAt
+  return { feed, logs, delivered, lastRead }
+}
+
+/** A clock for the reader's deadlines that only moves when the test says so. */
+function clock() {
+  let at = Date.now()
+  return { now: () => at, pass: ms => { at += ms } }
 }
 
 const event = (seq, id) => ({ seq, id, kind: "comment", dropId: "drop-1", version: 2, messageId: "m1", session: "t3:thr", createdAt: new Date().toISOString() })
@@ -131,10 +141,12 @@ const page = (...events) => [200, { events, cursor: events.at(-1).seq }]
 const readsSince = (site, at) => site.reads.filter(read => read.at >= at)
 
 async function settled(site) {
-  await until(() => site.sockets.size === 1 && site.reads.some(read => read.wait === "0"))
+  // The read the open socket brings, not the one before it that asked for the room.
+  await until(() => site.sockets.size === 1 && site.reads.slice(site.joins.at(-1).reads).some(read => read.wait === "0"))
   await sleep(LONG_POLL_MS + 50)
 }
 
+describe("connect-room", { concurrency: 6 }, () => {
 test("with the room open, an idle computer reads nothing before its once-a-minute recheck, and a notice brings one short read and its acknowledgement", async t => {
   const site = await fakeDrop(t, { room: ROOM })
   await reader(t, site)
@@ -190,27 +202,33 @@ test("a Drop that names no room, such as one without realtime or from before roo
 test("a room that refuses the socket three times is left alone for a while, and the computer long-polls", async t => {
   const site = await fakeDrop(t, { room: ROOM })
   site.refuse(Infinity)
-  const { logs } = await reader(t, site, { roomRestMs: 800 })
-  await until(() => site.joins.length === 3)
+  const time = clock()
+  const { logs } = await reader(t, site, { roomRestMs: 800, now: time.now })
+  await until(() => logs.some(entry => entry.connect.event === "room_failed"))
+  await until(() => site.reads.length > 1)
+  time.pass(799)
   await sleep(400)
   assert.equal(site.joins.length, 3)
-  assert.ok(logs.some(entry => entry.connect.event === "room_failed"))
   assert.equal(site.reads[0].wait, "0")
-  assert.ok(site.reads.slice(1).length > 0 && site.reads.slice(1).every(read => read.wait === "50"))
+  assert.ok(site.reads.slice(1).every(read => read.wait === "50"))
+  time.pass(1)
   await until(() => site.joins.length > 3)
 })
 
 test("with the room open, an event that got no acknowledgement is read again once Drop sends it again", async t => {
   const site = await fakeDrop(t, { room: ROOM })
-  const { delivered } = await reader(t, site, { recheckMs: 300, handle: () => ({ status: "failed" }) })
+  const time = clock()
+  const { delivered } = await reader(t, site, { recheckMs: 300, now: time.now, handle: () => ({ status: "failed" }) })
   await settled(site)
   site.feed.push(page(event(1, "e1")))
   site.notify({ type: "feed" })
   await until(() => delivered.length === 1)
-  const firstAt = Date.now()
   site.feed.push(page(event(1, "e1")))
+  time.pass(299)
+  await sleep(100)
+  assert.deepEqual(delivered, ["e1"], "not read again before Drop sends it again")
+  time.pass(1)
   await until(() => delivered.length === 2)
-  assert.ok(Date.now() - firstAt >= 250)
   assert.deepEqual(site.acks, [])
 })
 
@@ -224,50 +242,24 @@ test("with the room open, a failed read is tried again without another notice", 
   assert.deepEqual(delivered, ["e1"])
 })
 
-test("with the room open, a burst of notices is read once, not once for each", async t => {
-  const site = await fakeDrop(t, { room: ROOM })
-  await reader(t, site, { gapMs: 300 })
-  await settled(site)
-  const burstAt = Date.now()
-  for (let i = 0; i < 10; i++) {
-    site.notify({ type: "feed" })
-    await sleep(5)
-  }
-  await sleep(700)
-  assert.ok(readsSince(site, burstAt).length <= 2, `${readsSince(site, burstAt).length} reads`)
-})
-
 test("with the room open, an empty read doesn't cancel the read for an event Drop will send again", async t => {
   const site = await fakeDrop(t, { room: ROOM })
-  const { delivered } = await reader(t, site, { recheckMs: 600, handle: () => ({ status: "failed" }) })
+  const time = clock()
+  const { delivered, lastRead } = await reader(t, site, { recheckMs: 600, now: time.now, handle: () => ({ status: "failed" }) })
   await settled(site)
   site.feed.push(page(event(1, "e1")))
   site.notify({ type: "feed" })
   await until(() => delivered.length === 1)
-  const firstAt = Date.now()
-  await sleep(100)
-  const emptyReads = site.reads.length
+  time.pass(300)
   site.notify({ type: "feed" })
-  await until(() => site.reads.length > emptyReads)
-  await sleep(100)
+  await until(() => lastRead() === new Date(time.now()).toISOString())
   site.feed.push(page(event(1, "e1")))
+  time.pass(299)
+  await sleep(100)
+  assert.deepEqual(delivered, ["e1"], "not read again before Drop sends it again")
+  // The empty read came halfway. A reader that counted from it, or dropped the recheck, would not read now.
+  time.pass(1)
   await until(() => delivered.length === 2)
-  assert.ok(Date.now() - firstAt >= 500)
-})
-
-test("with the room open, a notice right after a turn is read at once, not after the gap between polls", async t => {
-  const site = await fakeDrop(t, { room: ROOM })
-  await reader(t, site, { gapMs: 1000 })
-  await settled(site)
-  site.feed.push(page(event(1, "e1")))
-  site.notify({ type: "feed" })
-  await until(() => site.acks.length === 1)
-  site.feed.push(page(event(2, "e2")))
-  const noticeAt = Date.now()
-  site.notify({ type: "feed" })
-  await until(() => site.acks.length === 2)
-  const read = readsSince(site, noticeAt)[0]
-  assert.ok(read.at - noticeAt < 150, `read ${read.at - noticeAt} ms after the notice`)
 })
 
 test("link serve exits soon after SIGTERM with the room open, though the app never answers the socket's close", async t => {
@@ -287,4 +279,34 @@ test("link serve exits soon after SIGTERM with the room open, though the app nev
   const [code] = await Promise.race([exited, sleep(5000).then(() => ["still running"])])
   assert.equal(code, 0)
   assert.ok(Date.now() - termAt < 2000, `exited ${Date.now() - termAt} ms after SIGTERM`)
+})
+})
+
+test("with the room open, a burst of notices is read once, not once for each", async t => {
+  const site = await fakeDrop(t, { room: ROOM })
+  await reader(t, site, { gapMs: 300 })
+  await settled(site)
+  const burstAt = Date.now()
+  for (let i = 0; i < 10; i++) {
+    site.notify({ type: "feed" })
+    await sleep(5)
+  }
+  await sleep(700)
+  assert.ok(readsSince(site, burstAt).length <= 2, `${readsSince(site, burstAt).length} reads`)
+})
+
+test("with the room open, a notice right after a turn is read at once, not after the gap between polls", async t => {
+  const site = await fakeDrop(t, { room: ROOM })
+  await reader(t, site, { gapMs: 1000 })
+  await settled(site)
+  site.feed.push(page(event(1, "e1")))
+  site.notify({ type: "feed" })
+  await until(() => site.acks.length === 1)
+  site.feed.push(page(event(2, "e2")))
+  const noticeAt = Date.now()
+  site.notify({ type: "feed" })
+  await until(() => site.acks.length === 2)
+  const read = readsSince(site, noticeAt)[0]
+  // Half the gap: a reader that waited it out would take a second.
+  assert.ok(read.at - noticeAt < 500, `read ${read.at - noticeAt} ms after the notice`)
 })

@@ -3,13 +3,18 @@ import assert from "node:assert/strict"
 import { chmodSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { PassThrough } from "node:stream"
-import { test } from "node:test"
+import { describe, test } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { readLine } from "../cli/src/connection-setup.mjs"
+// @ts-expect-error plain JavaScript package
+import { presetScopes } from "../cli/src/connection-presets.mjs"
+// @ts-expect-error plain JavaScript package
+import { callbackId } from "../cli/src/connection-oauth.mjs"
 // @ts-expect-error plain JavaScript helper
 import * as harness from "./connection-setup-helper.mjs"
 const { CALENDAR_URL, CLIENT_ID, CLIENT_SECRET, authServer, sandbox } = harness as any
 
+describe("connection add and login", { concurrency: 6 }, () => {
 test("add keeps what Codex wrote to config.toml while the secret prompt was open", { timeout: 30_000 }, async t => {
   const box = sandbox(t)
   box.connections([{ name: "google_calendar", url: CALENDAR_URL }])
@@ -37,6 +42,23 @@ test("add --client-from refuses a host anyone can publish on, and a plain HTTP a
     assert.match(result.stderr, /same service/)
     assert.equal(readFileSync(box.config, "utf8"), before)
   }
+})
+
+test("add --client-from reuses a Google client for Search Console, which signs in with its read scope", { timeout: 30_000 }, async t => {
+  // Google hosts this server on the API's own host, without the mcp in gmailmcp or calendarmcp.
+  const url = "https://searchconsole.googleapis.com/mcp"
+  const box = sandbox(t)
+  box.connections([{ name: "search_console", url }])
+  box.register("google_calendar", CALENDAR_URL)
+  const result = await box.cli(["connections", "add", "search_console", "--client-from", "google_calendar"])
+  assert.equal(result.code, 0, result.stderr)
+  const { search_console: added, google_calendar: source } = box.readToml().mcp_servers
+  assert.equal(added.url, url)
+  assert.equal(added.oauth.client_id, source.oauth.client_id)
+  assert.equal(added.oauth.client_secret, source.oauth.client_secret)
+  const readOnly = ["https://www.googleapis.com/auth/webmasters.readonly"]
+  assert.deepEqual(presetScopes(url), readOnly)
+  assert.deepEqual(presetScopes(url, "metadata"), readOnly)
 })
 
 test("login refuses an empty scope list instead of asking for the default scopes", { timeout: 30_000 }, async t => {
@@ -120,11 +142,14 @@ test("login registers Everyplace as the client once, and later logins reuse it",
   assert.equal(registered.client_name, "Everyplace")
   assert.equal(registered.token_endpoint_auth_method, "none")
   assert.match(oauth.callback_url, /^http:\/\/127\.0\.0\.1:\d+\/callback$/)
-  assert.deepEqual(registered.redirect_uris, [oauth.callback_url])
   assert.deepEqual(oauth, { client_id: "client-1", callback_url: oauth.callback_url })
-  const authorize = new URL(box.events("login-url")[1].url).searchParams
-  assert.equal(authorize.get("client_id"), "client-1")
-  assert.equal(authorize.get("redirect_uri"), oauth.callback_url)
+  // Codex 0.179 adds an ID to the callback path and picks a port per sign-in, so both logins must stay inside the registration.
+  assert.deepEqual(registered.redirect_uris, [oauth.callback_url, `${oauth.callback_url}/${callbackId(server.origin + "/mcp")}`])
+  for (const { url } of box.events("login-url")) {
+    const authorize = new URL(url).searchParams
+    assert.equal(authorize.get("client_id"), "client-1")
+    assert.equal(authorize.get("redirect_uri"), registered.redirect_uris[1])
+  }
 })
 
 test("login keeps the client of an entry that has one, and a server without registration", { timeout: 60_000 }, async t => {
@@ -165,4 +190,5 @@ test("the hidden prompt appears only once the terminal stops echoing", async () 
   assert.equal(await answer, "typed-at-once")
   assert.deepEqual(steps.slice(0, 2), ["echo off", "Client secret: "])
   assert.equal(steps.join("").includes("typed-at-once"), false)
+})
 })

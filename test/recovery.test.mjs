@@ -1,15 +1,15 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { test } from "node:test"
+import { describe, test } from "node:test"
 import { DatabaseSync } from "node:sqlite"
 import { listActions } from "../cli/src/actions.mjs"
 import { superviseOnce, ward } from "../cli/src/recovery.mjs"
 import { memoryState } from "../cli/src/recovery-signals.mjs"
-import { classify, sendMessage } from "../cli/src/recovery-t3.mjs"
+import { classify, DEAD, latestRuns, sendMessage } from "../cli/src/recovery-t3.mjs"
 import { FAILURES, createT3 } from "./fixtures/recovery-t3.mjs"
 
 const MIN = 60_000
@@ -26,13 +26,84 @@ function logged(data) {
 }
 
 /** A fake T3, a data directory for the action log, and a clock the test moves by hand. */
-function ward_(t, overrides = {}) {
+function ward_(t, overrides = {}, { subprocess = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "everyplace-recovery-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const t3 = createT3(root)
   const data = join(root, "data")
   t3.ledger(data)
-  const options = { memory: () => ({ low: true, why: "test" }), capacity: async () => undefined, ...overrides }
+
+  let currentClock = 0
+  let currentBehavior = {}
+  let currentSettings = {}
+  const inProcCalls = []
+  const origClock = t3.clock
+  const origBehave = t3.behave
+  const origSettings = t3.settings
+  t3.clock = (ms) => {
+    currentClock = ms
+    if (subprocess) origClock(ms)
+  }
+  t3.behave = (behavior) => {
+    currentBehavior = behavior
+    if (subprocess) origBehave(behavior)
+  }
+  t3.settings = (settings) => {
+    currentSettings = settings
+    if (subprocess) origSettings(settings)
+  }
+
+  const latestRun = thread => t3.db.prepare("SELECT run_id, ordinal, status FROM orchestration_v2_projection_runs WHERE thread_id = ? ORDER BY ordinal DESC LIMIT 1").get(thread)
+  const inProcess = subprocess ? {} : {
+    show: (thread) => {
+      const run = latestRun(thread)
+      if (!run) return undefined
+      const row = t3.db.prepare("SELECT archived_at AS archivedAt, json_extract(payload_json, '$.lineage.parentThreadId') AS parent FROM orchestration_v2_projection_threads WHERE thread_id = ?").get(thread)
+      return {
+        threadId: thread,
+        latestRunId: run.run_id,
+        status: run.status,
+        activeRunId: ["running", "starting", "queued"].includes(run.status) ? run.run_id : null,
+        pendingRequestCount: currentSettings.pending?.includes(thread) ? 1 : 0,
+        parentThreadId: row.parent,
+        archived: !!row.archivedAt,
+        settled: !!currentSettings.settled?.includes(thread),
+        snoozedUntil: null,
+        snoozed: false,
+      }
+    },
+    sendTo: (thread, text) => {
+      const ledger = new DatabaseSync(join(data, "actions.db"), { readOnly: true })
+      let logged
+      try {
+        logged = ledger.prepare("SELECT COUNT(*) AS n FROM actions WHERE subject = ? AND kind = 'revive' AND outcome = 'pending'").get(thread).n
+      } finally {
+        ledger.close()
+      }
+      inProcCalls.push({ verb: "send", thread, at: currentClock, text, pendingRowBeforeSend: logged })
+      const how = currentBehavior.threads?.[thread] ?? currentBehavior.default ?? "complete"
+      const run = latestRun(thread)
+      const ordinal = run.ordinal + 1
+      const id = `run:${thread}:${ordinal}`
+      const iso = ms => new Date(ms).toISOString()
+      const status = { complete: "completed", outage: "failed", memory: "failed", restart: "interrupted", hold: "running" }[how]
+      const done = how === "hold" ? null : iso(currentClock + 30_000)
+      t3.db.prepare("INSERT INTO orchestration_v2_projection_runs (run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json, provider_instance_id) VALUES (?, ?, ?, 'codex', ?, ?, ?, ?, 'codex')")
+        .run(id, thread, ordinal, status, iso(currentClock), done, JSON.stringify({ startedAt: iso(currentClock), modelSelection: { instanceId: "codex", model: "gpt-6.3-astra" } }))
+      const failure = {
+        outage: { class: "provider_error", code: "httpConnectionFailed", message: "unexpected status 503 Service Unavailable: No available subscription" },
+        memory: { class: "transport_error", code: "oom_kill", message: "Killed: out of memory." },
+      }[how]
+      if (failure) {
+        t3.db.prepare("INSERT INTO orchestration_v2_projection_turn_items (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json) VALUES (?, ?, ?, 1, 'error', 'failed', ?, ?)")
+          .run(`item:${id}`, thread, id, iso(currentClock + 30_000), JSON.stringify({ failure }))
+      }
+      t3.db.prepare("UPDATE orchestration_v2_projection_threads SET updated_at = ? WHERE thread_id = ?").run(iso(currentClock + 30_000), thread)
+      return { ok: true }
+    },
+  }
+
+  const options = { memory: () => ({ low: true, why: "test" }), capacity: async () => undefined, ...inProcess, ...overrides }
   return {
     t3, data, root,
     tick: (now, extra = {}) => {
@@ -48,9 +119,11 @@ function ward_(t, overrides = {}) {
       }
     },
     actions: (filter = {}) => (logged(data) ? listActions(data, { limit: 500, ...filter }).reverse() : []),
-    sends: () => t3.calls().filter(call => call.verb === "send"),
+    sends: () => (subprocess ? t3.calls().filter(call => call.verb === "send") : [...inProcCalls]),
   }
 }
+
+describe("recovery supervisor", { concurrency: 6 }, () => {
 
 test("classifies a death from T3's structured failure, never from its text", () => {
   const cause = (status, failure, stopped = false) => classify({ status, failure, stopped })
@@ -92,7 +165,7 @@ test("log-only: decides and records a first revival, and sends nothing", async (
 })
 
 test("a restart death is revived after a short wait, once, with the attempt on the log before the send", async (t) => {
-  const w = ward_(t)
+  const w = ward_(t, {}, { subprocess: true })
   w.t3.dead("a", T0, null)
   w.t3.behave({ default: "hold" })
   await w.tick(T0 + 30_000, { send: true })
@@ -163,8 +236,25 @@ test("leaves alone what is not its own to revive", async (t) => {
   assert.deepEqual(w.actions(), [], "nothing was done to them, so nothing is logged")
 })
 
-test("a thread that finishes after a revival is discharged", async (t) => {
+test("an untracked pass reads only dead runs, and tracking a thread brings every status back", async (t) => {
   const w = ward_(t)
+  const statuses = ["queued", "preparing", "starting", "running", "waiting", "completed", "rolled_back", "failed", "interrupted", "cancelled"]
+  for (const status of statuses) {
+    for (const [suffix, options] of [["", {}], ["-stopped", { stop: true }], ["-unstarted", { started: false }], ["-failure", { failure: FAILURES.transient }]])
+      w.t3.thread(status + suffix).run(status + suffix, 1, "failed", T0 - MIN).run(status + suffix, 2, status, T0, options)
+  }
+  w.t3.thread("old").run("old", 1, "completed", T0 - 30 * 24 * 60 * MIN)
+  const since = new Date(T0 - 60 * MIN).toISOString()
+  const tracked = latestRuns(w.t3.t3dir, since, ["old"])
+  assert.equal(tracked.length, statuses.length * 4 + 1)
+  const untracked = latestRuns(w.t3.t3dir, since)
+  assert.deepEqual(untracked, tracked.filter(run => DEAD.includes(run.status)))
+  assert.deepEqual(untracked.filter(run => run.dead), tracked.filter(run => run.dead))
+  assert.deepEqual([...new Set(untracked.map(run => run.status))].sort(), [...DEAD].sort())
+})
+
+test("a thread that finishes after a revival is discharged", async (t) => {
+  const w = ward_(t, {}, { subprocess: true })
   w.t3.dead("a", T0, FAILURES.transient)
   w.t3.behave({ default: "complete" })
   await w.tick(T0 + 2 * MIN, { send: true })
@@ -310,6 +400,19 @@ test("a quota death without a reset leaves when Teleproxy has an account with ca
   assert.match(w.sends()[0].text, /usage limit/)
   await w.tick(T0 + 3 * MIN, { send: true })
   assert.deepEqual(w.sends().map(call => call.thread), ["a", "b"])
+})
+
+test("a successful pool report without a reset clears the cached quota deadline", async (t) => {
+  let capacity = { available: false, resetAt: T0 + 30 * MIN }
+  const w = ward_(t, { capacity: async () => capacity })
+  w.t3.dead("a", T0, FAILURES.quota)
+  w.t3.behave({ default: "hold" })
+  await w.tick(T0 + 10 * MIN, { send: true })
+  capacity = { available: false }
+  await w.tick(T0 + 20 * MIN, { send: true })
+  capacity = undefined
+  await w.tick(T0 + 31 * MIN, { send: true })
+  assert.deepEqual(w.sends(), [])
 })
 
 test("a quota death leaves when the reset Teleproxy knows has passed", async (t) => {
@@ -508,4 +611,239 @@ test("the ward prints its threads, and sending is a setting that starts off", as
 
   // Without a T3 data directory there is nothing to supervise.
   assert.equal(watcher({ where: { data: w.data, home: join(w.root, "nobody") }, env: {}, log() {} }), undefined)
+})
+
+test("recovery indexes existing actions databases, memoizes capacity per provider and skips idle memory writes", async (t) => {
+  // Upgrade an existing actions.db that has the 5 recovery tables without the new indexes.
+  const w = ward_(t)
+  mkdirSync(w.data, { recursive: true })
+  const legacy = new DatabaseSync(join(w.data, "actions.db"))
+  legacy.exec(`
+    CREATE TABLE recovery_threads (thread TEXT PRIMARY KEY, title TEXT, provider TEXT, model TEXT, state TEXT NOT NULL, cause TEXT, reason TEXT, run TEXT, died_at INTEGER, deaths INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, review_attempts INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0, after_icu INTEGER NOT NULL DEFAULT 0, tried INTEGER NOT NULL DEFAULT 0, wake TEXT, next_at INTEGER, entered_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+    CREATE TABLE recovery_deaths (run TEXT PRIMARY KEY, thread TEXT NOT NULL, provider TEXT, cause TEXT NOT NULL, at INTEGER NOT NULL);
+    CREATE TABLE recovery_breakers (provider TEXT PRIMARY KEY, state TEXT NOT NULL, opened_at INTEGER NOT NULL, probe_thread TEXT, probes INTEGER NOT NULL DEFAULT 0, next_probe_at INTEGER NOT NULL);
+    CREATE TABLE recovery_claims (id TEXT PRIMARY KEY, at INTEGER NOT NULL);
+    CREATE TABLE recovery_kv (key TEXT PRIMARY KEY, value TEXT);
+  `)
+  legacy.close()
+
+  let memCalls = 0
+  await w.tick(T0, { memory: () => (memCalls++, { low: true, why: "test" }) })
+  assert.equal(memCalls, 0, "idle tick skips sampling memory when no thread is waiting on memory")
+
+  const db = new DatabaseSync(join(w.data, "actions.db"), { readOnly: true })
+  t.after(() => db.close())
+  assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'recovery_threads_ward_idx'").get())
+  const breakerPlan = db.prepare("EXPLAIN QUERY PLAN SELECT COUNT(*) AS n FROM recovery_deaths WHERE provider = ? AND cause = 'provider_outage' AND at BETWEEN ? AND ?").all("codex", T0 - 5 * MIN, T0).map(r => r.detail)
+  assert.ok(breakerPlan.some(d => d.includes("recovery_deaths_provider_cause_at_idx")), breakerPlan.join(" | "))
+
+  // A subsequent idle tick writes nothing to actions.db.
+  const versionBefore = db.prepare("PRAGMA data_version").get().data_version
+  await w.tick(T0 + MIN, { memory: () => (memCalls++, { low: true, why: "test" }) })
+  assert.equal(memCalls, 0)
+  assert.equal(db.prepare("PRAGMA data_version").get().data_version, versionBefore)
+
+  // Memoize capacity() once per provider per tick across many ICU quota threads, including when Teleproxy is down.
+  for (let i = 0; i < 5; i++) w.t3.dead(`codex-q-${i}`, T0 + MIN, FAILURES.quota, { provider: "codex" })
+  for (let i = 0; i < 3; i++) w.t3.dead(`claude-q-${i}`, T0 + MIN, FAILURES.quota, { provider: "claudeAgent" })
+  const calls = []
+  await w.tick(T0 + 2 * MIN, { capacity: async provider => (calls.push(provider), { available: false }) })
+  assert.deepEqual(calls.sort(), ["claudeAgent", "codex"])
+  calls.length = 0
+  await w.tick(T0 + 3 * MIN, { capacity: async provider => (calls.push(provider), undefined) })
+  assert.deepEqual(calls.sort(), ["claudeAgent", "codex"])
+})
+})
+
+test("ward queries read only the active rows, in the same order, on empty and analyzed tables", async (t) => {
+  const w = ward_(t)
+  // An actions.db from before the ward index: the next open adds it.
+  await w.tick(T0)
+  const file = join(w.data, "actions.db")
+  const db = new DatabaseSync(file)
+  t.after(() => db.close())
+  db.exec("DROP INDEX recovery_threads_ward_idx")
+
+  const queries = new Set()
+  const prepare = DatabaseSync.prototype.prepare
+  const spy = t.mock.method(DatabaseSync.prototype, "prepare", function (sql) {
+    if (/^SELECT \* FROM recovery_threads .*WHERE state IN/.test(sql)) queries.add(sql)
+    return prepare.call(this, sql)
+  })
+  await w.tick(T0 + MIN)
+  ward(w.data)
+  spy.mock.restore()
+  const [inWard, wardList] = queries
+  assert.equal(queries.size, 2)
+  assert.match(inWard, /ORDER BY died_at$/)
+  assert.match(wardList, /ORDER BY CASE state/)
+  const plan = sql => db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map(row => row.detail)
+  const checkPlans = () => {
+    assert.deepEqual(plan(inWard), ["SCAN recovery_threads USING INDEX recovery_threads_ward_idx"])
+    assert.equal(plan(wardList)[0], "SCAN recovery_threads USING INDEX recovery_threads_ward_idx")
+  }
+  checkPlans()
+
+  // Ties and missing deaths in every state, among many closed threads.
+  const insert = db.prepare("INSERT INTO recovery_threads (thread, state, died_at, entered_at, updated_at) VALUES (?, ?, ?, 0, ?)")
+  const states = ["review", "ignored", "icu", "discharged", "observation"]
+  db.exec("BEGIN")
+  for (let i = 0; i < 2000; i++) insert.run(`closed-${i}`, i % 2 ? "ignored" : "discharged", i % 50 || null, T0)
+  for (let i = 0; i < 20; i++) insert.run(`mixed-${i}`, states[i % 5], [7, null, 3][i % 3], T0)
+  db.exec("COMMIT")
+  checkPlans()
+  db.exec("ANALYZE")
+  checkPlans()
+
+  const ids = sql => db.prepare(sql).all().map(row => row.thread)
+  const unindexed = sql => sql.replace("INDEXED BY recovery_threads_ward_idx", "NOT INDEXED")
+  assert.equal(ids(inWard).length, 12)
+  for (const sql of [inWard, wardList]) assert.deepEqual(ids(sql), ids(unindexed(sql)))
+})
+
+test("superviseOnce batches synchronous actions.db mutations into atomic transactions", async (t) => {
+  const w = ward_(t)
+  // Warm schema & maintenance markers first.
+  await w.tick(T0)
+  for (let i = 0; i < 15; i++) w.t3.dead(`batch-${i}`, T0 + i * 1000, FAILURES.outage)
+
+  let begins = 0
+  const origExec = DatabaseSync.prototype.exec
+  t.mock.method(DatabaseSync.prototype, "exec", function (sql, ...rest) {
+    if (typeof sql === "string" && /^\s*BEGIN\b/i.test(sql)) begins += 1
+    return origExec.call(this, sql, ...rest)
+  })
+
+  await w.tick(T0 + 2 * MIN, { send: false })
+  // 15 deaths -> 15 sawDeath + 1 breaker + 15 route (act + put) + parkOnBreakers batched into <= 3 transactions.
+  assert.ok(begins >= 1 && begins <= 3, `expected <= 3 batched transactions for 15 deaths, saw ${begins}`)
+  for (let i = 0; i < 15; i++) assert.equal(w.row(`batch-${i}`).state, "icu")
+})
+
+test("superviseOnce does not block the event loop on slow t3 spawns and stays compatible with sync mocks", async (t) => {
+  // 1. Default showThreadLater + sendMessageLater with a slow t3 binary let 20ms timers fire smoothly.
+  const w = ward_(t, {}, { subprocess: true })
+  w.t3.dead("slow", T0, null)
+  const slowT3 = join(w.root, "slow-t3")
+  writeFileSync(slowT3, `#!/bin/sh
+sleep 0.12
+exec "${w.t3.bin}" "$@"
+`, { mode: 0o700 })
+  const tickGaps = []
+  let lastTick = performance.now()
+  const timer = setInterval(() => {
+    const nowMs = performance.now()
+    tickGaps.push(nowMs - lastTick)
+    lastTick = nowMs
+  }, 20)
+  try {
+    await w.tick(T0 + 2 * MIN, { send: true, t3: slowT3 })
+  } finally {
+    clearInterval(timer)
+  }
+  assert.equal(w.sends().length, 1)
+  assert.equal(w.row("slow").attempts, 1)
+  assert.ok(tickGaps.length >= 6, `expected >= 6 timer ticks during ~360ms of async spawns, got ${tickGaps.length}`)
+  assert.ok(Math.max(...tickGaps) < 100, `event loop stalled for ${Math.max(...tickGaps).toFixed(1)}ms`)
+
+  // 2. Slow async custom show/sendTo hooks also keep timers flowing.
+  const wAsync = ward_(t)
+  wAsync.t3.dead("async-hook", T0, null)
+  const delay = (ms, value) => new Promise(resolve => setTimeout(() => resolve(value), ms))
+  const hookView = {
+    threadId: "async-hook", latestRunId: "run:async-hook:1", status: "interrupted", activeRunId: null,
+    pendingRequestCount: 0, parentThreadId: null, archived: false, settled: false, snoozedUntil: null, snoozed: false,
+  }
+  let asyncTicks = 0
+  const hookTimer = setInterval(() => { asyncTicks++ }, 20)
+  try {
+    await wAsync.tick(T0 + 2 * MIN, {
+      send: true,
+      show: () => delay(70, hookView),
+      sendTo: () => delay(70, { ok: true }),
+    })
+  } finally {
+    clearInterval(hookTimer)
+  }
+  assert.equal(wAsync.row("async-hook").attempts, 1)
+  assert.ok(asyncTicks >= 5, `expected >= 5 ticks during async hooks, got ${asyncTicks}`)
+
+  // 3. Synchronous show and sendTo mocks remain 100% supported.
+  const wSync = ward_(t)
+  wSync.t3.dead("sync-hook", T0, null)
+  let syncShows = 0
+  let syncSends = 0
+  await wSync.tick(T0 + 2 * MIN, {
+    send: true,
+    show: (id) => {
+      syncShows++
+      return {
+        threadId: id, latestRunId: `run:${id}:1`, status: "interrupted", activeRunId: null,
+        pendingRequestCount: 0, parentThreadId: null, archived: false, settled: false, snoozedUntil: null, snoozed: false,
+      }
+    },
+    sendTo: () => {
+      syncSends++
+      return { ok: true }
+    },
+  })
+  assert.equal(syncShows, 2)
+  assert.equal(syncSends, 1)
+  assert.equal(wSync.row("sync-hook").attempts, 1)
+})
+
+test("ingest parallelizes c.show with bounded concurrency <= 6, deterministic order, and error propagation before sawDeath", async (t) => {
+  const w = ward_(t)
+  const count = 12
+  for (let i = 0; i < count; i++) {
+    const id = `par-${String(i).padStart(2, "0")}`
+    w.t3.dead(id, T0 + i * 1000, FAILURES.transient)
+  }
+  let inFlight = 0
+  let maxInFlight = 0
+  const show = async (id) => {
+    inFlight++
+    if (inFlight > maxInFlight) maxInFlight = inFlight
+    const idx = Number(id.slice(4))
+    // Reverse delays so later threads resolve before earlier threads.
+    await new Promise(resolve => setTimeout(resolve, (count - idx) * 6))
+    inFlight--
+    return {
+      threadId: id, latestRunId: `run:${id}:1`, status: "failed", activeRunId: null,
+      pendingRequestCount: 0, parentThreadId: null, archived: false, settled: false, snoozedUntil: null, snoozed: false,
+    }
+  }
+  const res = await w.tick(T0 + 60_000, { send: false, show })
+  assert.equal(res.deaths, count)
+  assert.ok(maxInFlight > 1 && maxInFlight <= 6, `expected concurrency in (1, 6], got ${maxInFlight}`)
+  for (let i = 0; i < count; i++) {
+    const id = `par-${String(i).padStart(2, "0")}`
+    assert.equal(w.row(id).state, "observation")
+  }
+
+  // Error propagation: if one c.show rejects, ingest throws before recording sawDeath for any candidate in that batch.
+  const wErr = ward_(t)
+  for (let i = 0; i < 8; i++) wErr.t3.dead(`err-${i}`, T0 + i * 1000, FAILURES.transient)
+  await assert.rejects(wErr.tick(T0 + 60_000, {
+    send: false,
+    show: async (id) => {
+      if (id === "err-3") {
+        await new Promise(resolve => setTimeout(resolve, 10))
+        throw new Error("boom-show")
+      }
+      return {
+        threadId: id, latestRunId: `run:${id}:1`, status: "failed", activeRunId: null,
+        pendingRequestCount: 0, parentThreadId: null, archived: false, settled: false, snoozedUntil: null, snoozed: false,
+      }
+    },
+  }), /boom-show/)
+
+  const db = new DatabaseSync(join(wErr.data, "actions.db"), { readOnly: true })
+  t.after(() => db.close())
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM recovery_deaths").get().n, 0, "no sawDeath recorded when c.show fails")
+
+  // Next tick recovers all 8 cleanly.
+  const retry = await wErr.tick(T0 + 60_000, { send: false })
+  assert.equal(retry.deaths, 8)
+  for (let i = 0; i < 8; i++) assert.equal(wErr.row(`err-${i}`).state, "observation")
 })

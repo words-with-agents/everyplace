@@ -29,8 +29,8 @@ async function remove() {
     await $fetch(`/api/workspaces/${props.workspace.id}/items/${item.id}`, { method: "DELETE" })
     toast.add({ title: "Read preference removed" })
     open.value = false
-  } catch {
-    failure.value = "Couldn’t remove the read preference. Try again in a moment."
+  } catch (error) {
+    failure.value = `Couldn’t remove the read preference. ${problemText(error)}`
   } finally {
     busy.value = false
     emit("refresh")
@@ -52,10 +52,9 @@ async function save() {
     })
     toast.add({ title: target ? "Read preference updated" : "Read preference added", description: `Agents on ${machine.value.name} get it on their next sync.` })
     open.value = false
-  } catch (error: unknown) {
-    failure.value = (error as { statusCode?: number }).statusCode === 409
-      ? "This profile or instruction changed. Close this and try again."
-      : "Couldn’t save the read preference. Try again in a moment."
+  } catch (error) {
+    const changed = (error as { statusCode?: number }).statusCode === 409
+    failure.value = `Couldn’t save the read preference. ${problemText(error)}${changed ? " Close this and try again." : ""}`
   } finally {
     busy.value = false
     emit("refresh")
@@ -65,7 +64,8 @@ async function save() {
 
 <template>
   <UiButton v-if="verified.length || existing" variant="outline" icon="i-lucide-route" :label="existing ? 'Manage read preference' : 'Prefer verified reads'" @click="open = true; failure = ''" />
-  <UiModal
+  <LazyUiModal
+    v-if="open"
     v-model:open="open"
     title="Prefer verified reads through Everyplace"
     description="Agents on one computer read these apps through Everyplace before Executor. Writes and other apps stay on Executor."
@@ -106,5 +106,5 @@ async function save() {
         <UiButton :label="existing ? 'Update preference' : 'Add preference'" :disabled="!body" :loading="busy" @click="save" />
       </div>
     </template>
-  </UiModal>
+  </LazyUiModal>
 </template>

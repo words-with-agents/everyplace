@@ -9,6 +9,7 @@ import { createKeyPair } from "fleetlink/identity"
 import { redeemPairing } from "fleetlink/pairing"
 import { loopbackRoute } from "fleetlink/routes"
 import { connect } from "fleetlink/stream"
+import { claudePool } from "../cli/src/files.mjs"
 import { paths } from "../cli/src/main.mjs"
 
 // Shared by the `everyplace link` tests: transcripts, a T3 database, ports and paired devices.
@@ -28,7 +29,8 @@ export const at = seconds => new Date(Date.now() - 60_000 + seconds * 1000).toIS
 export function fixtures(root, work = "/work") {
   const env = { PATH: process.env.PATH, EVERYPLACE_TEST_HOME: join(root, "home"), EVERYPLACE_HOME: join(root, "data"), EVERYPLACE_SERVER: SITE }
   const where = paths(env)
-  const project = join(where.data, "accounts", "claude", "work", "projects", "-work-demo")
+  mkdirSync(where.data, { recursive: true })
+  const project = join(claudePool(where.home, env), "claude", "work", "projects", "-work-demo")
   mkdirSync(project, { recursive: true })
   const claude = join(project, `${CLAUDE_ID}.jsonl`)
   const base = { sessionId: CLAUDE_ID, cwd: `${work}/demo`, version: "2.0.0" }
@@ -64,7 +66,7 @@ export function fixtures(root, work = "/work") {
 export const ANTIGRAVITY_ID = "0199abcd-3333-4333-8333-333333333333"
 
 /** One protobuf message from `[field, value]` pairs: a number is a varint, a string or a nested array is length-delimited. */
-function proto(fields) {
+export function proto(fields) {
   const varint = value => {
     const bytes = []
     for (; value >= 0x80; value = Math.floor(value / 0x80)) bytes.push((value % 0x80) | 0x80)
@@ -85,6 +87,15 @@ export function antigravityStep(seconds, step) {
   return [132, proto([[5, [created, [4, [[1, step.result[0]], [2, "run_command"]]]]], [140, [[2, [[1, step.result[1]]]]]]])]
 }
 
+/** The tables of a conversation that the Antigravity CLI writes to on every step, with its indexes. */
+export const ANTIGRAVITY_SCHEMA = `
+  CREATE TABLE steps (idx integer, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, metadata blob, step_payload blob, PRIMARY KEY (idx));
+  CREATE INDEX idx_steps_status ON steps (status);
+  CREATE INDEX idx_steps_step_type ON steps (step_type);
+  CREATE TABLE gen_metadata (idx integer, data blob, size integer NOT NULL DEFAULT 0, PRIMARY KEY (idx));
+  CREATE TABLE executor_metadata (idx integer, data blob, PRIMARY KEY (idx));
+`
+
 /** An Antigravity CLI data folder in `home` with one conversation that ran in `folder`. Returns a function that appends steps. */
 export function antigravity(home, folder) {
   const data = join(home, ".gemini", "antigravity-cli")
@@ -95,9 +106,17 @@ export function antigravity(home, folder) {
   summaries.close()
   const path = join(data, "conversations", `${ANTIGRAVITY_ID}.db`)
   const db = new DatabaseSync(path)
-  db.exec("PRAGMA journal_mode = WAL; CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB)")
+  db.exec(`PRAGMA journal_mode = WAL; ${ANTIGRAVITY_SCHEMA}`)
   const insert = db.prepare("INSERT INTO steps (step_type, status, step_payload) VALUES (?, 3, ?)")
-  const add = (...steps) => { for (const [type, payload] of steps) insert.run(type, payload) }
+  const generated = db.prepare("INSERT INTO gen_metadata (data, size) VALUES (zeroblob(300), 300)")
+  const executed = db.prepare("INSERT INTO executor_metadata (data) VALUES (zeroblob(100))")
+  const add = (...steps) => {
+    for (const [type, payload] of steps) {
+      insert.run(type, payload)
+      generated.run()
+      executed.run()
+    }
+  }
   add(
     antigravityStep(0, { prompt: "Which tests are slow?" }),
     antigravityStep(1, { reply: "I will time them.", calls: [["c1", "run_command", JSON.stringify({ CommandLine: "node --test" })]] }),

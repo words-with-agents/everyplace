@@ -1,4 +1,4 @@
-import { useIntervalFn } from "@vueuse/core"
+import { useDocumentVisibility, useIntervalFn } from "@vueuse/core"
 import type { ConnectedApp } from "../utils/connected-apps"
 import { failureWords } from "../utils/link-status"
 import type { LinkFailure, MachineView } from "./useLinkMachines"
@@ -19,16 +19,28 @@ export function useConnectedApps(machine: () => MachineView) {
   const online = computed(() => machine().status.state === "open")
   // The newest change per app. An older answer that lands after it is dropped.
   const latest = new Map<string, number>()
+  // Counted when a change starts and ends. A list asked before either is dropped.
   let changes = 0
+  let pendingSettings = 0
+  let asked = 0
+  let shown = 0
+  let lastRefreshedAt = 0
 
   async function refresh() {
     if (!allowed.value || !online.value) return
+    lastRefreshedAt = Date.now()
     const seen = changes
+    const turn = ++asked
+    const late = () => pendingSettings > 0 || seen !== changes || turn < shown
     try {
       const { result } = await request<{ apps: ConnectedApp[] }>(machine().id, "connect.status", {})
-      if (seen === changes) apps.value = result.apps
+      if (late()) return
+      shown = turn
+      apps.value = result.apps
       failure.value = null
     } catch (error) {
+      if (late()) return
+      shown = turn
       failure.value = error as LinkFailure
     }
   }
@@ -43,6 +55,7 @@ export function useConnectedApps(machine: () => MachineView) {
     const before = find(origin)
     if (!before) return
     changes++
+    pendingSettings++
     const turn = (latest.get(origin) ?? 0) + 1
     latest.set(origin, turn)
     note(origin, "")
@@ -54,6 +67,9 @@ export function useConnectedApps(machine: () => MachineView) {
       const now = find(origin)
       if (now && latest.get(origin) === turn) replace({ ...now, [setting]: before[setting] })
       note(origin, `Couldn't update that setting. ${why(error)}`)
+    } finally {
+      pendingSettings--
+      changes++
     }
   }
 
@@ -65,10 +81,32 @@ export function useConnectedApps(machine: () => MachineView) {
       apps.value = apps.value?.filter(app => app.origin !== origin) ?? null
     } catch (error) {
       note(origin, `Couldn't disconnect. ${why(error)}`)
+    } finally {
+      changes++
     }
   }
 
-  watch([online, allowed], refresh, { immediate: true })
-  useIntervalFn(refresh, REFRESH_MS)
+  const visibility = typeof useDocumentVisibility === "function" ? useDocumentVisibility() : null
+  const interval = useIntervalFn(refresh, REFRESH_MS, { immediate: false })
+  const active = computed(() => allowed.value && online.value && (!visibility || visibility.value === "visible"))
+
+  watch([online, allowed], () => {
+    if (!allowed.value || !online.value) return
+    if (!visibility || visibility.value === "visible") void refresh()
+    else lastRefreshedAt = 0
+  }, { immediate: true })
+
+  watch(active, (shouldPoll) => {
+    if (shouldPoll && !import.meta.server) interval?.resume()
+    else interval?.pause()
+  }, { immediate: true })
+
+  if (visibility) {
+    watch(visibility, (state, prev) => {
+      if (state === "visible" && prev === "hidden" && allowed.value && online.value && Date.now() - lastRefreshedAt >= REFRESH_MS) {
+        void refresh()
+      }
+    })
+  }
   return { apps, failure, errors, allowed, online, refresh, set, disconnect }
 }

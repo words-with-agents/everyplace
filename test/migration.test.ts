@@ -4,11 +4,14 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { test, type TestContext } from "node:test"
+import { parseDocument } from "yaml"
 import { executorImport } from "../app/utils/executor-import.ts"
+// @ts-expect-error plain JavaScript package
+import { hasDuplicateJsonKeys } from "../cli/src/files.mjs"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
-import { doctorMcp } from "../cli/src/migrate.mjs"
+import { doctorMcp, parseSkillFrontmatter } from "../cli/src/migrate.mjs"
 
 const SECRETS = [
   "sk-live-0123456789abcdefghijklmn", "sk-SECRETVALUE0123456789", "acct-7f3a9c", "tok-SECRET-123456",
@@ -532,4 +535,122 @@ test("migrate deduplicates symlinked skill directory analysis while keeping per-
   assert.deepEqual(shared.sidecars, ["scripts/helper.sh"])
   assert.ok(!shared.problems.some((p: string) => p.includes("frontmatter name")))
   assert.ok(alias.problems.some((p: string) => p.includes("frontmatter name")))
+})
+
+test("parseSkillFrontmatter fast path matches yaml.parseDocument across plain, complex and malformed YAML", () => {
+  const ref = (front: string | undefined) => {
+    const doc = parseDocument(front ?? "")
+    const description = doc.get("description")
+    if (doc.errors.length || typeof description !== "string" || !description.trim()) {
+      return { valid: false, name: undefined }
+    }
+    return { valid: true, name: doc.get("name") }
+  }
+  const cases: Array<string | undefined> = [
+    undefined,
+    "",
+    "name: plain-skill\ndescription: A plain single-line description",
+    "name: crlf-skill\r\ndescription: Works with CRLF and URLs https://example.test/a/b\r\nlicense: MIT\r\nversion: 1",
+    "name: extra-blank\n\ndescription: With blank line and unicode ñandú — ok   ",
+    "name: \"quoted-name\"\ndescription: 'Single quoted description'",
+    "name: apostrophe\ndescription: Review a user's draft",
+    "name: block-folded\ndescription: >\n  Folded multiline\n  description text",
+    "name: block-literal\ndescription: |\n  Literal multiline\n  description text",
+    "name: with-comment\ndescription: Useful skill # trailing comment",
+    "# leading comment\nname: comment-top\ndescription: Valid skill",
+    "name: flow-seq\ndescription: [not, a, string]",
+    "name: flow-map\ndescription: { a: b }",
+    "name: nested\ndescription: Valid\nmetadata:\n  category: review",
+    "name: dup\nname: dup-2\ndescription: Duplicate key must error",
+    "name: bool-desc\ndescription: true",
+    "name: null-desc\ndescription: null",
+    "name: tilde-desc\ndescription: ~",
+    "name: num-desc\ndescription: 42",
+    "name: 123\ndescription: Numeric name",
+    "name: colon-space\ndescription: Bad: nested mapping",
+    "name: broken\ndescription: [unfinished",
+    "description: Missing name is still valid frontmatter",
+    "name: whitespace-desc\ndescription:    ",
+    "name: control\ndescription: has\x00null",
+  ]
+  for (const front of cases) {
+    assert.deepEqual(parseSkillFrontmatter(front), ref(front), `mismatch for: ${JSON.stringify(front)}`)
+  }
+})
+
+test("hasDuplicateJsonKeys matches yaml.parseDocument JSON duplicate-key detection across tricky RFC 8259 cases", () => {
+  const ref = (text: string) => parseDocument(text.replace(/\r\n?/g, "\n"), { schema: "json", logLevel: "silent" }).errors.length > 0
+  const deepValid = '{"a":'.repeat(200) + "1" + "}".repeat(200)
+  const deepDup = '{"a":'.repeat(200) + '{"k":1,"k":2}' + "}".repeat(200)
+  const cases = [
+    "{}",
+    "[]",
+    '["a","a"]',
+    '"plain"',
+    "123",
+    "null",
+    '{"a":1,"b":2}',
+    '{"a":1,"a":2}',
+    '{"a":1,"b":2,"a":3}',
+    '{"a":1,"\\u0061":2}',
+    '{"Work":[],"W\\u006frk":[]}',
+    '{"\\u0041":1,"A":2}',
+    '{"😀":1,"\\ud83d\\ude00":2}',
+    '{"\\uD83D\\uDE00":1,"\\ud83d\\ude00":2}',
+    '{"😀":1,"😁":2}',
+    '{"__proto__":1}',
+    '{"__proto__":1,"__proto__":2}',
+    '{"__proto__":1,"\\u005f_proto__":2}',
+    '{"constructor":1,"toString":2,"hasOwnProperty":3}',
+    '{"constructor":1,"constructor":2}',
+    '{"a\\"b":1,"a\\"b":2}',
+    '{"a\\\\":1,"a\\\\":2}',
+    '{"a\\\\\\"b":1,"a\\\\\\"b":2}',
+    '{"a\\\\u0061":1,"a":2}',
+    '{"a\\/b":1,"a/b":2}',
+    '{"\\n":1,"\\u000a":2}',
+    '{"\\t":1,"\\u0009":2}',
+    '{"":1,"":2}',
+    '{"":1," ":2}',
+    '{"a":"{\\"x\\":1,\\"x\\":2}","b":2}',
+    '{"a":{"a":1},"b":[{"a":1},{"a":2}]}',
+    '{"a":[1,{"b":{"c":1,"c":2}}]}',
+    '{"a":{"b":1},"a":2}',
+    '{\r\n\t"a"\r:\r1\r,\r"b"\r:\r[1,{"k":1,"k":2}]\r}',
+    deepValid,
+    deepDup,
+  ]
+  for (const text of cases) {
+    assert.doesNotThrow(() => JSON.parse(text), `fixture must be valid JSON: ${text}`)
+    assert.equal(hasDuplicateJsonKeys(text), ref(text), `mismatch for: ${text}`)
+  }
+})
+
+test("one malformed Claude MCP entry is reported and the other servers are still listed", async (t) => {
+  const { home, env } = fixture(t)
+  const file = join(home, ".claude.json")
+  const config = JSON.parse(readFileSync(file, "utf8"))
+  const inventory = async () => {
+    const { code, text } = await run(env, "migrate", "--json")
+    assert.equal(code, 0)
+    return JSON.parse(text)
+  }
+  const expected = await inventory()
+  assert.deepEqual(doctorMcp(home).claude, { configured: 4, executor: 1 })
+  for (const scope of [config, config.projects[join(home, "repo")]]) {
+    for (const bad of [null, 42, "text", [], { type: { toString: null }, url: "https://example.com/mcp" }, { env: { TOKEN: { toString: null } } }]) {
+      scope.mcpServers.bad = bad
+      writeFileSync(file, JSON.stringify(config))
+      const report = await inventory()
+      assert.deepEqual(report.mcp, expected.mcp)
+      assert.deepEqual(report.problems, [...expected.problems, "~/.claude.json has an invalid MCP server"])
+      const { code, text } = await run(env, "migrate")
+      assert.equal(code, 0)
+      assert.match(text, /claude-code user linear/)
+      assert.match(text, /has an invalid MCP server/)
+      // The doctor counts only the user's servers, and a count it cannot trust is unknown.
+      assert.deepEqual(doctorMcp(home).claude, scope === config ? null : { configured: 4, executor: 1 })
+    }
+    delete scope.mcpServers.bad
+  }
 })

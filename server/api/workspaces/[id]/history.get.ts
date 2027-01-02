@@ -3,7 +3,7 @@ import { db } from "vite-hub/database"
 import { useServerEnv } from "vite-hub/env"
 import { canUseTeleproxy } from "../../../utils/access"
 import { WorkspaceParams } from "../../../utils/everyplace-schemas"
-import { HistoryQuery, workspaceHistoryPage } from "../../../utils/history"
+import { HISTORY_CACHE_CONTROL, HistoryQuery, workspaceHistoryResponse } from "../../../utils/history"
 import { requireUser } from "../../../utils/user"
 
 export default defineHandler(async (event) => {
@@ -11,5 +11,18 @@ export default defineHandler(async (event) => {
   const { id } = await getValidatedRouterParams(event, WorkspaceParams)
   const filters = await getValidatedQuery(event, HistoryQuery)
   const operator = canUseTeleproxy(user.id, useServerEnv(event).everyplace.teleproxyUsers.unseal())
-  return workspaceHistoryPage(db, user.id, id, filters, operator ? [] : ["teleproxy"])
+  const result = await workspaceHistoryResponse(
+    db,
+    user.id,
+    id,
+    filters,
+    operator ? [] : ["teleproxy"],
+    event.req.headers.get("if-none-match"),
+  )
+  if (result.status === 304) {
+    return new Response(null, { status: 304, headers: { etag: result.etag, "cache-control": HISTORY_CACHE_CONTROL } })
+  }
+  event.res.headers.set("etag", result.etag)
+  event.res.headers.set("cache-control", HISTORY_CACHE_CONTROL)
+  return result.body
 })

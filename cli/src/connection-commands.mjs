@@ -3,16 +3,16 @@ import { readFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
 import { isDeepStrictEqual, parseArgs } from "node:util"
-import { isRecord } from "skillrc/io"
+import { isRecord } from "./files.mjs"
 import { parse as parseToml } from "smol-toml"
 import { listedRequests, requestsFile } from "./access-requests.mjs"
+import { locations } from "./agent-files.mjs"
+import { SERVER } from "./connection-state.mjs"
 import { checkSeparate, checkWriteGrant, editGrants, gatewayGrants as readGrants, grantRows, grantsFile, isToolPath } from "./gateway-grants.mjs"
 
 const USAGE = "Run everyplace connections add <name> [--as <key>] [--client-id <id> [--client-secret-file <file>] | --client-from <key>], login <key> [--access metadata|read] [--write <tool>]... [--scopes <a,b>], grant|revoke <key> (<tool>... | --reads), grant <key>.<tool> --write --match ('<json>' | any) [--destructive], revoke <key>.<tool> --write, grants [import -- <gateway flags>], or requests [--clear]."
-// Wider than the keys `add` makes, so a name registered by hand can still be signed in, granted and revoked.
-const SERVER = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/
 
-export const codexHome = env => env.CODEX_HOME || join(env.HOME || homedir(), ".codex")
+export const codexHome = (env, cwd = process.cwd()) => locations("codex", env.HOME || homedir(), env, cwd).home
 
 /** `mcp_servers` from the Codex home's config.toml, or none when it has no file. */
 export function codexServers(home) {
@@ -29,7 +29,7 @@ export function codexServers(home) {
 /** `mcp_servers` from config.toml text. The parser's message quotes the file, which may hold a client secret. */
 export function serversIn(text) {
   try {
-    return parseToml(text).mcp_servers ?? {}
+    return parseToml(text, { integersAsBigInt: "asNeeded" }).mcp_servers ?? {}
   } catch {
     throw new Error("config.toml in the Codex home is not valid TOML. Fix it and try again.")
   }
@@ -57,7 +57,7 @@ async function changeGrants(command, args, { file, env, log }) {
   if (values.write) {
     if (!isToolPath(target) || tools.length || values.reads || (command === "grant") !== (values.match !== undefined)) throw new Error(USAGE)
     if (command === "revoke") {
-      editGrants(file, grants => {
+      await editGrants(file, grants => {
         if (!(target in grants.writes)) throw new Error(`${target} has no write grant.`)
         delete grants.writes[target]
       })
@@ -73,7 +73,7 @@ async function changeGrants(command, args, { file, env, log }) {
       if (!endpoint) throw new Error(`${key} is not registered on this computer. Run everyplace connections add first.`)
       const grant = { endpoint, match, ...values.destructive && { destructive: true } }
       checkWriteGrant(grant)
-      editGrants(file, grants => {
+      await editGrants(file, grants => {
         grants.writes[target] = grant
         checkSeparate(grants)
       })
@@ -86,12 +86,12 @@ async function changeGrants(command, args, { file, env, log }) {
   if (!paths.every(isToolPath)) throw new Error(USAGE)
   if (command === "grant") {
     const reads = values.reads ? await readTools(target, env) : paths
-    editGrants(file, grants => {
+    await editGrants(file, grants => {
       grants.reads.push(...reads)
       checkSeparate(grants)
     })
   } else {
-    editGrants(file, grants => {
+    await editGrants(file, grants => {
       const held = [...grants.reads, ...grants.prompts]
       const missing = paths.find(path => !held.includes(path))
       if (missing) throw new Error(`${missing} has no read grant. Nothing was revoked.`)
@@ -113,7 +113,7 @@ function listGrants(grants, log) {
 }
 
 /** Converts the grant flags of a gateway command line into the grants file, keeping what it already holds. */
-function importGrants(args, { file, log }) {
+async function importGrants(args, { file, log }) {
   if (args[0] !== "--") throw new Error(USAGE)
   const { values } = parseArgs({ args: args.slice(1), strict: false, allowPositionals: true, options: {
     allow: { type: "string", multiple: true }, prompt: { type: "string", multiple: true }, "writes-from": { type: "string" },
@@ -131,7 +131,7 @@ function importGrants(args, { file, log }) {
     if (!isRecord(writes) || !Object.keys(writes).every(isToolPath)) throw new Error("The write grants must map <server>.<tool> paths to grants.")
     Object.values(writes).forEach(checkWriteGrant)
   }
-  editGrants(file, grants => {
+  await editGrants(file, grants => {
     const changed = Object.keys(writes).find(path => path in grants.writes && !isDeepStrictEqual(grants.writes[path], writes[path]))
     if (changed) throw new Error(`${changed} already has another write grant. Revoke it first. Nothing was imported.`)
     grants.reads.push(...reads)

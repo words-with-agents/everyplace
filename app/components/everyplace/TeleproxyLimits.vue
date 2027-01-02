@@ -1,15 +1,16 @@
 <script setup lang="ts">
-import { remainingTime, type ProxyAccount } from "../../../shared/teleproxy"
+import { remainingTime, type ProxyAccount } from "../../../shared/teleproxy-quota"
+import { visibleLimit } from "../../utils/quota-window"
 
 const props = defineProps<{ account: ProxyAccount; now: number }>()
 const limits = computed(() => {
   const models = props.account.models.map(model => ({ name: model.name, value: model }))
-  if (props.account.provider === "antigravity") return models
-  return [
+  const rows = props.account.provider === "antigravity" ? models : [
     { name: "5-hour limit", value: props.account.session },
     { name: "Weekly limit", value: props.account.week },
     ...models,
   ]
+  return rows.map(({ name, value }) => ({ name, value: visibleLimit(props.account, value, props.now) ? value : null }))
 })
 </script>
 
@@ -25,7 +26,7 @@ const limits = computed(() => {
           <div class="h-full bg-success" :style="{ width: value.left + '%' }" />
         </div>
         <p v-if="value.renews" class="text-xs text-muted">
-          {{ value.renews > now ? 'Renews in ' + remainingTime(value.renews, now) : 'Awaiting an update' }}
+          {{ 'Renews in ' + remainingTime(value.renews, now) }}
           · {{ new Date(value.renews).toLocaleString() }}
         </p>
       </template>

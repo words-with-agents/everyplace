@@ -1,9 +1,10 @@
 <script setup lang="ts">
+import { itemBatches, MAX_ITEM_BODIES } from "../../../shared/items-batch"
 import { migrationGuidePath } from "../../utils/action-prompt"
 import { useFileDialog } from "@vueuse/core"
 import CopyPrompt from "./CopyPrompt.vue"
 import { currentConnection } from "~/utils/connection-migration"
-import { executorOrigin, ImportProfileError, importSource, importStatus, legacySkillUpdate, reviewImport, reviewInventory } from "~/utils/executor-import"
+import { addImportItem, executorOrigin, ImportProfileError, importSource, importStatus, indexImportItems, legacySkillUpdate, reviewImport, reviewInventory } from "~/utils/executor-import"
 import type { Item, WorkspaceDetail } from "../../../shared/workspace"
 
 const props = defineProps<{ workspace: WorkspaceDetail }>()
@@ -23,58 +24,133 @@ const open = ref(false)
 const { open: choose, onChange } = useFileDialog({ accept: ".json,application/json", multiple: false, reset: true })
 const failure = ref("")
 const busy = ref(false)
-type Entry = ReturnType<typeof reviewImport>["rows"][number] & { update?: Pick<Item, "id" | "version"> }
-const entries = ref<Entry[]>([])
+type Entry = ReturnType<typeof reviewImport>["rows"][number] & {
+  normalizedHref?: string
+  update?: Pick<Item, "id" | "version">
+}
+const entries = shallowRef<Entry[]>([])
 const profile = ref<string>()
 const skipped = ref<number[]>([])
 const pending = shallowRef<unknown>()
 const origin = ref("")
+const hydratedItems = shallowRef(new Map<string, Item>())
+const itemCacheKey = (item: Pick<Item, "id" | "version">) => `${item.id}:${item.version}`
+class HydrateImportError extends Error {}
 
-function review(value: unknown, server = "") {
+async function hydrateCollidingItems(value: unknown, server = ""): Promise<ReturnType<typeof reviewImport> | undefined> {
+  if (!Array.isArray(value)) return undefined
+  const result = reviewImport(value, server, props.workspace.importProfile)
+  if (result.selfHosted && !server) return result
+  const rowKeys = new Set<string>()
+  for (const row of result.rows) {
+    if (row.kind === "skill" || row.kind === "instruction") rowKeys.add(`${row.kind}\0${row.name}`)
+  }
+  if (!rowKeys.size) return result
+  const colliding = props.workspace.items.filter(item =>
+    item.bodyDeferred
+    && (item.kind === "skill" || item.kind === "instruction")
+    && rowKeys.has(`${item.kind}\0${item.name}`)
+    && !hydratedItems.value.has(itemCacheKey(item)),
+  )
+  if (!colliding.length) return result
+  const workspaceId = props.workspace.id
+  const next = new Map(hydratedItems.value)
+  try {
+    for (let start = 0; start < colliding.length; start += MAX_ITEM_BODIES) {
+      const chunk = colliding.slice(start, start + MAX_ITEM_BODIES)
+      const bodies = await $fetch<Pick<Item, "id" | "version" | "body">[]>(`/api/workspaces/${workspaceId}/items/bodies`, {
+        method: "POST",
+        body: { ids: chunk.map(item => item.id) },
+      })
+      const byId = new Map(bodies.map(item => [item.id, item]))
+      for (const item of chunk) {
+        const fetched = byId.get(item.id)
+        if (!fetched || fetched.version !== item.version || typeof fetched.body !== "string") throw new HydrateImportError("Incomplete item body")
+        const { bodyDeferred: _deferred, bodyLength: _length, ...summary } = item
+        next.set(itemCacheKey(item), { ...summary, body: fetched.body })
+      }
+    }
+  } catch (error) {
+    if (error instanceof HydrateImportError) throw error
+    throw new HydrateImportError("Couldn't load existing library items to check for duplicates. Try again.")
+  }
+  hydratedItems.value = next
+  return result
+}
+
+function review(value: unknown, server = "", parsed?: ReturnType<typeof reviewImport>) {
   if (!Array.isArray(value)) {
     const { importProfile, items, inventory: previous } = props.workspace
     inventory.value = { ...reviewInventory(value, importProfile, items), profile: importProfile, version: previous?.version ?? 0 }
     return
   }
-  const result = reviewImport(value, server, props.workspace.importProfile)
+  const result = parsed ?? reviewImport(value, server, props.workspace.importProfile)
   if (result.selfHosted && !server) {
     pending.value = value
     return
   }
   pending.value = undefined
   profile.value = result.profile
+  const legacySkills = result.profile ? new Map<string, Item>() : undefined
+  if (legacySkills) {
+    for (const item of workspaceItems.value) {
+      if (item.kind === "skill" && item.source === "file:skillrc-local" && !legacySkills.has(item.name)) {
+        legacySkills.set(item.name, item)
+      }
+    }
+  }
   entries.value = result.rows.map(row => ({
     ...row,
-    update: legacySkillUpdate(row, props.workspace.items, result.profile),
+    normalizedHref: row.kind === "connection" && row.body && URL.canParse(row.body) ? new URL(row.body).href : undefined,
+    update: legacySkills ? legacySkillUpdate(row, legacySkills, result.profile) : undefined,
   }))
   skipped.value = result.skipped
   if (!result.rows.length) failure.value = "No items could be imported. Check the file format and remove unsupported fields."
 }
 
-function useServer() {
+async function useServer() {
   const server = executorOrigin(origin.value)
-  if (!server) return
+  if (!server || busy.value) return
   failure.value = ""
+  busy.value = true
   try {
-    review(pending.value, server)
-  } catch {
-    failure.value = "This server would create duplicate connections. Check the file and server address."
+    const parsed = await hydrateCollidingItems(pending.value, server)
+    review(pending.value, server, parsed)
+  } catch (error) {
+    failure.value = error instanceof HydrateImportError
+      ? "Couldn't load existing library items to check for duplicates. Try again."
+      : "This server would create duplicate connections. Check the file and server address."
+  } finally {
+    busy.value = false
   }
 }
 const selected = ref<boolean[]>([])
-const added = ref<Item[]>([])
+let addedIndex = indexImportItems([])
+const addedVersion = ref(0)
 const source = "file:everyplace-executor.json"
-const imported = computed(() => props.workspace.items.filter(item => item.kind === "connection" && item.source === source))
+const workspaceItems = computed(() => {
+  if (!hydratedItems.value.size) return props.workspace.items
+  return props.workspace.items.map(item => hydratedItems.value.get(itemCacheKey(item)) ?? item)
+})
+const reviewStale = computed(() => {
+  if (!entries.value.length) return false
+  const keys = new Set(entries.value.map(row => `${row.kind}\0${row.name}`))
+  return workspaceItems.value.some(item => item.bodyDeferred && keys.has(`${item.kind}\0${item.name}`))
+})
+const workspaceIndex = computed(() => entries.value.length && !reviewStale.value ? indexImportItems(workspaceItems.value) : undefined)
+const imported = computed(() => workspaceItems.value.filter(item => item.kind === "connection" && item.source === source))
 const viaExecutor = computed(() => imported.value.filter(item => {
   const url = new URL(item.body)
   return url.pathname === "/mcp" && url.searchParams.has("connection")
 }).length)
 const rows = computed(() => {
-  const items = [...props.workspace.items, ...added.value]
-  return entries.value.map((row, index) => {
-    const status = importStatus(row, items)
+  void addedVersion.value
+  const index = workspaceIndex.value
+  if (!index) return []
+  return entries.value.map((row, rowIndex) => {
+    const status = importStatus(row, index, addedIndex)
     const upgrade = row.update && status === "Name in use"
-    return { ...row, index, status: upgrade ? "Update file list" : status, selectable: upgrade || status === "Available" }
+    return { ...row, index: rowIndex, status: upgrade ? "Update file list" : status, selectable: upgrade || status === "Available" }
   })
 })
 const saved = computed(() => rows.value.filter(row => row.status === "Saved").length)
@@ -95,7 +171,9 @@ function reset() {
   origin.value = ""
   selected.value = []
   entries.value = []
-  added.value = []
+  hydratedItems.value = new Map()
+  addedIndex = indexImportItems([])
+  addedVersion.value++
 }
 
 onChange(async files => {
@@ -108,11 +186,15 @@ onChange(async files => {
   }
   busy.value = true
   try {
-    review(JSON.parse(await file.text()))
+    const value: unknown = JSON.parse(await file.text())
+    const parsed = await hydrateCollidingItems(value)
+    review(value, "", parsed)
   } catch (error) {
     failure.value = error instanceof ImportProfileError
       ? error.message
-      : "Check the file with your agent. Use the JSON format in the prompt, with unique names and no extra fields."
+      : error instanceof HydrateImportError
+        ? "Couldn't load existing library items to check for duplicates. Try again."
+        : "Check the file with your agent. Use the JSON format in the prompt, with unique names and no extra fields."
   } finally {
     busy.value = false
   }
@@ -122,9 +204,19 @@ async function saveInventory() {
   const report = inventory.value
   if (!report || busy.value) return
   const { id, items, inventory: previous } = props.workspace
+  const previousBySlug = new Map<string, NonNullable<WorkspaceDetail["inventory"]>["apps"][number]>()
+  if (previous) {
+    for (const app of previous.apps) {
+      if (!previousBySlug.has(app.slug)) previousBySlug.set(app.slug, app)
+    }
+  }
+  const connectionById = new Map<string, Item>()
+  for (const item of items) {
+    if (item.kind === "connection" && !connectionById.has(item.id)) connectionById.set(item.id, item)
+  }
   const apps = report.apps.map(({ slug, accounts }) => {
-    const connection = previous?.apps.find(app => app.slug === slug)?.connection
-    return { slug, accounts, connection: currentConnection(connection, items) }
+    const connection = previousBySlug.get(slug)?.connection
+    return { slug, accounts, connection: currentConnection(connection, connectionById) }
   })
   busy.value = true
   failure.value = ""
@@ -147,31 +239,77 @@ async function saveInventory() {
   close()
 }
 
+type BatchEntryResult = { ok: true; item: Item } | { ok: false; status: number; message: string }
+type BatchResponse = { results: BatchEntryResult[]; revision?: number }
+
+function errorMessage(error: unknown): string | undefined {
+  if (!error || typeof error !== "object") return undefined
+  if ("data" in error && error.data && typeof error.data === "object" && "message" in error.data && typeof error.data.message === "string") {
+    return error.data.message
+  }
+  return undefined
+}
+
 async function save() {
+  const toSave = batch.value.slice()
+  if (!toSave.length) return
   busy.value = true
   failure.value = ""
-  for (const row of batch.value) {
-    const { kind, name, body, index } = row
-    try {
-      const item = await $fetch<Item>(`/api/workspaces/${props.workspace.id}/items`, {
-        method: "POST",
-        body: { ...row.update, kind, name, body, profile: profile.value, source: ("localFiles" in row ? importSource(row) : undefined) ?? source },
-      })
-      added.value.push(item)
-      selected.value[index] = false
-    } catch {
-      failure.value = `Couldn’t save ${name}. Review the remaining selection and try again.`
-      break
+  let changed = false
+  const savedItems: Item[] = []
+  const failedRows: { name: string; message: string }[] = []
+  try {
+    for (const { chunk, body } of itemBatches(toSave, row => ({
+      ...row.update,
+      kind: row.kind,
+      name: row.name,
+      body: row.body,
+      source: ("localFiles" in row ? importSource(row) : undefined) ?? source,
+    }), profile.value)) {
+      try {
+        const response = await $fetch<BatchResponse>(`/api/workspaces/${props.workspace.id}/items/batch`, {
+          method: "POST",
+          body,
+        })
+        for (let i = 0; i < chunk.length; i++) {
+          const row = chunk[i]!
+          const outcome = response.results[i]
+          if (outcome?.ok) {
+            addImportItem(addedIndex, outcome.item)
+            if (outcome.item.kind === "skill" || outcome.item.kind === "instruction") savedItems.push(outcome.item)
+            changed = true
+            selected.value[row.index] = false
+          } else {
+            failedRows.push({ name: row.name, message: outcome && !outcome.ok ? outcome.message : "" })
+          }
+        }
+      } catch (error) {
+        const message = errorMessage(error)
+        failure.value = message || `Couldn’t save ${chunk[0]!.name}. Review the remaining selection and try again.`
+        break
+      }
     }
+    if (!failure.value && failedRows.length) {
+      const first = failedRows[0]!
+      const detail = first.message ? ` ${first.message}` : ""
+      failure.value = failedRows.length === 1
+        ? `Couldn’t save ${first.name}.${detail} Review the remaining selection and try again.`
+        : `Couldn’t save ${failedRows.length} items (starting with ${first.name}).${detail} Review the remaining selection and try again.`
+    }
+  } finally {
+    if (changed) addedVersion.value++
+    // The refresh returns these items without their text, which would make this review look out of date.
+    if (savedItems.length) hydratedItems.value = new Map([...hydratedItems.value, ...savedItems.map(item => [itemCacheKey(item), item] as const)])
+    emit("refresh")
+    busy.value = false
   }
-  emit("refresh")
-  busy.value = false
 }
 </script>
 
 <template>
   <UiButton variant="outline" icon="i-lucide-import" label="Import from Executor" @click="open = true" />
-  <UiModal
+  <LazyUiModal
+    v-if="open"
     :open="open"
     @update:open="close"
     :title="inventory ? 'Executor accounts' : 'Import from Executor'"
@@ -213,7 +351,7 @@ async function save() {
           <p>Enter the HTTPS origin for this batch. Use a separate file for each installation.</p>
           <UiInput id="executor-origin" v-model="origin" type="url" placeholder="https://executor.example.com" />
           <p v-if="origin && !executorOrigin(origin)" role="alert" class="text-error">Enter the origin only. Leave out paths, credentials and query parameters.</p>
-          <UiButton label="Review connections" :disabled="!executorOrigin(origin)" @click="useServer" />
+          <UiButton label="Review connections" :disabled="busy || !executorOrigin(origin)" :loading="busy" @click="useServer" />
         </template>
         <template v-else-if="!rows.length">
           <p v-if="imported.length" class="rounded-md bg-muted p-3">
@@ -263,7 +401,8 @@ async function save() {
         <p v-if="skipped.length" role="alert" class="text-warning">
           Skipped invalid entries at positions {{ skipped.join(", ") }}. Correct those entries and choose the file again to retry.
         </p>
-        <p v-if="failure && !rows.length && !inventory" role="alert" class="text-error">{{ failure }}</p>
+        <p v-if="reviewStale" role="alert" class="text-error">Library items changed. Choose the file again to review the latest versions.</p>
+        <p v-else-if="failure && !rows.length && !inventory" role="alert" class="text-error">{{ failure }}</p>
         <UiButton variant="outline" icon="i-lucide-file-up" :disabled="busy" :label="rows.length || inventory ? 'Choose another file' : 'Choose file'" @click="choose()" />
       </div>
     </template>
@@ -280,5 +419,5 @@ async function save() {
         />
       </div>
     </template>
-  </UiModal>
+  </LazyUiModal>
 </template>

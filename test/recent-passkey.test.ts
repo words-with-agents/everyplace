@@ -1,0 +1,263 @@
+import assert from "node:assert/strict"
+import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto"
+import { registerHooks } from "node:module"
+import { test } from "node:test"
+import { H3 } from "h3"
+import * as everyplaceSchema from "../server/databases/default/everyplace.ts"
+import { authSchema } from "../server/databases/default/auth.ts"
+import { testD1 } from "./helpers.ts"
+import { goOnline } from "./online-services.ts"
+
+const origin = "https://everyplace.test"
+const { db, sqlite } = testD1()
+const sealed = (value: string) => ({ unseal: () => value })
+const everyplace = { members: sealed(""), services: "on" as string | undefined, servicesKeys: sealed(randomBytes(32).toString("base64")) }
+const provider = { clientId: sealed("id"), clientSecret: sealed("secret") }
+const env = { auth: { secret: sealed("a-secret-of-this-test-0123456789"), github: provider, google: provider }, everyplace }
+Object.assign(globalThis, { recentPasskeyTest: { db, schema: { ...authSchema, ...everyplaceSchema }, env } })
+
+// The build provides these. Everything else is what production runs, with its sessions and its passkeys.
+const provided: Record<string, string> = {
+  "vite-hub/env": "export const useServerEnv = () => recentPasskeyTest.env",
+  "vite-hub/database": "export const { db, schema } = recentPasskeyTest",
+  "nuxt/server": "export const useRuntimeConfig = () => ({ everyplaceHosted: false })",
+  "#vitehub/auth/definition": `export { default, default as definition } from ${JSON.stringify(new URL("../server/auth.ts", import.meta.url).href)}; export const getAuthApp = () => undefined`,
+}
+registerHooks({
+  resolve(specifier, context, next) {
+    const source = provided[specifier]
+    if (source) return { url: "data:text/javascript," + encodeURIComponent(source), shortCircuit: true }
+    try {
+      return next(specifier, context)
+    } catch (error) {
+      if (specifier.startsWith(".")) return next(specifier + ".ts", context)
+      throw error
+    }
+  },
+})
+const { setAuthRuntimeEnvResolver } = await import("@vite-hub/auth/runtime/server")
+setAuthRuntimeEnvResolver(() => env)
+const { handleAuth } = await import("vite-hub/auth/server")
+const { default: middleware } = await import("../server/middleware/services.ts")
+const app = new H3().use(middleware).all("/api/auth/**", event => handleAuth(event))
+
+// GitHub, where the code of a sign-in is the name of the person.
+const others = globalThis.fetch
+globalThis.fetch = async (input, init) => {
+  const request = new Request(input, init), { host, pathname } = new URL(request.url)
+  if (host === "github.com") return Response.json({ access_token: new URLSearchParams(await request.text()).get("code"), token_type: "bearer" })
+  if (host !== "api.github.com") return others(input, init)
+  const name = request.headers.get("authorization")!.split(" ")[1]!, email = `${name}@people.test`
+  return Response.json(pathname === "/user/emails" ? [{ email, primary: true, verified: true }] : { id: createHash("sha256").update(name).digest().readUInt32BE(), login: name, name, email })
+}
+
+/** A passkey, as the device of a person keeps it. */
+function device() {
+  const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" }), id = randomBytes(16), { x, y } = publicKey.export({ format: "jwk" })
+  const sha = (text: string | Buffer) => createHash("sha256").update(text).digest()
+  const answer = (type: string, challenge: string) => Buffer.from(JSON.stringify({ type, challenge, origin, crossOrigin: false }))
+  const about = (flags: number) => Buffer.concat([sha("everyplace.test"), Buffer.from([flags, 0, 0, 0, 0])])
+  const credential = (response: Record<string, unknown>) => ({ response: { id: id.toString("base64url"), rawId: id.toString("base64url"), type: "public-key", clientExtensionResults: {}, response } })
+  return {
+    add({ challenge }: { challenge: string }) {
+      // The public key and the answer around it in CBOR, the format of a passkey.
+      const key = Buffer.concat([Buffer.from("a5010203262001215820", "hex"), Buffer.from(x!, "base64url"), Buffer.from("225820", "hex"), Buffer.from(y!, "base64url")])
+      const data = Buffer.concat([about(0x45), Buffer.alloc(16), Buffer.from([0, id.length]), id, key])
+      const attestation = Buffer.concat([Buffer.from("a363666d74646e6f6e656761747453746d74a068617574684461746158", "hex"), Buffer.from([data.length]), data])
+      return credential({ clientDataJSON: answer("webauthn.create", challenge).toString("base64url"), attestationObject: attestation.toString("base64url"), transports: ["internal"] })
+    },
+    use({ challenge }: { challenge: string }) {
+      const data = about(0x05), client = answer("webauthn.get", challenge)
+      return credential({ clientDataJSON: client.toString("base64url"), authenticatorData: data.toString("base64url"), signature: sign("sha256", Buffer.concat([data, sha(client)]), privateKey).toString("base64url") })
+    },
+  }
+}
+
+/** A person in their browser, who signed in with GitHub. */
+async function person(name: string) {
+  const cookies = new Map<string, string>()
+  const ask = async (path: string, body?: object, method = body ? "POST" : "GET") => {
+    const request = new Request(origin + path, { method, body: body && JSON.stringify(body), headers: { origin, "content-type": "application/json", "cookie": [...cookies].map(pair => pair.join("=")).join("; ") } })
+    // Better Auth limits the sign-ins of one address, so every person has their own.
+    const response = await app.request(Object.assign(request, { ip: createHash("sha256").update(name).digest().subarray(0, 4).join(".") }))
+    for (const line of response.headers.getSetCookie()) {
+      const [, key, value] = /^([^=]+)=([^;]*)/.exec(line)!
+      cookies.set(key!, value!)
+    }
+    return { status: response.status, location: response.headers.get("location"), ...await response.json().catch(() => ({})) }
+  }
+  const signIn = async () => {
+    const { url } = await ask("/api/auth/sign-in/social", { provider: "github", callbackURL: "/" })
+    await ask(`/api/auth/callback/github?code=${name}&state=${new URL(url).searchParams.get("state")}`)
+  }
+  const add = async (key: ReturnType<typeof device>) => {
+    const options = await ask("/api/auth/passkey/generate-register-options")
+    return options.status === 200 ? ask("/api/auth/passkey/verify-registration", key.add(options)) : options
+  }
+  const use = async (key: ReturnType<typeof device>) => ask("/api/auth/passkey/verify-authentication", key.use(await ask("/api/auth/passkey/generate-authenticate-options")))
+  await signIn()
+  return { ask, signIn, add, use }
+}
+type Person = Awaited<ReturnType<typeof person>>
+
+/** Connects a service. What it returns decides about it, and answers what the person gets. */
+async function connect({ ask }: Person, host: string) {
+  const online = goOnline(host)
+  const page = new URL((await ask("/api/services", { address: `https://${host}/mcp` })).url)
+  const { location } = await ask(new URL(page.searchParams.get("redirect_uri")!).pathname + `?code=code&state=${page.searchParams.get("state")}`)
+  const id = new URL(location!, origin).searchParams.get("service")!
+  const answer = async (approve: boolean) => {
+    const { approval } = await ask(`/api/services/${id}/approvals`, { tool: "add_note", input: { title: "Milk" } })
+    const { status, data } = await ask(`/api/services/approvals/${approval}`, { approve })
+    return data?.passkey ?? status
+  }
+  /** Allows the tool that only reads, on its own page or with everything that only reads, or stops allowing it. */
+  const allow = async (how: "one" | "all" | "stop") => {
+    const page = `/api/services/${id}`, { name, hash } = (await ask(page)).tools.find((tool: { reads: boolean }) => tool.reads)
+    const { status, data } = how === "all" ? await ask(`${page}/tools`, { allow: [{ name, hash }] }) : await ask(`${page}/tools/${name}`, { hash, allowed: how === "one" })
+    return data?.passkey ?? status
+  }
+  const allowed = async () => (await ask(`/api/services/${id}`)).tools.some((tool: { allowed?: boolean }) => tool.allowed)
+  return { id, online, answer, allow, allowed }
+}
+
+test("an approval needs a passkey that the person used in this browser in the last minutes", async context => {
+  const ana = await person("ana"), notes = await connect(ana, "notes.example"), key = device()
+  assert.equal(await notes.answer(true), "add", "with GitHub alone")
+  assert.equal((await ana.add(key)).status, 200)
+  assert.equal(await notes.answer(true), "done", "after making a passkey")
+
+  context.mock.timers.enable({ apis: ["Date"], now: Date.now() + 6 * 60_000 })
+  assert.equal(await notes.answer(true), "check", "six minutes later")
+  await ana.signIn()
+  assert.equal(await notes.answer(true), "check", "after a new sign-in with GitHub")
+  assert.equal(await notes.answer(false), "denied", "no passkey is needed to deny")
+
+  const phone = await person("ana")
+  assert.equal((await phone.use(key)).status, 200)
+  assert.equal(await notes.answer(true), "check", "after a passkey in another browser")
+  assert.equal((await ana.use(key)).status, 200)
+  assert.deepEqual([await notes.answer(true), await notes.answer(true)], ["done", "done"], "one passkey covers several")
+  assert.equal(notes.online.calls.length, 3)
+})
+
+for (const how of ["one", "all"] as const) test(`allowing ${how === "one" ? "one tool" : "all that reads"} needs a recent passkey, and stopping needs none`, async context => {
+  const fay = await person(`fay-${how}`), notes = await connect(fay, `${how}.example`), key = device()
+  assert.deepEqual([await notes.allow(how), await notes.allowed()], ["add", false], "with GitHub alone")
+  await fay.add(key)
+  context.mock.timers.enable({ apis: ["Date"], now: Date.now() + 6 * 60_000 })
+  assert.deepEqual([await notes.allow(how), await notes.allowed()], ["check", false], "six minutes after making a passkey")
+  await fay.use(key)
+  assert.deepEqual([await notes.allow(how), await notes.allowed()], [200, true], "after using it")
+  context.mock.timers.tick(6 * 60_000)
+  assert.deepEqual([await notes.allow("stop"), await notes.allowed()], [200, false], "six minutes later")
+})
+
+test("a passkey of another account decides nothing for either account", async context => {
+  const gil = await person("gil"), hal = await person("hal"), key = device(), other = device()
+  const notes = await connect(gil, "gil.example"), theirs = await connect(hal, "hal.example")
+  await gil.add(key)
+  await hal.add(other)
+  context.mock.timers.enable({ apis: ["Date"], now: Date.now() + 6 * 60_000 })
+  const passkeys = (who: Person) => who.ask("/api/auth/passkey/list-user-passkeys"), { 0: { id } } = await passkeys(gil)
+  const signedIn = async () => (await gil.ask("/api/auth/get-session")).user.name
+
+  // Better Auth asks the browser only for passkeys of this account. This browser answers with another one anyway.
+  assert.equal((await gil.ask("/api/auth/passkey/generate-authenticate-options")).allowCredentials.length, 1)
+  const { status, code, message } = await gil.use(other)
+  assert.deepEqual([status, code, await signedIn()], [403, "PASSKEY_OF_ANOTHER_ACCOUNT", "gil"])
+  assert.match(message, /belongs to another account/)
+  assert.deepEqual([await notes.answer(true), await notes.allow("one"), await notes.allow("all")], ["check", "check", "check"])
+  assert.equal((await gil.ask("/api/auth/passkey/delete-passkey", { id })).code, "PASSKEY_CHECK_NEEDED")
+  assert.deepEqual([await theirs.answer(true), await theirs.allow("one"), await theirs.allow("all")], ["check", "check", "check"])
+  assert.deepEqual([notes.online.calls, theirs.online.calls, await notes.allowed(), await theirs.allowed()], [[], [], false, false])
+  assert.ok((await passkeys(gil))[0] && (await passkeys(hal))[0])
+
+  await gil.use(key)
+  assert.equal(await notes.answer(true), "done", "their own passkey still works")
+})
+
+test("somebody who has a passkey uses it before they add, rename or remove one", async context => {
+  const ben = await person("ben"), key = device()
+  assert.equal((await ben.add(key)).status, 200)
+  context.mock.timers.enable({ apis: ["Date"], now: Date.now() + 6 * 60_000 })
+  const list = () => ben.ask("/api/auth/passkey/list-user-passkeys"), { 0: { id } } = await list()
+  const remove = () => ben.ask("/api/auth/passkey/delete-passkey", { id }), rename = () => ben.ask("/api/auth/passkey/update-passkey", { id, name: "Old laptop" })
+  for (const change of [() => ben.add(device()), rename, remove]) assert.equal((await change()).code, "PASSKEY_CHECK_NEEDED")
+  assert.notEqual((await list())[0].name, "Old laptop")
+  await ben.use(key)
+  await rename()
+  assert.equal((await list())[0].name, "Old laptop")
+  await ben.add(device())
+  await remove()
+  const { 0: left, 1: more } = await list()
+  assert.ok(left.id !== id && !more, "the first one made place for the new one")
+})
+
+test("removing a passkey ends what the other browsers of the account checked, and keeps its own check", async () => {
+  const ira = await person("ira"), key = device(), other = device()
+  const joe = await person("joe"), theirs = await connect(joe, "joe.example")
+  await joe.add(device())
+  await ira.add(key)
+  await ira.add(other)
+  const notes = await connect(ira, "ira.example"), phone = await person("ira")
+  await phone.use(other)
+  const phoneChange = async () => (await phone.ask("/api/auth/passkey/update-passkey", { id: kept.id, name: "Phone" })).code
+  const { 0: removed, 1: kept } = await ira.ask("/api/auth/passkey/list-user-passkeys")
+
+  assert.equal((await ira.ask("/api/auth/passkey/delete-passkey", { id: "none" })).code, "PASSKEY_NOT_FOUND")
+  assert.equal(await phoneChange(), undefined, "a removal that failed changes nothing")
+  assert.equal((await ira.ask("/api/auth/passkey/delete-passkey", { id: removed.id })).code, undefined)
+  assert.equal(await phoneChange(), "PASSKEY_CHECK_NEEDED")
+  assert.equal(await notes.answer(true), "done", "the browser that removed it")
+  assert.equal(await theirs.answer(true), "done", "another account")
+})
+
+test("a browser keeps one check, however often the person uses their passkey", async () => {
+  const kim = await person("kim"), key = device()
+  await kim.add(key)
+  const { session } = await kim.ask("/api/auth/get-session")
+  const kept = () => sqlite.prepare("SELECT count(*) AS checks FROM verification WHERE identifier = ?").get(`passkey-check:${session.id}`)!.checks
+  await kim.add(device())
+  await kim.add(device())
+  assert.equal(kept(), 1)
+})
+
+test("while connected services are off, passkeys work as before and nothing more is kept", async context => {
+  everyplace.services = undefined
+  context.after(() => { everyplace.services = "on" })
+  const eva = await person("eva"), key = device()
+  const kept = () => sqlite.prepare("SELECT count(*) AS checks FROM verification WHERE identifier LIKE 'passkey-check:%'").get()!.checks
+  const before = kept()
+  assert.deepEqual([(await eva.add(key)).status, (await eva.use(key)).status], [200, 200])
+  context.mock.timers.enable({ apis: ["Date"], now: Date.now() + 6 * 60_000 })
+  assert.equal((await eva.add(device())).status, 200)
+  assert.equal(kept(), before)
+})
+
+test("a failed first registration leaves approvals locked", async context => {
+  const pat = await person("pat"), notes = await connect(pat, "pat.example")
+  sqlite.exec("CREATE TEMP TRIGGER fail_registration BEFORE INSERT ON passkey BEGIN SELECT RAISE(ABORT, 'registration failed'); END")
+  context.after(() => { sqlite.exec("DROP TRIGGER fail_registration") })
+  assert.equal((await pat.add(device())).status, 500)
+  assert.equal(await notes.answer(true), "add")
+  assert.deepEqual(notes.online.calls, [])
+})
+
+test("removing the last passkey signs other browsers out before they can replace it", async () => {
+  const sam = await person("sam"), key = device()
+  await sam.add(key)
+  const phone = await person("sam")
+  await phone.use(key)
+  const { 0: { id } } = await sam.ask("/api/auth/passkey/list-user-passkeys")
+  assert.equal((await sam.ask("/api/auth/passkey/delete-passkey", { id })).status, true)
+  assert.equal((await phone.ask("/api/services")).status, 401)
+  assert.notEqual((await phone.add(device())).status, 200)
+  assert.equal((await sam.add(device())).status, 200)
+})
+
+test("overlapping checks keep one verification per session", async () => {
+  const { keepPasskeyCheck } = await import("../server/utils/recent-passkey.ts")
+  await Promise.all([keepPasskeyCheck(db, "overlap"), keepPasskeyCheck(db, "overlap")])
+  assert.equal(sqlite.prepare("SELECT count(*) AS checks FROM verification WHERE identifier = 'passkey-check:overlap'").get()!.checks, 1)
+})

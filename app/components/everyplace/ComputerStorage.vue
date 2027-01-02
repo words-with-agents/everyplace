@@ -8,12 +8,13 @@ import ComputerDevice from "./ComputerDevice.vue"
 
 const props = defineProps<{ machines: Machine[] }>()
 const now = useClock(15_000)
+const computerColor = useComputerColor()
 const sorts = { full: "Most full", free: "Least free", freeable: "Most to free", name: "Name" }
 const sort = ref<keyof typeof sorts>("full")
 const opened = ref(new Set<string>())
 
 type Space = { total: number; used: number; kept: string; freeable: string }
-const disks = computed(() => props.machines.map((machine) => {
+const baseDisks = computed(() => props.machines.map((machine) => {
   const result = machine.skillsOnly ? undefined : machine.doctor?.result
   const disk = result?.disk
   const free = machine.diskFree
@@ -26,9 +27,18 @@ const disks = computed(() => props.machines.map((machine) => {
     const freed = Math.min(freeable ?? 0, used)
     space = { total, used, kept: `${((used - freed) / total) * 100}%`, freeable: `${(freed / total) * 100}%` }
   }
-  return { machine, free, freeable, space, checked: disk ? result?.completedAt : undefined, categories: disk?.categories, online: online(machine, now.value) }
+  return { machine, free, freeable, space, checked: disk ? result?.completedAt : undefined, categories: disk?.categories }
 }))
-type Disk = (typeof disks.value)[number]
+type Disk = (typeof baseDisks.value)[number] & { online: boolean }
+const disks = computed<Disk[]>((previous) => {
+  const next = baseDisks.value.map((entry) => ({ ...entry, online: online(entry.machine, now.value) }))
+  if (previous && previous.length === next.length && next.every((row, i) => {
+    const prev = previous[i]!
+    return prev.machine === row.machine && prev.online === row.online && prev.free === row.free && prev.freeable === row.freeable
+      && prev.checked === row.checked && prev.categories === row.categories && prev.space === row.space
+  })) return previous
+  return next
+})
 const fill = ({ space }: Disk) => space ? space.used / space.total : -1
 const order: Record<keyof typeof sorts, (a: Disk, b: Disk) => number> = {
   full: (a, b) => fill(b) - fill(a),
@@ -48,11 +58,18 @@ const summary = computed(() => ({
 }))
 
 const selected = ref<string[]>([])
-const cleanup = computed(() => disks.value.flatMap(({ machine, categories }) =>
-  (categories ?? []).filter(category => category.atLeast > 0).map(category => ({
+const checked = computed(() => new Set(selected.value))
+function check(id: string, on: boolean) {
+  if (!on) selected.value = selected.value.filter(other => other !== id)
+  else if (!checked.value.has(id)) selected.value = [...selected.value, id]
+}
+const cleanup = computed(() => props.machines.flatMap((machine) => {
+  const categories = machine.skillsOnly ? undefined : machine.doctor?.result?.disk?.categories
+  return (categories ?? []).filter(category => category.atLeast > 0).map(category => ({
     id: machine.id + ":" + category.source, name: machine.name, label: diskCategoryLabel(category.source), size: category.atLeast,
-  }))).sort((a, b) => b.size - a.size))
-const targets = computed(() => cleanup.value.filter(item => selected.value.includes(item.id)))
+  }))
+}).sort((a, b) => b.size - a.size))
+const targets = computed(() => cleanup.value.filter(item => checked.value.has(item.id)))
 const prompt = computed(() => [
   "Check these cleanup estimates from Everyplace. Show me the files that are safe to remove and wait for confirmation before deleting anything.",
   ...targets.value.map(item => JSON.stringify([item.name, item.label, bytes(item.size)])),
@@ -64,6 +81,7 @@ function describe(disk: Disk) {
   if (disk.freeable) parts.push(`${bytes(disk.freeable)} can be freed`)
   return `${disk.machine.name}: ${[...parts, `${bytes(disk.free)} free`].join(", ")}`
 }
+const share = (disk: Disk) => `${disk.machine.name}: ${bytes(disk.space?.used ?? null)} used`
 function toggle(id: string) {
   const next = new Set(opened.value)
   if (!next.delete(id)) next.add(id)
@@ -92,6 +110,12 @@ function toggle(id: string) {
       </div>
     </dl>
 
+    <div v-if="measured.length > 1" role="img" :aria-label="'Used by computer. ' + measured.map(share).join(', ')" class="meter mt-6 h-3 gap-px rounded-full">
+      <UiTooltip v-for="disk in measured" :key="disk.machine.id" v-slot="{ trigger }" :text="share(disk)">
+        <i v-bind="trigger" :style="{ width: disk.space.used / summary.total * 100 + '%', background: computerColor(disk.machine.id) }" />
+      </UiTooltip>
+    </div>
+
     <div v-if="measured.length" class="mt-8 grid gap-4">
       <UiTooltip v-for="disk in measured" :key="disk.machine.id" v-slot="{ trigger }" :text="describe(disk)">
         <div class="grid grid-cols-[minmax(5rem,24%)_1fr] items-center gap-3 text-xs">
@@ -99,12 +123,12 @@ function toggle(id: string) {
           <div>
             <span
               v-bind="trigger" tabindex="0" role="img" :aria-label="describe(disk)" class="meter h-7 rounded-md"
-              :class="{ 'opacity-50': !disk.online }" :style="{ width: disk.space.total / largest * 100 + '%' }"
+              :class="{ 'opacity-50': !disk.online }" :style="{ '--fill': computerColor(disk.machine.id), width: disk.space.total / largest * 100 + '%' }"
             >
-              <i :class="{ low: disk.space.used / disk.space.total >= 0.9 }" :style="{ width: disk.space.kept }" />
+              <i :style="{ width: disk.space.kept }" />
               <i class="hatch" :style="{ width: disk.space.freeable }" />
             </span>
-            <span class="mt-1 block text-muted">{{ bytes(disk.free) }} free of {{ bytes(disk.space.total) }}</span>
+            <span class="mt-1 block" :class="disk.space.used / disk.space.total >= 0.9 ? 'text-action' : 'text-muted'">{{ bytes(disk.free) }} free of {{ bytes(disk.space.total) }}</span>
           </div>
         </div>
       </UiTooltip>
@@ -172,8 +196,11 @@ function toggle(id: string) {
         <UiCopyButton v-if="targets.length" :value="prompt" :label="'Copy cleanup prompt · ' + bytes(targets.reduce((sum, item) => sum + item.size, 0))" variant="outline" />
       </div>
       <p class="my-2 text-xs text-muted">Select categories to ask your agent to check before removing files.</p>
-      <label v-for="item in cleanup" :key="item.id" class="grid cursor-pointer grid-cols-[auto_1fr_2fr_auto] items-center gap-3 border-b border-default py-3 text-sm">
-        <input v-model="selected" type="checkbox" :value="item.id">
+      <label
+        v-for="item in cleanup" :key="item.id" v-memo="[item.id, item.name, item.label, item.size, checked.has(item.id)]"
+        class="grid cursor-pointer grid-cols-[auto_1fr_2fr_auto] items-center gap-3 border-b border-default py-3 text-sm"
+      >
+        <input type="checkbox" :checked="checked.has(item.id)" :value="item.id" @change="check(item.id, ($event.target as HTMLInputElement).checked)">
         <span class="truncate">{{ item.name }}</span>
         <span>{{ item.label }}</span>
         <span class="tabular-nums">{{ bytes(item.size) }}</span>
@@ -195,9 +222,9 @@ function toggle(id: string) {
   min-width: 0;
   background: var(--ui-bg-elevated);
 }
-.meter > i { background: var(--ui-text-muted); }
+.meter > i { background: var(--fill, var(--ui-text-muted)); }
 .meter > i.low { background: var(--accent-ink); }
-.meter > i.hatch { background: repeating-linear-gradient(135deg, var(--ui-text-muted) 0 2px, transparent 2px 5px); }
+.meter > i.hatch { background: repeating-linear-gradient(135deg, var(--fill, var(--ui-text-muted)) 0 2px, transparent 2px 5px); }
 .row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) 6.5rem;

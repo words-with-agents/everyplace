@@ -24,8 +24,8 @@ async function changeAccess() {
     })
     allowed.value = enabled
     emit("refresh")
-  } catch {
-    toast.add({ title: "Couldn't change connector usage access. Try again.", color: "error" })
+  } catch (error) {
+    toast.add({ title: "Couldn't change connector usage access", description: problemText(error), color: "error" })
   } finally {
     savingAccess.value = false
   }

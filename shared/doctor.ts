@@ -1,14 +1,21 @@
 import { agents, type Agent } from "./agents.ts"
-import { skillFields } from "./skill-fields.ts"
+import { skillDescription } from "./skill-fields.ts"
 import type { Item, Machine } from "../server/utils/everyplace.ts"
 
 /** Tokens estimated from characters, at four characters a token. */
 export const estimateTokens = (chars: number) => Math.round(chars / 4)
 
-type Report = { revision: number; items: Item[]; machines: Machine[] }
+export type DoctorItem = Item & { bodyLength?: number }
+// Match SQLite length() for summaries, including astral characters.
+export function itemBodyLength(item: DoctorItem) {
+  if (item.bodyLength !== undefined) return item.bodyLength
+  return item.body.length - (item.body.match(/[\u{10000}-\u{10FFFF}]/gu)?.length ?? 0)
+}
+
+type Report = { revision: number; items: DoctorItem[]; machines: Machine[] }
 
 function instructionStatus(files: NonNullable<Machine["agentFiles"]>[number] | undefined) {
-  if (files?.error) return "unreadable"
+  if (files?.error && !files.memory) return "unreadable"
   const file = files?.instructions
   if (!file) return
   if (file.held) return file.held
@@ -35,33 +42,63 @@ export function agentSetup(machine: Machine) {
 const heldReasons = new Set(["symlink", "not-a-file", "removed", "edited"])
 export type AgentCell = { id: Agent; name: string; state: "sync" | "behind" | "attention" | "none" | "unknown"; label: string; word?: string }
 
+const exclusionCache = new WeakMap<Machine["exclusions"], Set<string>>()
+function exclusionSet(exclusions: Machine["exclusions"]) {
+  let set = exclusionCache.get(exclusions)
+  if (!set) {
+    set = new Set()
+    for (let i = 0; i < exclusions.length; i++) {
+      const e = exclusions[i]!
+      set.add(`${e.itemId}\0${e.agent}`)
+    }
+    exclusionCache.set(exclusions, set)
+  }
+  return set
+}
+
+const instructionCache = new WeakMap<readonly Item[], Item[]>()
+function instructionItems(items: readonly Item[]) {
+  let list = instructionCache.get(items)
+  if (!list) {
+    list = items.filter(item => item.kind === "instruction")
+    instructionCache.set(items, list)
+  }
+  return list
+}
+
 /** A file Everyplace left alone matters only when the library has an instruction this agent should get on this computer. */
-const wantsInstructions = (machine: Machine, agent: string, instructions: Item[]) =>
-  instructions.some(item => !machine.exclusions.some(e => e.itemId === item.id && e.agent === agent))
+function wantsInstructions(machine: Machine, agent: string, instructions: readonly Item[]) {
+  if (!instructions.length) return false
+  if (!machine.exclusions.length) return true
+  const excluded = exclusionSet(machine.exclusions)
+  for (let i = 0; i < instructions.length; i++) {
+    if (!excluded.has(`${instructions[i]!.id}\0${agent}`)) return true
+  }
+  return false
+}
 
 /** One mark per agent on a computer: in sync, behind, needs a look, not found, or not reported yet. */
-export function agentCells(machine: Machine, revision: number, items: Item[]): AgentCell[] {
-  const rows = new Map(agentSetup(machine).map(row => [row.id, row]))
-  const instructions = items.filter(item => item.kind === "instruction")
+export function agentCells(machine: Machine, revision: number, items: Item[], setup = agentSetup(machine)): AgentCell[] {
+  let instructions: Item[] | undefined
   const reported = machine.revision >= 0 && (machine.setup || machine.agentFiles)
   return agents.map(({ id, name }): AgentCell => {
-    const row = rows.get(id)
+    const row = setup.find(entry => entry.id === id)
     if (!reported) return { id, name, state: "unknown", label: "Not reported yet" }
     if (!row) return { id, name, state: "none", label: "Not installed" }
     if (row.mcp === null) return { id, name, state: "attention", word: "MCP unreadable", label: "Couldn't read its MCP settings" }
     if (row.instructions === "unreadable") return { id, name, state: "attention", word: "Unreadable", label: "Couldn't read its instructions" }
-    if (row.instructions && heldReasons.has(row.instructions) && wantsInstructions(machine, id, instructions)) return { id, name, state: "attention", word: "Kept local", label: `Everyplace leaves its instructions alone (${row.instructions})` }
+    if (row.instructions && heldReasons.has(row.instructions) && wantsInstructions(machine, id, instructions ??= instructionItems(items))) return { id, name, state: "attention", word: "Kept local", label: `Everyplace leaves its instructions alone (${row.instructions})` }
     if (machine.revision < revision) return { id, name, state: "behind", word: `r${machine.revision}`, label: `Has r${machine.revision}, the library is at r${revision}` }
     return { id, name, state: "sync", label: "In sync" }
   })
 }
 /** The same summary for Console and OAuth. Keep file contents, paths, peers and jobs out. */
-export function doctorReport(workspace: Report) {
+export function doctorReport(workspace: Report, built?: number) {
   const computers = workspace.machines.map(machine => {
     const { id, name, revision, lastSeen, conflict, diskFree, memoryFree, setup, doctor } = machine
     return { id, name, revision, lastSeen, conflict, diskFree, memoryFree, setup, doctor, agents: agentSetup(machine) }
   })
-  return { revision: workspace.revision, computers, findings: diagnose(workspace), startup: startupCost(workspace) }
+  return { revision: workspace.revision, computers, findings: diagnose(workspace, Date.now(), built), startup: startupCost(workspace) }
 }
 
 const GB = 1024 ** 3
@@ -74,19 +111,34 @@ const hours = (ms: number) => {
 
 export type Finding = { level: "act" | "watch"; icon: string; title: string; detail: string; view: "computers" | "skills" | "instructions" | "connections" | "scripts"; action: string }
 
-export function diagnoseItems(items: Item[]): Finding[] {
+export function diagnoseItems(items: DoctorItem[]): Finding[] {
   const list: Finding[] = []
   for (const item of items) {
     if (item.kind !== "skill") continue
-    if (!skillFields(item.body).description.trim())
+    if (!skillDescription(item.body).trim())
       list.push({ level: "act", icon: "i-lucide-text-cursor-input", title: `${item.name} has no description`, detail: "Agents decide when to load a skill from its description. Without one it may never be used.", view: "skills", action: "Open skills" })
-    if (item.body.length > 40_000)
-      list.push({ level: "watch", icon: "i-lucide-file-text", title: `${item.name} is long`, detail: `About ${Math.round(estimateTokens(item.body.length) / 1000)}k tokens each time it loads. Move reference material into separate files.`, view: "skills", action: "Open skills" })
+    const length = itemBodyLength(item)
+    if (length > 40_000)
+      list.push({ level: "watch", icon: "i-lucide-file-text", title: `${item.name} is long`, detail: `About ${Math.round(estimateTokens(length) / 1000)}k tokens each time it loads. Move reference material into separate files.`, view: "skills", action: "Open skills" })
   }
   return list
 }
 
-export function diagnoseMachines(workspace: Report, t = Date.now()): Finding[] {
+const programs = { everyplace: "Everyplace sync", claude: "Claude's Teleproxy", codex: "Codex's Teleproxy", pool: "the Teleproxy account pool" }
+/** Main changes daily, so a computer a few days behind is normal. */
+const STALE_BUILD = 3 * 86_400_000
+
+/** The programs on a computer that are more than a few days older than the site, which was built at `built`. */
+function staleBuilds({ setup }: Machine, built: number) {
+  if (!setup) return []
+  const builds = setup.builds ?? { everyplace: null }
+  return (Object.keys(programs) as (keyof typeof programs)[])
+    .filter(key => builds[key] !== undefined && built - (builds[key] ?? 0) > STALE_BUILD)
+    .map(key => builds[key] ? `${programs[key]} (${hours(built - builds[key])} behind)` : programs[key])
+}
+
+/** `built` is when the site itself was built. Without it, old programs aren't reported. */
+export function diagnoseMachines(workspace: Report, t = Date.now(), built?: number): Finding[] {
   const list: Finding[] = []
   if (!workspace.machines.length) return list
   let instructions: Item[] | undefined
@@ -101,6 +153,9 @@ export function diagnoseMachines(workspace: Report, t = Date.now()): Finding[] {
       list.push({ level: "act", icon: "i-lucide-refresh-cw", title: `${m.name} is online but behind`, detail: `It runs r${m.revision}; the profile is at r${workspace.revision}. Restart everyplace sync --watch on it.`, view: "computers", action: "Open computers" })
     else if (!online && away > 7 * 86_400_000)
       list.push({ level: "watch", icon: "i-lucide-moon", title: `${m.name} has been away for ${hours(away)}`, detail: "It catches up when it reconnects. Remove it if you no longer use it.", view: "computers", action: "Open computers" })
+    const stale = built ? staleBuilds(m, built) : []
+    if (stale.length)
+      list.push({ level: "watch", icon: "i-lucide-package", title: `${m.name} runs an old Everyplace build`, detail: `It misses recent fixes. Install the current version and restart: ${stale.join(", ")}.`, view: "computers", action: "Open computers" })
     const result = m.doctor?.result
     if (result?.changed === null)
       list.push({ level: "act", icon: "i-lucide-files", title: `Couldn’t check files on ${m.name}`, detail: "Check that Everyplace can read its profile folder, then run Doctor again.", view: "computers", action: "Open computers" })
@@ -109,12 +164,12 @@ export function diagnoseMachines(workspace: Report, t = Date.now()): Finding[] {
     if (m.agentFiles?.length) {
       const blockedAgents = new Set<string>()
       for (const file of m.agentFiles) {
-        if (file.error) {
+        if (file.error && !file.memory) {
           blockedAgents.add(file.agent)
           continue
         }
         if (!file.instructions?.held) continue
-        instructions ??= workspace.items.filter(item => item.kind === "instruction")
+        instructions ??= instructionItems(workspace.items)
         if (wantsInstructions(m, file.agent, instructions)) blockedAgents.add(file.agent)
       }
       const affected = blockedAgents.size ? agents.filter(({ id }) => blockedAgents.has(id)) : []
@@ -147,8 +202,8 @@ export function mergeFindings(machineFindings: readonly Finding[], itemFindings:
   return [...act, ...watch]
 }
 
-export function diagnose(workspace: Report, t = Date.now()) {
-  return mergeFindings(diagnoseMachines(workspace, t), diagnoseItems(workspace.items))
+export function diagnose(workspace: Report, t = Date.now(), built?: number) {
+  return mergeFindings(diagnoseMachines(workspace, t, built), diagnoseItems(workspace.items))
 }
 
 // What every session pays up front: each skill's description, plus instructions in full.
@@ -158,7 +213,7 @@ export function startupCost(workspace: Pick<Report, "items">) {
     .map((item) => ({
       name: item.name,
       kind: item.kind,
-      tokens: estimateTokens(item.kind === "skill" ? skillFields(item.body).description.length + item.name.length : item.body.length),
+      tokens: estimateTokens(item.kind === "skill" ? skillDescription(item.body).length + item.name.length : itemBodyLength(item)),
     }))
     .sort((a, b) => b.tokens - a.tokens)
   const total = rows.reduce((sum, row) => sum + row.tokens, 0)

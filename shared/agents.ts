@@ -6,7 +6,7 @@ const skillAgents = [
 /**
  * The agents Everyplace reaches on a computer. Skills and connections reach `skillAgents`; workspace
  * instructions reach each one's global instruction file. The CLI keeps the same ids in
- * cli/src/agent-files.mjs, with the loadsheet id of each.
+ * cli/src/agent-files.mjs, with the whohosts id of each.
  */
 export const agents = [
   ...skillAgents,

@@ -44,12 +44,12 @@ test("teleproxy.db keeps 90 days of counters", (t) => {
   db.close()
 })
 
-test("claude-rotation.db drops long-expired cooldowns and keeps the newest session rows", (t) => {
+test("claude-rotation.db drops long-expired cooldowns and keeps the newest session rows", async (t) => {
   const dir = folder(t)
   const home = join(dir, "claude", "alpha")
   mkdirSync(home, { recursive: true, mode: 0o700 })
   writeFileSync(join(home, "launch.mjs"), "", { mode: 0o700 })
-  const { registration } = selectClaude(dir, new Router(), { model: "sonnet" })
+  const { registration } = await selectClaude(dir, new Router(), { model: "sonnet" })
   const now = Date.now()
   edit(join(dir, "claude-rotation.db"), (db) => {
     db.exec(`INSERT INTO cooldowns (profile, cooldown, known) VALUES ('stale', ${now - 8 * DAY}, 1), ('recent', ${now - DAY}, 1);
@@ -57,7 +57,7 @@ test("claude-rotation.db drops long-expired cooldowns and keeps the newest sessi
       WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10050)
         INSERT INTO owners SELECT 'o' || i, 'p' FROM n;`)
   })
-  selectClaude(dir, new Router(), { model: "sonnet" })
+  await selectClaude(dir, new Router(), { model: "sonnet" })
   const db = new DatabaseSync(join(dir, "claude-rotation.db"), { readOnly: true })
   assert.deepEqual(db.prepare("SELECT profile FROM cooldowns").all().map((row: any) => row.profile), ["recent"])
   assert.deepEqual(db.prepare("SELECT profile FROM model_cooldowns").all().map((row: any) => row.profile), ["recent"])
@@ -67,4 +67,30 @@ test("claude-rotation.db drops long-expired cooldowns and keeps the newest sessi
   assert.equal(owners.last, "o10050")
   assert.ok(registration)
   db.close()
+})
+
+test("recordUsage skips hourly maintenance between intervals while idle and runs it once an hour", (t) => {
+  const dir = folder(t)
+  const start = Date.now()
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: start })
+  const usage = recordUsage(dir, false, 1000)
+  t.after(() => usage.close())
+
+  const file = join(dir, "teleproxy.db")
+  const oldDay = new Date(start - 120 * DAY).toISOString().slice(0, 10)
+  const backdated = start - 2 * 3_600_000
+  const ext = new DatabaseSync(file)
+  t.after(() => ext.close())
+  ext.prepare("INSERT INTO requests VALUES (?, 'e', 'r', 1, 0, 1, 1)").run(oldDay)
+  ext.prepare("UPDATE store_maintenance SET at = ? WHERE name = 'usage'").run(backdated)
+
+  // 3,599 one-second idle ticks (59m59s) must not touch store_maintenance.
+  t.mock.timers.tick(3_599_000)
+  assert.equal((ext.prepare("SELECT at FROM store_maintenance WHERE name = 'usage'").get() as { at: number }).at, backdated)
+  assert.equal((ext.prepare("SELECT count(*) AS n FROM requests").get() as { n: number }).n, 1)
+
+  // Crossing the 1-hour mark runs maintain() and prunes the expired row.
+  t.mock.timers.tick(1000)
+  assert.equal((ext.prepare("SELECT at FROM store_maintenance WHERE name = 'usage'").get() as { at: number }).at, start + 3_600_000)
+  assert.equal((ext.prepare("SELECT count(*) AS n FROM requests").get() as { n: number }).n, 0)
 })

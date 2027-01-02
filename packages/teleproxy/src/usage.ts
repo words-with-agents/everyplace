@@ -35,8 +35,10 @@ const utcDay = () => new Date().toISOString().slice(0, 10)
 
 // The CLI reads 30 days of these counters; 90 leaves room for a longer report. All three tables are one row per day and key.
 const USAGE_DAYS = 90
-const usageBudgets = (tables: string[]) => {
-  const before = new Date(Date.now() - USAGE_DAYS * 86_400_000).toISOString().slice(0, 10)
+const MAINTAIN_INTERVAL_MS = 60 * 60_000
+const CLOSE_BUSY_MS = 2000
+const usageBudgets = (tables: string[], now = Date.now()) => {
+  const before = new Date(now - USAGE_DAYS * 86_400_000).toISOString().slice(0, 10)
   return tables.map(table => ({ table, column: "day", before }))
 }
 
@@ -77,9 +79,16 @@ export function recordUsage(directory: string, prompts = false, flushIntervalMs 
 
   const tables = ["requests", "client_tokens"]
   if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'prompt_signals'").get()) tables.push("prompt_signals")
+  let lastMaintainedAt = -Infinity
   // Teleproxy runs for weeks, so the hourly cleanup rides the flush timer instead of only the first open.
-  const tidy = () => maintain(db, { name: "usage", budgets: usageBudgets(tables) })
+  const tidy = (now = Date.now()) => {
+    if (now >= lastMaintainedAt && now - lastMaintainedAt < MAINTAIN_INTERVAL_MS) return
+    maintain(db, { name: "usage", budgets: usageBudgets(tables, now), now })
+    lastMaintainedAt = now
+  }
   tidy()
+  // SQLite waits on the event loop that serves every request. A busy flush keeps its counters for the next tick instead.
+  db.exec("PRAGMA busy_timeout = 0")
 
   const requestDeltas = new Map<string, RequestDelta>()
   const tokenDeltas = new Map<string, TokenDelta>()
@@ -123,7 +132,13 @@ export function recordUsage(directory: string, prompts = false, flushIntervalMs 
     if (closed) return
     clearInterval(timer)
     try {
+      // There is no next tick, so this flush waits for another writer.
+      db.exec(`PRAGMA busy_timeout = ${CLOSE_BUSY_MS}`)
       flush()
+    } catch (error) {
+      // The low byte holds the primary code. 5 is SQLITE_BUSY: give up on these counters and let the process stop normally.
+      if (((error as { errcode: number }).errcode & 255) !== 5) throw error
+      process.stderr.write(`${JSON.stringify({ event: "usage_error", code: "SQLITE_BUSY" })}\n`)
     } finally {
       closed = true
       db.close()

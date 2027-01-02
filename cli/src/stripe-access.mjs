@@ -39,23 +39,30 @@ export function checkRegistration(registrations, name) {
   return deny("Sign-in is unverified. OAuth identity verification is unsupported: no identity-only account and mode read has been confirmed through the Everyplace gateway.", "missing-evidence")
 }
 
-function readRegistration({ profile, registration }) {
+function readConfig(profile) {
   try {
     const text = readFileSync(join(profile, "config.toml"), "utf8").replace(/^\uFEFF/, "")
-    const config = parseToml(text, { integersAsBigInt: "asNeeded" })
-    return checkRegistration(config.mcp_servers, registration)
+    return parseToml(text, { integersAsBigInt: "asNeeded" })
   } catch {
-    return deny("Couldn't read or parse config.toml in the selected Codex home.", "missing-evidence")
+    return null
   }
+}
+
+function readRegistration({ profile, registration }, configs) {
+  if (!configs.has(profile)) configs.set(profile, readConfig(profile))
+  const config = configs.get(profile)
+  if (!config) return deny("Couldn't read or parse config.toml in the selected Codex home.", "missing-evidence")
+  return checkRegistration(config.mcp_servers, registration)
 }
 
 /**
  * Checks the selected registration without exporting the listing or opening a Stripe session.
+ * `configs` holds the Codex configs one check has already read, by home.
  */
-export function verifyIdentity(binding) {
+export function verifyIdentity(binding, configs = new Map()) {
   const badBinding = checkBinding(binding)
   if (badBinding) return deny(badBinding, "missing-evidence")
-  return { ...readRegistration(binding), connection: binding.connection, permissions: PERMISSIONS }
+  return { ...readRegistration(binding, configs), connection: binding.connection, permissions: PERMISSIONS }
 }
 
 /** Two connections can’t share one Codex home registration. */
@@ -65,11 +72,12 @@ export function verifyConnections(list) {
   for (const binding of list) {
     for (const key of [`connection ${binding?.connection}`, `registration ${binding?.profile}#${binding?.registration}`]) seen.set(key, (seen.get(key) ?? 0) + 1)
   }
+  const configs = new Map()
   return list.map((binding) => {
     const { connection, profile, registration } = binding ?? {}
     if (seen.get(`connection ${connection}`) > 1) return { ...deny("Two entries name this connection.", "ambiguous"), connection, permissions: PERMISSIONS }
     if (seen.get(`registration ${profile}#${registration}`) > 1) return { ...deny("Another connection uses the same Codex home registration.", "ambiguous"), connection, permissions: PERMISSIONS }
-    return verifyIdentity(binding)
+    return verifyIdentity(binding, configs)
   })
 }
 
@@ -78,8 +86,8 @@ export function stripeAccess(args, { log }) {
   let results
   try {
     results = verifyConnections(JSON.parse(readFileSync(args[0], "utf8")))
-  } catch {
-    results = [deny("The bindings file is not JSON.", "missing-evidence")]
+  } catch (error) {
+    results = [deny(error instanceof SyntaxError ? "The bindings file is not JSON." : "The bindings file could not be read.", "missing-evidence")]
   }
   log(JSON.stringify(results, null, 2))
   return 1

@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process"
+import { execFile, spawn } from "node:child_process"
 import { ACTOR_ENV, encodeActor } from "whoacted"
 import { randomBytes, randomUUID } from "node:crypto"
 import { accessSync, constants, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
@@ -8,7 +8,13 @@ import { availableThread, route, runnerScope, threadBinding } from "./automation
 import { pairingKey } from "./files.mjs"
 
 const MAX_ACTIVE = 2
+// sync --watch waits for the claim, and a run waits for its reports. A claim that ran out lapses on the server.
+const ANSWER_MS = 10_000
 const RUN_LIMIT_MS = 2 * 60 * 60_000
+// Nobody waits after two hours, so an agent gets plenty of time to save its session before it is killed.
+const STOP_GRACE_MS = 30_000
+// What a program wrote before it ended is already in the pipe and is read in milliseconds.
+const DRAIN_MS = 2000
 const OUTPUT_LIMIT = 1024 * 1024
 
 // What a Claude Code turn that Drop's owner caused may use: the Everyplace gateway, nothing else. One
@@ -35,9 +41,9 @@ export function setWebhooks(where, config, enabled, reuse = []) {
   writeFileSync(optIn(where), JSON.stringify(settings), { mode: 0o600 })
 }
 
-export function installedRunners(env = process.env) {
+export function hasRunner(name, env = process.env) {
   const dirs = (env.PATH ?? "").split(delimiter).filter(Boolean)
-  const has = (name) => dirs.some((dir) => {
+  return dirs.some((dir) => {
     try {
       const file = join(dir, name)
       accessSync(file, constants.X_OK)
@@ -46,7 +52,36 @@ export function installedRunners(env = process.env) {
       return false
     }
   })
-  return { t3: has("t3"), claude: has("claude"), codex: has("codex") }
+}
+
+export function installedRunners(env = process.env) {
+  return { t3: hasRunner("t3", env), claude: hasRunner("claude", env), codex: hasRunner("codex", env) }
+}
+
+// Each CLI says whether it is signed in without starting a session. `--json` makes a Claude Code too old
+// for `auth status` stop at the unknown option instead of taking the words as a prompt.
+const SIGN_IN_CHECKS = {
+  claude: { args: ["auth", "status", "--json"], signedOut: /"loggedIn":\s*false/ },
+  codex: { args: ["login", "status"], signedOut: /not logged in/i },
+}
+
+/** The installed CLIs, each with whether it is signed in. A failed check cannot confirm readiness. */
+export async function signedInRunners(found, env = process.env) {
+  const names = Object.keys(SIGN_IN_CHECKS).filter(name => found[name])
+  return Object.fromEntries(await Promise.all(names.map(name => new Promise((resolve) => {
+    const { args, signedOut } = SIGN_IN_CHECKS[name]
+    const child = execFile(name, args, { env, timeout: 5000 }, (error, stdout, stderr) => resolve([name, !error && !signedOut.test(stdout + stderr)]))
+    child.stdin.on("error", () => {})
+    child.stdin.end()
+  }))))
+}
+
+/** What the workspace can know about runs on this computer. Off, it says no more than that. */
+export async function runsReport(where, config, env = process.env) {
+  if (!webhookSettings(where, config)) return { on: false, agents: {} }
+  const found = installedRunners(env)
+  if (found.t3) return { on: true, agents: { t3: true } }
+  return { on: true, agents: await signedInRunners(found, env) }
 }
 
 /** Provider instance ids are free-form in T3, so a Claude or Codex family is inferred from the name. */
@@ -73,36 +108,82 @@ export function buildPrompt({ prompt, payload, task }, nonce = randomBytes(12).t
   ].join("\n")
 }
 
-/** Runs a program without a shell. The prompt goes in on stdin, and values never reach arguments. */
-function execute(file, args, { cwd, input, env, onLine }) {
+/** The exit code of a program, once its output is read. A server it left running holds that output open: nobody waits for it, and what it still writes is thrown away, so it lives on. */
+export function ended(child) {
+  return new Promise((resolve, reject) => {
+    child.on("error", reject)
+    child.once("close", resolve)
+    child.once("exit", (code) => {
+      const drain = setTimeout(() => {
+        for (const stream of [child.stdout, child.stderr]) stream?.removeAllListeners("data").resume().unref()
+        resolve(code)
+      }, DRAIN_MS)
+      child.once("close", () => clearTimeout(drain))
+    })
+  })
+}
+
+/**
+ * Runs a program without a shell. The prompt goes in on stdin, and values never reach arguments.
+ * Returning true from onLine stops scanning both pipes, but still drains them.
+ */
+export function execute(file, args, { cwd, input, env, onLine } = {}) {
   return new Promise((resolve) => {
     const out = { stdout: "", stderr: "" }
     let timedOut = false
     const child = spawn(file, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] })
-    const timer = setTimeout(() => {
+    let timer = setTimeout(() => {
       timedOut = true
       child.kill("SIGTERM")
+      timer = setTimeout(() => child.kill("SIGKILL"), STOP_GRACE_MS)
     }, RUN_LIMIT_MS)
+    child.once("exit", () => clearTimeout(timer))
+    const flush = []
+    let buffers = onLine && { stdout: [], stderr: [] }
+    const report = (name, line) => {
+      if (onLine(name, line) === true) buffers = undefined
+    }
     const watch = (name, stream) => {
-      let pending = ""
       stream.setEncoding("utf8")
       stream.on("data", (chunk) => {
         if (out[name].length < OUTPUT_LIMIT) out[name] += chunk
-        pending += chunk
-        const lines = pending.split("\n")
-        pending = lines.pop()
-        for (const line of lines) onLine?.(name, line)
+        if (!buffers) return
+        const parts = buffers[name]
+        let start = 0
+        for (let nl = chunk.indexOf("\n"); nl !== -1; nl = chunk.indexOf("\n", start)) {
+          let line = chunk.slice(start, nl)
+          if (parts.length) {
+            parts.push(line)
+            line = parts.join("")
+            parts.length = 0
+          }
+          report(name, line)
+          if (!buffers) return
+          start = nl + 1
+        }
+        if (start < chunk.length) parts.push(start === 0 ? chunk : chunk.slice(start))
       })
-      stream.on("end", () => pending && onLine?.(name, pending))
+      if (!onLine) return
+      const finish = () => {
+        if (!buffers) return
+        const parts = buffers[name]
+        if (parts.length) report(name, parts.join(""))
+        parts.length = 0
+      }
+      stream.once("end", finish)
+      flush.push(() => {
+        stream.off("end", finish)
+        finish()
+      })
     }
     watch("stdout", child.stdout)
     watch("stderr", child.stderr)
     child.stdin.on("error", () => {})
     child.stdin.end(input)
-    child.on("error", error => resolve({ code: null, ...out, stderr: error.message, timedOut }))
-    child.on("close", (code) => {
+    ended(child).then(code => ({ code, ...out }), error => ({ code: null, ...out, stderr: error.message })).then((result) => {
       clearTimeout(timer)
-      resolve({ code, ...out, timedOut })
+      for (const finish of flush) finish()
+      resolve({ ...result, timedOut })
     })
   })
 }
@@ -118,8 +199,8 @@ async function t3Binding(thread, d, cwd, env) {
   } catch {
     return null
   }
-  if (!availableThread(view, thread) || view.projectId !== d.project || view.providerInstanceId !== d.provider ||
-    view.model !== d.model || typeof view.runtimeMode !== "string" || !view.runtimeMode) return null
+  if (!availableThread(view, thread) || view.projectId !== d.project || (d.provider && view.providerInstanceId !== d.provider) ||
+    (d.model && view.model !== d.model) || typeof view.runtimeMode !== "string" || !view.runtimeMode) return null
   return threadBinding(view)
 }
 
@@ -138,13 +219,18 @@ export const runners = {
       return result.code === 0 ? { status: "finished", sessionId: d.resume }
         : { status: "failed", sessionId: d.resume, detail: "T3 did not confirm the follow-up. Check the thread." }
     }
+    // Without a project the thread needs one of its own. Adding it again only says that it exists.
+    if (d.ownFolder) await execute("t3", ["project", "add", d.project, "--title", "Everyplace"], { env, input: "" })
     const args = ["thread", "start", d.project, "-", ...(d.provider ? ["--provider", d.provider] : []), ...(d.model ? ["--model", d.model] : []),
       ...Object.entries(d.options).flatMap(([id, value]) => ["--option", `${id}=${value}`]),
       ...(d.worktreeBase ? ["--worktree", d.worktreeBase] : []), "--title", d.title, "--wait"]
     let thread
     const found = (line) => {
       const match = /^Thread (\S+)/.exec(line)
-      if (match && !thread) started(thread = match[1])
+      if (match) {
+        started(thread = match[1])
+        return true
+      }
     }
     const result = await execute("t3", args, { cwd, input, env, onLine: (name, line) => name === "stderr" && found(line) })
     // Without a run to wait for, T3 prints just the thread id.
@@ -170,13 +256,16 @@ export const runners = {
   async codex(d, { cwd, env, started, input }) {
     let sessionId
     const onLine = (name, line) => {
-      if (name !== "stdout" || sessionId) return
+      if (name !== "stdout") return
       try {
         const event = JSON.parse(line)
-        if (event.type === "thread.started" && typeof event.thread_id === "string") started(sessionId = event.thread_id)
+        if (event.type === "thread.started" && typeof event.thread_id === "string" && event.thread_id.trim()) {
+          started(sessionId = event.thread_id)
+          return true
+        }
       } catch {}
     }
-    const result = await execute("codex", ["exec", ...(d.resume ? ["resume"] : []), "--json", ...(d.model ? ["--model", d.model] : []), ...(d.resume ? [d.resume] : []), "-"], { cwd, input, env, onLine })
+    const result = await execute("codex", ["exec", ...(d.resume ? ["resume"] : []), "--json", ...(d.ownFolder ? ["--skip-git-repo-check"] : []), ...(d.model ? ["--model", d.model] : []), ...(d.resume ? [d.resume] : []), "-"], { cwd, input, env, onLine })
     return result.code === 0
       ? { status: "finished", sessionId }
       : { status: "failed", sessionId, detail: firstLine(result.stderr) || `Codex exited with code ${result.code}.` }
@@ -194,13 +283,21 @@ export function directory(project) {
  * or with no provider the first CLI installed.
  */
 export function plan(d, found) {
+  if (d.ownFolder && d.worktreeBase) return { error: "A worktree needs a project. Choose one, or clear the worktree base." }
   if (found.t3) return { runner: "t3", cwd: undefined }
   const runner = d.provider ? providerFamily(d.provider) : ["claude", "codex"].find(name => found[name])
-  if (!d.provider && !runner) return { error: "This computer has no T3, Claude Code or Codex to start a session with." }
+  if (!d.provider && !runner) return { error: "Nothing here can start a session. Install T3, or Claude Code or Codex and sign in to it." }
   if (!runner || !found[runner]) return { error: `This computer has no way to run ${d.provider}. Install T3 or the ${runner ?? "provider"} CLI.` }
   if (d.worktreeBase || Object.keys(d.options).length) return { error: "Model options and worktrees need T3 on this computer." }
   const cwd = directory(d.project)
   return cwd ? { runner, cwd } : { error: `Without T3, the project must be a folder on this computer. ${d.project} is not.` }
+}
+
+/** Where a run without a project works: one folder kept for that, away from anyone's code. */
+function ownFolder(where) {
+  const folder = join(where.data, "tasks")
+  mkdirSync(folder, { recursive: true, mode: 0o700 })
+  return folder
 }
 
 // A full or unwritable action log must not stop a run, so its errors stay here.
@@ -212,23 +309,29 @@ function note(log, run) {
   }
 }
 
-async function runDelivery(d, { post, config, where, env, log, found, settings }) {
-  const report = body => post(config.server, "/api/device/hooks", { action: "report", id: d.id, ...body }, config.token)
+async function runDelivery(delivery, { post, config, where, env, log, found, settings, agents }) {
+  const d = { ...delivery }
+  const report = body => post(config.server, "/api/device/hooks", { action: "report", id: d.id, ...body }, config.token, undefined, AbortSignal.timeout(ANSWER_MS))
     .catch(() => log(`Couldn't report webhook ${d.webhook.name} to Everyplace.`))
   const action = note(log, () => recordAction(where.data, {
     kind: d.task ? "task_run" : "webhook_run", actor: d.task ? "schedule" : "webhook", subjectKind: "webhook", subject: d.webhook.id, outcome: "pending", detail: { delivery: d.id, name: d.webhook.name },
   }))
   const finish = (outcome, detail) => action && note(log, () => updateAction(where.data, action, { outcome, detail }))
-  const chosen = plan(d, found)
-  if (chosen.error) {
-    finish("skipped", { error: chosen.error })
-    await report({ status: "failed", detail: chosen.error })
-    return
-  }
   const refuse = async detail => {
     finish("skipped", { error: detail })
     await report({ status: "failed", detail })
   }
+  if (!d.project) {
+    try {
+      d.project = ownFolder(where)
+      d.ownFolder = true
+    } catch {
+      return refuse("Could not create the tasks folder. Check the Everyplace data directory for a conflicting file or missing write access.")
+    }
+  }
+  // Use the same readiness report that authorized the claim.
+  const chosen = plan(d, agents ?? (found.t3 || (d.provider && !d.ownFolder) ? found : await signedInRunners(found, env)))
+  if (chosen.error) return refuse(chosen.error)
   const reuse = !d.task && settings.reuse?.includes(d.webhook.id)
   if (reuse && !d.webhook.pullRequest)
     return refuse("PR reuse needs a signed, replay-protected GitHub pull request webhook pinned to this computer.")
@@ -239,7 +342,7 @@ async function runDelivery(d, { post, config, where, env, log, found, settings }
   async function dispatch(resume, binding) {
     ran = true
     // Starting is confirmed first. Without that the claim lapses and another computer would run the same request again.
-    const { recorded } = await post(config.server, "/api/device/hooks", { action: "report", id: d.id, status: "started", runner: chosen.runner }, config.token)
+    const { recorded } = await post(config.server, "/api/device/hooks", { action: "report", id: d.id, status: "started", runner: chosen.runner }, config.token, undefined, AbortSignal.timeout(ANSWER_MS))
       .catch(() => ({ recorded: false }))
     if (!recorded) {
       finish("skipped", { error: "Everyplace didn't confirm the start, so nothing ran." })
@@ -279,14 +382,14 @@ async function runDelivery(d, { post, config, where, env, log, found, settings }
 }
 
 /** Asks for waiting deliveries and starts them in the background, up to two at a time. Returns once they are started. */
-export async function takeWebhooks({ post, config, where, env = process.env, log }) {
+export async function takeWebhooks({ post, config, where, env = process.env, log, agents = undefined }) {
   const settings = webhookSettings(where, config)
   if (active >= MAX_ACTIVE || !settings) return
   const found = installedRunners(env)
-  const { deliveries } = await post(config.server, "/api/device/hooks", { action: "claim", runners: found, limit: MAX_ACTIVE - active }, config.token)
+  const { deliveries } = await post(config.server, "/api/device/hooks", { action: "claim", runners: found, limit: MAX_ACTIVE - active }, config.token, undefined, AbortSignal.timeout(ANSWER_MS))
   for (const delivery of deliveries) {
     active++
-    runDelivery(delivery, { post, config, where, env, log, found, settings })
+    runDelivery(delivery, { post, config, where, env, log, found, settings, agents })
       .catch(error => log(`Webhook ${delivery.webhook.name} failed on this computer (${error.message}).`))
       .finally(() => { active-- })
   }

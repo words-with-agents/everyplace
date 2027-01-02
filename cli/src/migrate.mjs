@@ -1,20 +1,81 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs"
-import { basename, dirname, join, relative, sep } from "node:path"
+import { createRequire } from "node:module"
+import { dirname, join, relative, sep } from "node:path"
 import { parseMcpFile } from "skillrc/definitions"
-import { isRecord, isStringList, readConfigFile, readTargetManifest, readText, withoutBom } from "skillrc/io"
-import { parse as parseToml } from "smol-toml"
-import { parseDocument } from "yaml"
+import { isRecord, isStringList, readTargetManifest, readText, withoutBom } from "skillrc/io"
 import { loadState } from "skillrc/sync"
-import { agentSkillDirs, hash, isPrivateBundleSkill, manifestFile, readLink, MAX_BODY, SKILL_NAME } from "./files.mjs"
+import { agentSkillDirs, hasDuplicateJsonKeys, hash, isPrivateBundleSkill, manifestFile, readLink, MAX_BODY, SKILL_NAME } from "./files.mjs"
 import { attachmentDigest, inspectSidecars, isAttachment, isSidecarIndex } from "./sidecars.mjs"
-import { isExecutorUrl } from "./connections.mjs"
-import { antigravityFile } from "./antigravity.mjs"
+import { antigravityServers, claudeServers, codexServers, doctorMcp } from "./doctor-mcp.mjs"
 import { locations } from "./agent-files.mjs"
 import { containsSecret, SENSITIVE_FILE } from "./redaction.mjs"
 
+export { doctorMcp }
+
+const requireHere = createRequire(import.meta.url)
+let yamlMod
+const loadYaml = () => (yamlMod ??= requireHere("yaml"))
+
 const MAX_ENTRIES = 200
 const MANIFEST = /^\.(.+)-manifest\.json$/
-const SECRET_NAME = /TOKEN|KEY|SECRET|PASSWORD|AUTH/i
+const SIMPLE_LINE = /^([A-Za-z0-9_-]+):[ \t]+(.+?)[ \t]*$/
+const COMPLEX_VALUE = /^['"|>[\]{}&*!%@`?,:-]|['"|>[\]{}#]|:(?:\s|$)/
+const NON_STRING_SCALAR = /^(?:null|true|false|~)$/i
+const NUMERIC_START = /^[+-]?[\d.]/
+
+function hasControlChar(text) {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    if ((code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) || code === 0x7f) return true
+  }
+  return false
+}
+
+/** Fast path for simple unquoted single-line YAML frontmatter; falls back to full YAML parsing on anything complex. */
+export function parseSkillFrontmatter(front) {
+  if (!front) return { valid: false, name: undefined }
+  if (!hasControlChar(front)) {
+    const seen = new Set()
+    let name
+    let description
+    let fast = true
+    const lines = front.split(/\r?\n/)
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]
+      if (!line) continue
+      const match = SIMPLE_LINE.exec(line)
+      if (!match) {
+        fast = false
+        break
+      }
+      const key = match[1]
+      const value = match[2]
+      if (seen.has(key) || NON_STRING_SCALAR.test(key) || NUMERIC_START.test(key) || COMPLEX_VALUE.test(value)) {
+        fast = false
+        break
+      }
+      seen.add(key)
+      if (key === "name" || key === "description") {
+        if (NON_STRING_SCALAR.test(value) || NUMERIC_START.test(value)) {
+          fast = false
+          break
+        }
+        if (key === "name") name = value
+        else description = value
+      }
+    }
+    if (fast) {
+      if (typeof description !== "string" || !description.trim()) return { valid: false, name: undefined }
+      return { valid: true, name }
+    }
+  }
+  const doc = loadYaml().parseDocument(front)
+  const description = doc.get("description")
+  if (doc.errors.length || typeof description !== "string" || !description.trim()) {
+    return { valid: false, name: undefined }
+  }
+  return { valid: true, name: doc.get("name") }
+}
 
 function readProfiles(file, profile) {
   const text = withoutBom(readText(file) ?? "")
@@ -26,7 +87,7 @@ function readProfiles(file, profile) {
     throw new Error(invalid)
   }
   // Reject duplicate profile keys instead of letting the last assignment win.
-  if (!isRecord(root) || parseDocument(text.replace(/\r\n?/g, "\n"), { schema: "json", logLevel: "silent" }).errors.length) {
+  if (!isRecord(root) || hasDuplicateJsonKeys(text)) {
     throw new Error(invalid)
   }
   const owners = new Map()
@@ -95,27 +156,13 @@ export function inventory({ home, store, env = {}, withSidecars = false, profile
     return skill
   }).sort((a, b) => a.name.localeCompare(b.name))
 
-  const mcp = [...claudeServers(home, show, problems), ...codexServers(locations("codex", home).mcp.files[0], problems), ...antigravityServers(home, show, problems)]
+  const isPortable = (name, server) => name in parseMcpFile({ program: "everyplace" }, JSON.stringify({ mcpServers: { [name]: server } })).servers
+  const mcp = [
+    ...claudeServers(home, show, problems, undefined, isPortable),
+    ...codexServers(locations("codex", home).mcp.files[0], problems, isPortable),
+    ...antigravityServers(home, show, problems, isPortable),
+  ]
   return { skills, mcp, problems, profile }
-}
-
-/** Count user registrations only. Never start a server or send its name, URL or credentials. */
-export function doctorMcp(home, env = {}) {
-  function count(read) {
-    const problems = []
-    try {
-      const servers = read(problems)
-      if (problems.length) return null
-      return { configured: servers.length, executor: servers.filter(server => server.executor).length }
-    } catch {
-      return null
-    }
-  }
-  return {
-    claude: count(problems => claudeServers(home, null, problems, env, false)),
-    codex: count(problems => codexServers(locations("codex", home, env).mcp.files[0], problems, false)),
-    antigravity: count(problems => antigravityServers(home, String, problems, false)),
-  }
 }
 
 function analyzeSkillDir(dir, cache) {
@@ -146,13 +193,12 @@ function analyzeSkillDir(dir, cache) {
         analysis.problems.push(`cannot inventory local files: ${error.message}`)
       }
       const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(body)?.[1]
-      const doc = parseDocument(front ?? "")
-      const description = doc.get("description")
-      if (doc.errors.length || typeof description !== "string" || !description.trim()) {
+      const parsed = parseSkillFrontmatter(front)
+      if (!parsed.valid) {
         analysis.problems.push("needs frontmatter with a name and description")
       } else {
         analysis.frontmatterValid = true
-        analysis.frontmatterName = doc.get("name")
+        analysis.frontmatterName = parsed.name
       }
       if (/<!--\s*private\b/i.test(body)) analysis.problems.push("SKILL.md is marked private")
       if (/^<{7}( |$)/m.test(body)) analysis.problems.push("has conflict markers")
@@ -191,90 +237,6 @@ function readSkill(path, name, at, state, cache) {
   if (analysis.frontmatterValid && (analysis.frontmatterName !== name || name.length > 64 || !SKILL_NAME.test(name))) {
     at.problems.push("its frontmatter name must match a lowercase folder name")
   }
-}
-
-/** User and per-project servers from the selected Claude configuration. */
-function claudeServers(home, show, problems, env, checkPortable = true) {
-  const file = locations("claude", home, env).mcp.files[0]
-  const { root, error } = readConfigFile(file, "json")
-  if (error || (root?.mcpServers !== undefined && !isRecord(root.mcpServers))) problems.push(show ? `${show(file)} could not be read` : "Claude MCP configuration could not be read")
-  if (!root) return []
-  const scopes = [["user", root.mcpServers]]
-  if (show) for (const [project, config] of Object.entries(root.projects ?? {})) scopes.push([show(project), config?.mcpServers])
-  return scopes.flatMap(([scope, servers]) =>
-    Object.entries(servers ?? {}).map(([name, server]) => describeServer("claude-code", scope, name, server, { checkPortable })),
-  )
-}
-
-function antigravityServers(home, show, problems, checkPortable = true) {
-  const file = antigravityFile(home)
-  const { root, error } = readConfigFile(file)
-  if (error || (root?.mcpServers !== undefined && !isRecord(root.mcpServers))) problems.push(`${show(file)} could not be read`)
-  if (!isRecord(root?.mcpServers)) return []
-  return Object.entries(root.mcpServers).flatMap(([name, server]) => {
-    if (!isRecord(server)) {
-      problems.push(`${show(file)} has an invalid MCP server`)
-      return []
-    }
-    const { serverUrl, disabled, ...entry } = server
-    if (serverUrl !== undefined) entry.url = serverUrl
-    const report = describeServer("antigravity", "user", name, entry, { checkPortable })
-    if (disabled) report.disabled = true
-    return [report]
-  })
-}
-
-/** Servers from Codex's config.toml, turned into the definition shape skillrc reads. */
-function codexServers(file, problems, checkPortable = true) {
-  try {
-    const text = readText(file)
-    if (text === undefined) return []
-    const { mcp_servers: servers } = parseToml(withoutBom(text), { integersAsBigInt: "asNeeded" })
-    if (servers === undefined) return []
-    if (!isRecord(servers) || servers instanceof Date) throw new Error("Expected an MCP servers table")
-    return Object.entries(servers).map(([name, table]) => {
-      if (!isRecord(table) || table instanceof Date) throw new Error("Expected an MCP server table")
-      if (table.command !== undefined) return describeServer("codex", "user", name, { command: table.command, args: table.args, env: table.env, cwd: table.cwd }, { checkPortable })
-      const headers = { ...table.http_headers }
-      for (const [key, variable] of Object.entries(table.env_http_headers ?? {})) headers[key] = `\${${variable}}`
-      if (table.bearer_token_env_var) headers.Authorization = `Bearer \${${table.bearer_token_env_var}}`
-      return describeServer("codex", "user", name, { type: "http", url: table.url, headers, headersHelper: table.http_headers_helper }, { checkPortable })
-    })
-  } catch {
-    problems.push("Codex config.toml could not be read")
-    return []
-  }
-}
-
-/** What a server needs to sign in, by kind and variable name. Never a value, a path or a full URL. */
-function describeServer(agent, scope, name, server, { checkPortable = true } = {}) {
-  const auth = []
-  const reference = (value) => /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/.exec(String(value))?.[1]
-  const out = { agent, scope, name, transport: server.command !== undefined ? "stdio" : server.type ?? "http", auth }
-  if (server.url !== undefined) {
-    try {
-      const url = new URL(server.url)
-      out.host = url.host
-      if (url.search) auth.push("URL query")
-      if (isExecutorUrl(url)) out.executor = true
-    } catch {
-      out.host = null
-    }
-  }
-  if (typeof server.command === "string" && basename(server.command) === "executor") out.executor = true
-  if (out.executor) auth.push("Executor connection")
-  for (const [key, value] of Object.entries(server.headers ?? {}))
-    auth.push(reference(value) ? `header ${key} from ${reference(value)}` : `literal header ${key}`)
-  for (const [key, value] of Object.entries(server.env ?? {}))
-    if (reference(value)) auth.push(`env ${key} from ${reference(value)}`)
-    else if (SECRET_NAME.test(key)) auth.push(`literal env ${key}`)
-  if (server.headersHelper !== undefined) auth.push("header helper")
-  if (server.oauth !== undefined) auth.push("OAuth client settings")
-  if (checkPortable) {
-    const { servers } = parseMcpFile({ program: "everyplace" }, JSON.stringify({ mcpServers: { [name]: server } }))
-    out.portable = name in servers
-  }
-  return out
 }
 
 /** The import file for Everyplace's Import dialog: the selected skills' SKILL.md text, nothing else. */

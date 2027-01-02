@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import { defineAsyncComponent } from "vue"
 import { deviceRules, modelRuleFor, type ModelRule, type ModelStatus } from "../../../shared/model-settings"
 import type { WorkspaceDetail } from "../../../shared/workspace"
 import ComputerScope from "./ComputerScope.vue"
-import ModelEditor from "./ModelEditor.vue"
 import PageHeader from "./PageHeader.vue"
+
+const ModelEditor = defineAsyncComponent(() => import("./ModelEditor.vue"))
 
 const props = defineProps<{ workspace: WorkspaceDetail; refresh: () => Promise<void> }>()
 const { groups, toggle, versions } = useModelChoices(props.workspace.id, () => props.workspace.machines)

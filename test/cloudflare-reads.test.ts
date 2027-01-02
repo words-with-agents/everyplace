@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough, Readable } from "node:stream"
-import { test, type TestContext } from "node:test"
+import { describe, test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
 import { one, value } from "./gateway-script.ts"
@@ -41,7 +41,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     output.on("data", chunk => text += chunk)
     const flags = ["--codex-home", home, ...allowed.flatMap(name => ["--allow", `cloudflare.${name}`])]
     assert.equal(await main(["gateway", ...flags], { env: { PATH: home }, input, output }), 0)
-    return text.trim().split("\n").map(line => JSON.parse(line))
+    return text.trim().split("\n").map(line => JSON.parse(line)).sort((a, b) => a.id - b.id)
   }
   const calls = () => readFileSync(join(home, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line))
   return { run, calls }
@@ -49,6 +49,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
 
 const request = (name: string, args: object) => ({ method: "tools/call", params: { name, arguments: args } })
 
+describe("cloudflare-reads", { concurrency: 6 }, () => {
 test("the gateway serves the granted reads and refuses broad queries even when allowed", async t => {
   const { run, calls } = gateway(t)
   const granted = ["whoami", "d1_list", "d1_studio"]
@@ -152,4 +153,5 @@ test("D1 outcome redaction catches camelCase and secret column names while allow
   const [clean] = await run([request("execute", one("cloudflare.d1_studio", d1Input))], ["d1_studio"])
   assert.equal(clean.result.isError, undefined)
   assert.equal(value(clean.result).structuredContent.answer.outcome.rows.length, 200)
+})
 })

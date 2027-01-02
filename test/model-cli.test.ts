@@ -7,7 +7,7 @@ import { parse } from "valibot"
 // @ts-expect-error plain JavaScript package
 import { hash } from "../cli/src/files.mjs"
 // @ts-expect-error plain JavaScript package
-import { main } from "../cli/src/main.mjs"
+import { main, paths, syncOnce } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
 import { cachedModelReport, refreshProviderModels, syncModels } from "../cli/src/models.mjs"
 import { getWorkspace, initializeWorkspaces, saveModelRule } from "../server/utils/everyplace.ts"
@@ -202,6 +202,29 @@ test("an earlier receipt is adopted only in the home with the matching catalog",
   assert.equal(readFileSync(file, "utf8"), original)
 })
 
+test("sync waits for provider probes before taking the writer and stops if unpaired", async t => {
+  const { home, source, catalog, file } = setup(t)
+  rmSync(source)
+  const env = { EVERYPLACE_TEST_HOME: home }
+  const where = paths(env)
+  const config = { server: "https://example.test", token: "token", workspaceId: "ws_test", machineId: "mc_test" }
+  mkdirSync(where.data, { recursive: true })
+  writeFileSync(where.config, JSON.stringify(config))
+  const oldPath = process.env.PATH
+  process.env.PATH = home + ":" + oldPath
+  t.after(() => { process.env.PATH = oldPath })
+  writeFileSync(join(home, "codex"), `#!/usr/bin/env node
+    if (process.argv[2] !== "debug") process.exit(1)
+    require("node:fs").unlinkSync(${JSON.stringify(where.config)})
+    require("node:fs").writeFileSync(1, JSON.stringify({ models: [${JSON.stringify(astra)}] }))
+  `, { mode: 0o700 })
+  t.mock.method(globalThis, "fetch", async () => Response.json({ revision: 1, items: [], modelRules: rules }))
+  await assert.rejects(syncOnce({ config, where, since: -1, applied: -1, env, log() {} }), /Pairing changed/)
+  assert.equal(existsSync(catalog), false)
+  assert.equal(readFileSync(file, "utf8"), original)
+  assert.equal(existsSync(join(where.data, "sync-revision.db")), false)
+})
+
 test("watch refreshes the provider behind a managed catalog and retains it offline", t => {
   const { home, sync, source, file, catalog } = setup(t)
   const bin = join(home, "bin")
@@ -213,7 +236,7 @@ test("watch refreshes the provider behind a managed catalog and retains it offli
   const hits = join(home, "calls")
   const fallback = { models: [sol] }
   const auth = join(home, ".codex/auth.json")
-  const settings = `cli_auth_credentials_store = "auto"\n${original}`
+  let settings = `cli_auth_credentials_store = "auto"\n${original}`
   const probe = (body: string) => writeFileSync(codex, `#!/usr/bin/env node
     const fs = require("node:fs")
     const print = catalog => fs.writeFileSync(1, JSON.stringify(catalog))
@@ -253,8 +276,9 @@ test("watch refreshes the provider behind a managed catalog and retains it offli
   assert.equal(readFileSync(hits, "utf8"), "xxx")
   const refreshed = readFileSync(catalog, "utf8")
   assert.deepEqual(JSON.parse(refreshed).models.map((m: typeof astra) => m.context_window), [271000, 271000, 700000])
+  settings = "# unrelated edit\n" + settings
+  writeFileSync(file, "# unrelated edit\n" + active)
   probe(`print(${JSON.stringify(fallback)})`)
-  t.mock.timers.tick(301000)
   assert.equal(sync(rules).status, "applied")
   assert.equal(sync(rules).status, "applied")
   assert.equal(readFileSync(hits, "utf8"), "xxxxx")
@@ -310,4 +334,330 @@ console.log(${JSON.stringify(JSON.stringify(fresh))})
   assert.equal(sync(rules).status, "applied")
   assert.deepEqual(JSON.parse(readFileSync(catalog, "utf8")).models.map((m: typeof astra) => m.context_window), [271000, 720000])
   assert.equal(existsSync(catalog), true)
+})
+
+test("models caches --bundled output by codex binary stat and invalidates when the binary changes", async t => {
+  const { home, store, source, catalog } = setup(t)
+  const data = join(home, "data")
+  const bin = join(home, "bin")
+  mkdirSync(bin)
+  const codex = join(bin, "codex")
+  const logFile = join(home, "codex-calls.log")
+  const bundledV1 = { models: [sol] }
+  const bundledV2 = { models: [sol, luna] }
+  const liveV1 = { models: [astra, { ...sol, context_window: 680000 }] }
+  const writeCodex = (bundled: object, live: object) => writeFileSync(codex, `#!/usr/bin/env node
+const fs = require("node:fs")
+const isBundled = process.argv.includes("--bundled")
+fs.appendFileSync(${JSON.stringify(logFile)}, isBundled ? "B" : "L")
+fs.writeFileSync(1, JSON.stringify(isBundled ? ${JSON.stringify(bundled)} : ${JSON.stringify(live)}))
+`, { mode: 0o755 })
+  writeCodex(bundledV1, liveV1)
+  const originalPath = process.env.PATH
+  process.env.PATH = `${bin}:${originalPath ?? ""}`
+  t.after(() => { process.env.PATH = originalPath })
+
+  const where = { home, store, data, agentEnv: {} }
+  const cacheFile = join(data, "codex-bundled-cache.json")
+  const old = new Date(Date.now() - 600_000)
+  utimesSync(source, old, old)
+
+  // First stale refresh misses --bundled cache -> runs live ("L") then --bundled ("B") and writes cache.
+  await refreshProviderModels(where, rules)
+  assert.equal(readFileSync(logFile, "utf8"), "LB")
+  assert.equal(existsSync(cacheFile), true)
+  assert.equal(syncModels(where, rules).status, "applied")
+  assert.deepEqual(JSON.parse(readFileSync(catalog, "utf8")).models.map((m: typeof astra) => m.context_window), [271000, 680000])
+
+  // Second stale refresh with the SAME codex binary hits the --bundled cache -> runs ONLY live ("L"), zero --bundled spawn!
+  const snapshot = join(store, `codex-provider-${hash(catalog)}.json`)
+  writeFileSync(snapshot, JSON.stringify({ configHash: hash(original), checkedAt: Date.now() - 600_000, models: [astra, sol] }))
+  await refreshProviderModels(where, rules)
+  assert.equal(readFileSync(logFile, "utf8"), "LBL")
+
+  // Corrupt cache falls back cleanly to spawning --bundled.
+  writeFileSync(cacheFile, "{corrupt")
+  writeFileSync(snapshot, JSON.stringify({ configHash: hash(original), checkedAt: Date.now() - 600_000, models: [astra, sol] }))
+  await refreshProviderModels(where, rules)
+  assert.equal(readFileSync(logFile, "utf8"), "LBLLB")
+
+  // Updating the codex binary invalidates the cache immediately -> re-runs --bundled ("LB").
+  writeCodex(bundledV2, { models: [astra, { ...sol, context_window: 740000 }] })
+  writeFileSync(snapshot, JSON.stringify({ configHash: hash(original), checkedAt: Date.now() - 600_000, models: [astra, sol] }))
+  await refreshProviderModels(where, rules)
+  assert.equal(readFileSync(logFile, "utf8"), "LBLLBLB")
+  assert.equal(syncModels(where, rules).status, "applied")
+  assert.deepEqual(JSON.parse(readFileSync(catalog, "utf8")).models.map((m: typeof astra) => m.context_window), [271000, 740000])
+})
+
+function countingCodex(t: TestContext, home: string, models: object[], body = "") {
+  const bin = join(home, "bin")
+  const hits = join(home, "hits")
+  mkdirSync(bin)
+  writeFileSync(hits, "")
+  writeFileSync(join(bin, "codex"), `#!/usr/bin/env node
+const fs = require("node:fs")
+fs.appendFileSync(${JSON.stringify(hits)}, "x")
+${body}
+const catalog = ${JSON.stringify(JSON.stringify({ models }))}
+fs.writeFileSync(process.env.CODEX_HOME + "/models_cache.json", catalog)
+fs.writeFileSync(1, catalog)
+`, { mode: 0o755 })
+  const originalPath = process.env.PATH
+  process.env.PATH = `${bin}:${originalPath ?? ""}`
+  t.after(() => { process.env.PATH = originalPath })
+  return () => readFileSync(hits, "utf8").length
+}
+
+test("a locally edited catalog never starts Codex until its ownership is restored", async t => {
+  const { home, store, source, catalog, file, sync } = setup(t)
+  const spawns = countingCodex(t, home, [astra, { ...sol, context_window: 650000 }])
+  const where = { home, store, agentEnv: {} }
+  const receipt = join(store, `codex-models-${hash(catalog)}.json`)
+  assert.equal(sync(rules).status, "applied")
+  const owned = readFileSync(catalog, "utf8")
+  const config = readFileSync(file, "utf8")
+  const old = new Date(Date.now() - 600_000)
+  utimesSync(source, old, old)
+
+  writeFileSync(file, original)
+  const detached = await refreshProviderModels(where, rules)
+  assert.equal(syncModels(where, rules, detached).status, "conflict")
+  assert.equal(spawns(), 0)
+  writeFileSync(file, config)
+
+  writeFileSync(catalog, `${owned} `)
+  for (let i = 0; i < 2; i++) {
+    const prefetched = await refreshProviderModels(where, rules)
+    assert.deepEqual(syncModels(where, rules, prefetched), { status: "conflict", models: [] })
+  }
+  assert.equal(spawns(), 0)
+  assert.equal(readFileSync(catalog, "utf8"), `${owned} `)
+  assert.equal(readFileSync(file, "utf8"), config)
+  assert.equal(readFileSync(receipt, "utf8"), hash(owned))
+
+  rmSync(catalog)
+  const missing = await refreshProviderModels(where, rules)
+  assert.equal(syncModels(where, rules, missing).status, "conflict")
+  assert.equal(spawns(), 0)
+
+  rmSync(receipt)
+  const dangling = await refreshProviderModels(where, rules)
+  assert.equal(syncModels(where, rules, dangling).status, "conflict")
+  assert.equal(spawns(), 0)
+
+  writeFileSync(receipt, hash(owned))
+  writeFileSync(catalog, owned)
+  const prefetched = await refreshProviderModels(where, rules)
+  assert.deepEqual(prefetched, { refreshed: true })
+  assert.equal(syncModels(where, rules, prefetched).status, "applied")
+  assert.equal(spawns(), 1)
+  const updated = readFileSync(catalog, "utf8")
+  assert.deepEqual(JSON.parse(updated).models.map((m: typeof astra) => m.context_window), [271000, 650000])
+  assert.equal(readFileSync(receipt, "utf8"), hash(updated))
+})
+
+test("a catalog edited while Codex runs stays untouched", async t => {
+  const { home, store, source, catalog, sync } = setup(t)
+  const where = { home, store, agentEnv: {} }
+  const spawns = countingCodex(t, home, [astra, { ...sol, context_window: 650000 }], `fs.appendFileSync(${JSON.stringify(catalog)}, " ")`)
+  assert.equal(sync(rules).status, "applied")
+  const owned = readFileSync(catalog, "utf8")
+  const old = new Date(Date.now() - 600_000)
+  utimesSync(source, old, old)
+
+  const prefetched = await refreshProviderModels(where, rules)
+  assert.deepEqual(prefetched, { refreshed: true })
+  assert.equal(syncModels(where, rules, prefetched).status, "conflict")
+  assert.equal(readFileSync(catalog, "utf8"), `${owned} `)
+  assert.equal(spawns(), 1)
+
+  // Without a prefetch, Codex runs under the lock and the edit lands between the check and the write.
+  writeFileSync(catalog, owned)
+  rmSync(join(store, `codex-provider-${hash(catalog)}.json`))
+  assert.equal(sync(rules).status, "conflict")
+  assert.equal(readFileSync(catalog, "utf8"), `${owned} `)
+  assert.equal(spawns(), 2)
+})
+
+test("a provider switch after a native cache hit forces a probe", async t => {
+  const { home, file, sync } = setup(t)
+  const spawns = countingCodex(t, home, [astra])
+  assert.equal(sync(rules).status, "applied")
+  assert.equal(spawns(), 0)
+  writeFileSync(file, `model_provider = "other"\n${readFileSync(file, "utf8")}`)
+  assert.equal(sync(rules).status, "applied")
+  assert.equal(spawns(), 1)
+})
+
+test("a failed provider switch detaches the old owned catalog", async t => {
+  const { home, file, store, sync, catalog } = setup(t)
+  const spawns = countingCodex(t, home, [], "process.exit(1)")
+  assert.equal(sync(rules).status, "applied")
+  writeFileSync(file, `model_provider = "other"\n${readFileSync(file, "utf8")}`)
+  const prefetched = await refreshProviderModels({ home, store }, rules)
+  assert.equal(syncModels({ home, store }, rules, prefetched).status, "unavailable")
+  assert.equal(spawns(), 1)
+  assert.equal(readFileSync(file, "utf8"), `model_provider = "other"\n${original}`)
+  assert.equal(existsSync(catalog), false)
+})
+
+test("a failed retry after a provider switch during a stale native probe ignores old models", async t => {
+  const { home, file, store, source, catalog, sync } = setup(t)
+  utimesSync(source, 1, 1)
+  const spawns = countingCodex(t, home, [], `
+fs.writeFileSync(${JSON.stringify(file)}, ${JSON.stringify('model_provider = "other"\n' + original)})
+process.exit(1)
+`)
+  await refreshProviderModels({ home, store }, rules)
+  assert.equal(sync(rules).status, "unavailable")
+  assert.equal(existsSync(catalog), false)
+  assert.equal(spawns(), 2)
+})
+
+for (const native of ["missing", "older"]) {
+  test(`an offline upgrade can reuse a legacy snapshot when the native cache is ${native}`, t => {
+    const { home, file, store, sync, catalog, source } = setup(t)
+    countingCodex(t, home, [], "process.exit(1)")
+    if (native === "missing") rmSync(source)
+    else {
+      writeFileSync(source, JSON.stringify({ models: [sol] }))
+      utimesSync(source, 1, 1)
+    }
+    mkdirSync(store)
+    const snapshot = join(store, `codex-provider-${hash(catalog)}.json`)
+    writeFileSync(snapshot, JSON.stringify({ checkedAt: Math.ceil(statSync(file).mtimeMs), models: [astra] }))
+    assert.equal(sync(rules).status, "applied")
+    assert.equal(JSON.parse(readFileSync(snapshot, "utf8")).configHash, hash(original))
+  })
+}
+
+test("a provider switch retries a failed prefetch with an unchanged cache", async t => {
+  const { home, store, source, file } = setup(t)
+  const where = { home, store }
+  const spawns = countingCodex(t, home, [astra], `
+if (!fs.readFileSync(process.env.CODEX_HOME + "/config.toml", "utf8").includes("model_provider")) process.exit(1)
+`)
+  rmSync(source)
+  const prefetched = await refreshProviderModels(where, rules)
+  assert.equal(prefetched?.probeFailed, true)
+  writeFileSync(file, `model_provider = "other"\n${original}`)
+  assert.equal(syncModels(where, rules, prefetched).status, "applied")
+  assert.equal(spawns(), 2)
+})
+
+test("a provider switch after prefetch forces a new probe under the lock", async t => {
+  const { home, store, source, file } = setup(t)
+  const where = { home, store, agentEnv: {} }
+  const spawns = countingCodex(t, home, [astra, luna])
+  rmSync(source)
+  const prefetched = await refreshProviderModels(where, rules)
+  assert.deepEqual(prefetched, { refreshed: true })
+  writeFileSync(source, JSON.stringify({ models: [sol] }))
+  writeFileSync(file, `model_provider = "other"\n${original}`)
+  assert.equal(syncModels(where, rules, prefetched).status, "applied")
+  assert.equal(spawns(), 2)
+  await refreshProviderModels(where, rules)
+  assert.equal(spawns(), 2)
+})
+
+for (const mode of ["synchronous", "asynchronous"]) {
+  test(`a provider switch during a ${mode} probe forces a new probe`, async t => {
+    const { home, store, source, file, sync } = setup(t)
+    const spawns = countingCodex(t, home, [astra, luna], `
+const file = ${JSON.stringify(file)}
+const config = fs.readFileSync(file, "utf8")
+if (!config.includes("model_provider")) fs.writeFileSync(file, 'model_provider = "other"\\n' + config)
+`)
+    assert.equal(sync(rules).status, "applied")
+    rmSync(source)
+    if (mode === "synchronous") assert.equal(sync(rules).status, "conflict")
+    else await refreshProviderModels({ home, store }, rules)
+    assert.equal(spawns(), 1)
+    assert.equal(sync(rules).status, "applied")
+    assert.equal(spawns(), 2)
+  })
+}
+
+test("detaching the catalog during a synchronous probe prevents replacement", t => {
+  const { home, store, source, catalog, file, sync } = setup(t)
+  countingCodex(t, home, [astra, luna], `fs.writeFileSync(${JSON.stringify(file)}, "")`)
+  assert.equal(sync(rules).status, "applied")
+  const owned = readFileSync(catalog, "utf8")
+  rmSync(source)
+  assert.equal(sync(rules).status, "conflict")
+  assert.equal(readFileSync(file, "utf8"), "")
+  assert.equal(readFileSync(catalog, "utf8"), owned)
+  assert.equal(readFileSync(join(store, `codex-models-${hash(catalog)}.json`), "utf8"), hash(owned))
+})
+
+for (const [outcome, models] of [["unchanged", [astra, sol]], ["removed", [sol]]] as const) {
+  test(`an edit during a synchronous probe survives when the catalog would be ${outcome}`, t => {
+    const { home, store, source, catalog, file, sync } = setup(t)
+    countingCodex(t, home, [...models], `fs.appendFileSync(${JSON.stringify(catalog)}, " ")`)
+    assert.equal(sync(rules).status, "applied")
+    const owned = readFileSync(catalog, "utf8")
+    const config = readFileSync(file, "utf8")
+    rmSync(source)
+    assert.equal(sync(rules).status, "conflict")
+    assert.equal(readFileSync(catalog, "utf8"), `${owned} `)
+    assert.equal(readFileSync(file, "utf8"), config)
+    assert.equal(readFileSync(join(store, `codex-models-${hash(catalog)}.json`), "utf8"), hash(owned))
+  })
+}
+
+test("a future fetched_at cannot keep a stale provider snapshot fresh", async t => {
+  const { home, store, source, catalog } = setup(t)
+  const spawns = countingCodex(t, home, [astra, sol])
+  rmSync(source)
+  mkdirSync(store)
+  const snapshot = join(store, `codex-provider-${hash(catalog)}.json`)
+  writeFileSync(snapshot, JSON.stringify({
+    configHash: hash(original),
+    checkedAt: Date.now() - 600_000,
+    fetched_at: new Date(Date.now() + 600_000).toISOString(),
+    models: [sol],
+  }))
+  assert.deepEqual(await refreshProviderModels({ home, store, agentEnv: {} }, rules), { refreshed: true })
+  assert.equal(spawns(), 1)
+})
+
+test("invalid snapshot fields cannot hide a valid native catalog", t => {
+  const { store, catalog, sync } = setup(t)
+  mkdirSync(store)
+  const snapshot = join(store, `codex-provider-${hash(catalog)}.json`)
+  for (const saved of [
+    { checkedAt: Date.now() + 1000, models: [{}] },
+    { checkedAt: Date.now() + 600_000, models: [sol] },
+    { models: [sol] },
+  ]) {
+    writeFileSync(snapshot, JSON.stringify({ configHash: hash(original), ...saved }))
+    assert.equal(sync(rules).status, "applied")
+  }
+})
+
+test("a corrupt provider snapshot counts as absent, and an unreadable one is still reported", async t => {
+  const broken = setup(t)
+  const healthy = setup(t)
+  const snapshot = join(broken.store, `codex-provider-${hash(broken.catalog)}.json`)
+  mkdirSync(broken.store)
+  writeFileSync(snapshot, '{"checkedAt":1,"models":[')
+  const report = broken.sync(rules)
+  assert.equal(report.status, "applied")
+  assert.deepEqual(report, healthy.sync(rules))
+  assert.equal(readFileSync(broken.catalog, "utf8"), readFileSync(healthy.catalog, "utf8"))
+  assert.equal(readFileSync(broken.file, "utf8").replaceAll(broken.home, healthy.home), readFileSync(healthy.file, "utf8"))
+  const receipt = ({ store, catalog }: typeof broken) => readFileSync(join(store, `codex-models-${hash(catalog)}.json`), "utf8")
+  assert.equal(receipt(broken), receipt(healthy))
+
+  // Without a native catalog, the next refresh replaces the corrupt snapshot.
+  const spawns = countingCodex(t, broken.home, [astra, sol])
+  rmSync(broken.source)
+  assert.deepEqual(await refreshProviderModels({ home: broken.home, store: broken.store, agentEnv: {} }, rules), { refreshed: true })
+  assert.equal(spawns(), 1)
+  assert.deepEqual(JSON.parse(readFileSync(snapshot, "utf8")).models, [astra, sol])
+
+  rmSync(snapshot)
+  mkdirSync(snapshot)
+  assert.deepEqual(broken.sync(rules), { status: "unavailable", models: [] })
 })

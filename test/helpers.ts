@@ -1,17 +1,21 @@
 import { readdirSync, readFileSync } from "node:fs"
 import { createServer } from "node:http"
-import { DatabaseSync } from "node:sqlite"
+import { DatabaseSync, type SQLInputValue } from "node:sqlite"
 import { eq } from "drizzle-orm"
+import * as v from "valibot"
 import * as everyplaceSchema from "../server/databases/default/everyplace.ts"
 import { everyplaceMachines } from "../server/databases/default/everyplace.ts"
 import { type OrganizationAuth, organizationPlugin } from "../server/utils/organization-plugin.ts"
+import { drizzle as drizzleD1 } from "drizzle-orm/d1"
 import { drizzle } from "drizzle-orm/node-sqlite"
 import { betterAuth } from "better-auth"
 import { makeSignature } from "better-auth/crypto"
 import { drizzleAdapter } from "better-auth/adapters/drizzle"
-import { authSchema, deviceCode } from "../server/databases/default/auth.ts"
+import { authSchema, deviceCode, user } from "../server/databases/default/auth.ts"
 import { apiKeys, type MachineKeys } from "../server/utils/machine-keys.ts"
-import { claimDeliveries, reportDelivery } from "../server/utils/webhooks.ts"
+import { BundlePeer, BundleTicket, PairBody, SyncBody } from "../server/utils/everyplace-schemas.ts"
+import { skillLibrary } from "../server/utils/skill-library.ts"
+import { claimDeliveries, DeviceHooksBody, reportDelivery } from "../server/utils/webhooks.ts"
 import { restrictToSkills, issueBundleTicket, verifyBundlePeer, bindDevice, claimDevice, createWorkspace, initializeWorkspaces, deleteMachine, deviceSync, machineFromToken, type Db } from "../server/utils/everyplace.ts"
 
 /** A fresh SQLite database with all application migrations applied, using the same Drizzle schema as D1. */
@@ -19,6 +23,79 @@ export function testDb(logger?: { logQuery(query: string, params: unknown[]): vo
   const { db, migrate } = seededDb()
   migrate()
   return logger ? drizzle({ client: db.$client, logger }) : db
+}
+
+/** The same database behind the D1 driver of production, which can run several statements as one. `before` runs ahead of each request to it. */
+export function testD1(before = async () => {}) {
+  const sqlite = testDb().$client as DatabaseSync
+  const prepare = (query: string, params: SQLInputValue[] = []) => ({
+    bind: (...values: SQLInputValue[]) => prepare(query, values),
+    rows: () => ({ results: sqlite.prepare(query).all(...params) }),
+    all: async () => {
+      await before()
+      return { results: sqlite.prepare(query).all(...params) }
+    },
+    run: async () => {
+      await before()
+      return { results: [], meta: { changes: Number(sqlite.prepare(query).run(...params).changes) } }
+    },
+    raw: async () => {
+      await before()
+      const statement = sqlite.prepare(query)
+      statement.setReturnArrays(true)
+      return statement.all(...params)
+    },
+  })
+  const batch = async (statements: ReturnType<typeof prepare>[]) => {
+    await before()
+    sqlite.exec("BEGIN")
+    try {
+      const results = statements.map(statement => statement.rows())
+      sqlite.exec("COMMIT")
+      return results
+    } catch (error) {
+      sqlite.exec("ROLLBACK")
+      throw error
+    }
+  }
+  return { db: drizzleD1({ prepare, batch } as unknown as Parameters<typeof drizzleD1>[0]) as Db, sqlite }
+}
+
+/** Production's D1 driver with its trips, the bytes it returned and the bytes it was sent. `before` runs ahead of each trip. */
+export async function measuredD1() {
+  const seen = { trips: 0, read: 0, sent: 0, statements: [] as string[], before: undefined as ((trip: number) => unknown) | undefined }
+  const { db, sqlite } = testD1(async () => {
+    seen.trips++
+    await seen.before?.(seen.trips)
+  })
+  const prepare = sqlite.prepare.bind(sqlite)
+  sqlite.prepare = (query: string) => {
+    const statement = prepare(query)
+    const all = statement.all.bind(statement) as (...params: SQLInputValue[]) => Record<string, unknown>[]
+    statement.all = ((...params: SQLInputValue[]) => {
+      const rows = all(...params)
+      seen.statements.push(query)
+      seen.read += JSON.stringify(rows).length
+      seen.sent += params.reduce<number>((sum, value) => sum + String(value).length, 0)
+      return rows
+    }) as typeof statement.all
+    return statement
+  }
+  const track = async <T>(run: () => T, before = (_trip: number): unknown => undefined) => {
+    Object.assign(seen, { trips: 0, read: 0, sent: 0, statements: [], before })
+    try {
+      return { result: await run(), ...seen, statements: [...seen.statements] }
+    } finally {
+      seen.before = undefined
+    }
+  }
+  const account = async (id: string) => {
+    const email = `${id}@example.test`
+    await db.insert(user).values({ id, name: id, email, emailVerified: true })
+    const { id: workspace } = await createWorkspace(db, id, "Work")
+    return { id, workspace, library: await skillLibrary(db, id, workspace, { email, emailVerified: true }) }
+  }
+  return { db, sqlite, track, account, prepare }
 }
 
 /** A database with the migrations before `migration` applied; `migrate()` applies the rest, as a deploy does. */
@@ -124,46 +201,57 @@ export function pairingRoutes(db: Db) {
   }
 }
 
-/** Serves the device routes over HTTP, so the CLI talks to the real logic. */
 export const TEST_SECRET = "test-server-secret"
 
+// What each route validates in production, so a CLI test fails when the CLI sends something the server refuses.
+const deviceBodies: Record<string, v.GenericSchema> = {
+  "/api/device/pair": PairBody, "/api/device/sync": SyncBody, "/api/device/hooks": DeviceHooksBody,
+  "/api/device/bundle-peer": BundlePeer, "/api/device/bundle-ticket": BundleTicket,
+}
+
+/** Serves the device routes over HTTP, so the CLI talks to the real logic. */
 export async function deviceServer(db: Db) {
   const pairing = pairingRoutes(db)
   const server = createServer(async (req, res) => {
     let body = ""
     for await (const chunk of req) body += chunk
     try {
-      const input = JSON.parse(body)
+      const parsed = v.safeParse(deviceBodies[req.url!] ?? v.any(), JSON.parse(body))
+      if (!parsed.success) {
+        res.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ message: v.summarize(parsed.issues) }))
+        return
+      }
+      const input = parsed.output as any
       if (req.url === "/api/device/skills-only") {
-        const machine = await machineFromToken(db, testKeys(db), req.headers.authorization)
+        const machine = await machineFromToken(db, req.headers.authorization)
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(await restrictToSkills(db, machine.id)))
         return
       }
       if (req.url === "/api/device/unpair") {
-        const machine = await machineFromToken(db, testKeys(db), req.headers.authorization)
+        const machine = await machineFromToken(db, req.headers.authorization)
         await deleteMachine(db, eq(everyplaceMachines.id, machine.id), `machine:${machine.id}`)
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true }))
         return
       }
       if (req.url === "/api/device/hooks") {
-        const machine = await machineFromToken(db, testKeys(db), req.headers.authorization)
+        const machine = await machineFromToken(db, req.headers.authorization)
         const result = input.action === "claim" ? await claimDeliveries(db, machine, input.runners, Date.now(), input.limit) : await reportDelivery(db, machine, input)
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(result))
         return
       }
       if (req.url === "/api/device/bundle-peer") {
-        const source = await machineFromToken(db, testKeys(db), req.headers.authorization)
+        const source = await machineFromToken(db, req.headers.authorization)
         const verified = await verifyBundlePeer(db, source, input, TEST_SECRET)
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(verified))
         return
       }
       if (req.url === "/api/device/bundle-ticket") {
-        const ticket = await issueBundleTicket(db, await machineFromToken(db, testKeys(db), req.headers.authorization), input, TEST_SECRET)
+        const ticket = await issueBundleTicket(db, await machineFromToken(db, req.headers.authorization), input, TEST_SECRET)
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(ticket))
         return
       }
       const result = await pairing.route(new URL(req.url!, `http://${req.headers.host}`), input)
-        ?? await deviceSync(db, await machineFromToken(db, testKeys(db), req.headers.authorization), input)
+        ?? await deviceSync(db, await machineFromToken(db, req.headers.authorization), input)
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(result))
     } catch (error: any) {
       res.writeHead(error.status ?? 500, { "content-type": "application/json" }).end(JSON.stringify({ message: error.message }))

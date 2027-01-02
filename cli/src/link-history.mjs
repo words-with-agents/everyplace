@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs"
 import { FleetlinkError } from "fleetlink"
-import { clampLimit, openHistory, readEvents, readHistory } from "./teleproxy-history.mjs"
+import { clampLimit, openHistory, readEvents, readHistory, readSeries } from "./teleproxy-history.mjs"
 import { actionCursor } from "./actions.mjs"
 import { localActions } from "./actions-local.mjs"
 
@@ -61,6 +61,13 @@ export const readers = {
       after: number(after, "after"), afterAccount: accountId(afterAccount, "afterAccount"),
     }, row => ({ after: row.at, afterAccount: row.account }))
   },
+  // One row per account with its weekly and credit-limit readings, so a week of every account fits in one answer.
+  "teleproxy.series"({ resolution, from, to, afterAccount }, { where }) {
+    if (resolution !== "hour" && resolution !== "day") throw invalid("resolution must be hour or day.")
+    return quotaPage(where.data, readSeries, {
+      resolution, from: number(from, "from"), to: number(to, "to"), afterAccount: accountId(afterAccount, "afterAccount"),
+    }, row => ({ afterAccount: row.account }))
+  },
   "teleproxy.events"({ account, limit, before, beforeId }, { where }) {
     return quotaPage(where.data, readEvents, {
       account, limit, before: number(before, "before"), beforeId: number(beforeId, "beforeId"),
@@ -90,6 +97,13 @@ export function capResult({ cursorFor, ...result }) {
       out.nextCursor = cursorFor(kept.at(-1))
     }
     return out
+  }
+  // If the prefix alone is too large, skip the halvings that would still include it.
+  const sample = 8
+  if (kept.length > sample && Buffer.byteLength(JSON.stringify(kept.slice(0, sample))) > MAX_BYTES) {
+    let count = kept.length
+    while (count >= sample) count = Math.floor(count / 2)
+    kept = kept.slice(0, count)
   }
   let out = page()
   while (Buffer.byteLength(JSON.stringify(out)) > MAX_BYTES) {

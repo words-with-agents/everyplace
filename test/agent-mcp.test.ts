@@ -9,9 +9,9 @@ import { saveUsage, setAgentUsageAccess } from "../server/utils/usage.ts"
 import { saveWorkflows } from "../server/utils/workflows.ts"
 import { saveLimitations, workspaceLimitations } from "../server/utils/limitations.ts"
 import { agentMcp, type BuiltInSkill } from "../server/utils/agent-mcp.ts"
-import { getWorkspace, listWorkspaces, createWorkspace, deviceSync, machineFromToken, saveItem, setPrimary } from "../server/utils/everyplace.ts"
+import { getWorkspace, listWorkspaces, createWorkspace, deviceSync, machineFromToken, saveItem, setPrimary, updateMachine } from "../server/utils/everyplace.ts"
 import { skillLibrary, skillLog } from "../server/utils/skill-library.ts"
-import { testDb, testKeys, pairComputer } from "./helpers.ts"
+import { testDb, pairComputer } from "./helpers.ts"
 
 function client(db = testDb(), id = "owner", productAdmins = "", builtInSkills: BuiltInSkill[] = []) {
   const handler = defineHandler(agentMcp(db, { user: { id }, scopes: [], clientId: "test", clientName: "test" }, productAdmins, builtInSkills))
@@ -66,14 +66,14 @@ test("MCP lists every tool and still validates rules JSON Schema cannot express"
   const connections = byName.list_connections
   assert.deepEqual(Object.keys(byName).sort(), [
     "create_skill", "get_actions", "get_agent_settings", "get_doctor", "get_my_limitations", "get_skill", "get_skill_proposal_base", "get_tool_friction", "get_usage", "get_workflows", "list_computers", "list_connections",
-    "list_history", "list_workspaces", "propose_skill", "report_limitation", "run_doctor", "search_skills", "set_agent_setting", "set_computer_icon", "set_workspace_logo", "update_instruction", "update_skill",
+    "list_history", "list_workspaces", "propose_skill", "report_limitation", "run_doctor", "search_skills", "set_agent_setting", "set_computer_icon", "set_computer_use", "set_history_retention", "set_workspace_logo", "update_instruction", "update_skill",
   ])
   assert.ok(byName.get_usage.inputSchema.properties.day)
   assert.ok(byName.propose_skill.inputSchema.properties.files)
   assert.equal(connections.annotations.readOnlyHint, true)
   for (const name of ["get_actions", "get_doctor", "get_my_limitations", "list_computers", "list_history", "list_connections", "search_skills", "get_skill", "get_skill_proposal_base", "get_usage", "get_workflows", "get_tool_friction"])
     assert.ok(!byName[name].inputSchema.required?.includes("id"))
-  for (const name of ["create_skill", "update_skill", "update_instruction", "set_agent_setting", "get_agent_settings", "propose_skill", "run_doctor", "report_limitation"])
+  for (const name of ["create_skill", "update_skill", "update_instruction", "set_agent_setting", "set_history_retention", "get_agent_settings", "propose_skill", "run_doctor", "report_limitation"])
     assert.ok(byName[name].inputSchema.required.includes("id"))
   const invalidDate = await rpc("tools/call", { name: "get_usage", arguments: { id: "ws_test", day: "2026-02-30" } })
   assert.equal(invalidDate.isError, true)
@@ -259,7 +259,7 @@ test("an agent with publish access edits an instruction and single settings, and
   }
   await setAgentAccess(db, "owner", id, "read")
   const rule = { id, itemId: note.id, version: 1, body: "Batch reads and commands." }
-  assert.doesNotMatch(JSON.stringify((await rpc("tools/list")).tools), /update_instruction|agent_setting/)
+  assert.doesNotMatch(JSON.stringify((await rpc("tools/list")).tools), /update_instruction|agent_setting|set_history_retention/)
   await setAgentAccess(db, "owner", id, "publish")
 
   assert.deepEqual(JSON.parse((await call("update_instruction", rule)).text), { id: note.id, name: "fleet.md", version: 2 })
@@ -296,6 +296,14 @@ test("an agent with publish access edits an instruction and single settings, and
   profiles.laptop.codex.model_auto_compact_token_limit = 120000
   profiles.laptop.claude.env.CLAUDE_CODE_SUBAGENT_MODEL = "claude-opus-5-5"
   assert.equal((await read()).body, JSON.stringify(profiles, null, 2) + "\n")
+  const keep = (days: number, confirm = true) => call("set_history_retention", { id, days, confirm })
+  for (const days of [0, 29, 30.5, 3651]) assert.equal((await keep(days)).isError, true)
+  assert.equal((await keep(365, false)).isError, true)
+  assert.equal(JSON.parse((await keep(365)).text).version, 4)
+  assert.equal(JSON.parse((await keep(365)).text).version, 4)
+  assert.match((await keep(184)).text, /can only increase/)
+  assert.equal(JSON.parse((await keep(730)).text).from, 365)
+  assert.deepEqual(JSON.parse((await read()).body), { ...profiles, _historyDays: 730 })
   await assert.rejects(client(db, "other")("tools/call", { name: "set_agent_setting", arguments: { id, profile: "laptop", agent: "codex", key: "model", value: "x" } }), /Unknown tool/)
 })
 
@@ -304,10 +312,14 @@ test("list_computers shows each computer's setup only to agents with access", as
   const { id } = await createWorkspace(db, "owner", "First")
   const pair = async (name: string, skillsOnly = false) => {
     const { token } = await pairComputer(db, "owner", id, name, skillsOnly)
-    return machineFromToken(db, testKeys(db), `Bearer ${token}`)
+    return machineFromToken(db, `Bearer ${token}`)
   }
   const current = await pair("current", true)
   const older = await pair("older")
+  const instructions = async () => (await client(db)("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } })).instructions
+  const cua = { preference: "available", instructions: "Use the work profile" } as const
+  await updateMachine(db, "owner", id, older.id, { cua })
+  assert.doesNotMatch(await instructions(), /list_computers/)
   const setup = { skills: { claude: { everyplace: 4, elsewhere: 0 } }, routing: { claude: "teleproxy" as const, codex: "remote-proxy" as const } }
   await deviceSync(db, current, { applied: 0, since: 0, setup })
   await deviceSync(db, older, { applied: 0, since: 0 })
@@ -316,13 +328,48 @@ test("list_computers shows each computer's setup only to agents with access", as
   assert.equal((await call()).content[0].text, "[]")
   await setAgentAccess(db, "owner", id, "read")
   assert.equal((await call("other")).content[0].text, "[]")
+  assert.match(await instructions(), /desktop app.*call list_computers/)
+  assert.doesNotMatch(await instructions(), /Use the work profile/)
   const implicit = await client(db)("tools/call", { name: "list_computers", arguments: {} })
   assert.equal(implicit.content[0].text, (await call()).content[0].text)
   const computers = JSON.parse(implicit.content[0].text)
   assert.deepEqual(computers.map(({ lastSeen, ...rest }: { lastSeen: string }) => (assert.ok(Date.parse(lastSeen)), rest)), [
     { id: current.id, name: "current", skillsOnly: true, setup, online: true, primary: true },
-    { id: older.id, name: "older", skillsOnly: false, setup: null, online: true, primary: false },
+    { id: older.id, name: "older", skillsOnly: false, setup: null, online: true, primary: false, cua },
   ])
+  await updateMachine(db, "owner", id, older.id, { cua: null })
+  assert.doesNotMatch(await instructions(), /list_computers/)
+  assert.ok(!("cua" in JSON.parse((await call()).content[0].text)[1]))
+})
+
+test("computer use edits require profile publish access and keep per-computer text out of startup instructions", async () => {
+  const db = testDb()
+  const { id } = await createWorkspace(db, "owner", "First")
+  const other = await createWorkspace(db, "owner", "Second")
+  const { machineId } = await pairComputer(db, "owner", id, "Laptop")
+  const limited = await pairComputer(db, "owner", id, "Limited", true)
+  const rpc = client(db)
+  const set = (cua: unknown, override = {}) => rpc("tools/call", { name: "set_computer_use", arguments: { id, machineId, cua, ...override } })
+  const read = async () => JSON.parse((await rpc("tools/call", { name: "list_computers", arguments: { id } })).content[0].text)[0].cua
+  const cua = { preference: "preferred", instructions: "x".repeat(1000) }
+  await setAgentAccess(db, "owner", other.id, "publish")
+  await setAgentAccess(db, "owner", id, "read")
+  assert.equal((await set(cua)).isError, true)
+  assert.equal((await set(cua, { id: other.id })).isError, true)
+  await setAgentAccess(db, "owner", id, "publish")
+  await setAgentUsageAccess(db, "owner", id, true)
+  assert.equal((await set(cua, { machineId: limited.machineId })).isError, true)
+  assert.equal((await set({ ...cua, instructions: cua.instructions + "!" })).isError, true)
+  assert.equal((await set(cua)).isError, false)
+  assert.deepEqual(await read(), cua)
+  const { instructions } = await rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } })
+  assert.ok(instructions.length <= 235)
+  assert.match(instructions, /list_computers.*report_limitation.*continue\.$/)
+  assert.doesNotMatch(instructions, /xxx/)
+  assert.equal((await set({ preference: "available" })).isError, false)
+  assert.deepEqual(await read(), { preference: "available", instructions: "" })
+  assert.equal((await set(null)).isError, false)
+  assert.equal(await read(), undefined)
 })
 
 test("list_history shows a profile's changes only to agents with access, with the agent as actor", async () => {
@@ -341,7 +388,7 @@ test("Doctor checks access on each call and never returns local file content", a
   const db = testDb()
   const { id } = await createWorkspace(db, "owner", "First")
   const { token } = await pairComputer(db, "owner", id, "Laptop")
-  const machine = () => machineFromToken(db, testKeys(db), `Bearer ${token}`)
+  const machine = () => machineFromToken(db, `Bearer ${token}`)
   const call = (name: string, user = "owner") => client(db, user)("tools/call", { name, arguments: { id } })
   assert.equal((await call("get_doctor")).isError, true)
   await setAgentAccess(db, "owner", id, "read")
@@ -376,6 +423,14 @@ test("Doctor checks access on each call and never returns local file content", a
   assert.equal(computers[0].doctor.result.files?.skills.protected, 1)
   assert.equal(findings[2].view, "scripts")
   assert.equal(findings[3].view, "skills")
+  await setAgentAccess(db, "owner", id, "publish")
+  const retry = JSON.parse((await call("run_doctor")).content[0].text)
+  await deviceSync(db, await machine(), {
+    applied: 0, since: 0, setup, doctor: { id: retry.id, changed: 0 },
+    doctorFiles: { settings: "synced", historyDays: 365, skills: null },
+  })
+  const verified = JSON.parse((await call("get_doctor")).content[0].text)
+  assert.equal(verified.computers[0].doctor.result.files.historyDays, 365)
   await setAgentAccess(db, "owner", id, "off")
   assert.equal((await call("get_doctor")).isError, true)
 })
@@ -389,7 +444,7 @@ test("Doctor prefers memory pressure to free bytes and falls back for older clie
   for (const [memoryPressure, memoryFree, expected] of [
     ["normal", 1024, false], ["warning", 2 ** 31, true], ["critical", 1024, true], [undefined, 1024, true],
   ] as const) {
-    await deviceSync(db, await machineFromToken(db, testKeys(db), `Bearer ${token}`), { applied: 0, since: 0, memoryPressure, memoryFree, setup })
+    await deviceSync(db, await machineFromToken(db, `Bearer ${token}`), { applied: 0, since: 0, memoryPressure, memoryFree, setup })
     const response = await client(db)("tools/call", { name: "get_doctor", arguments: { id } })
     assert.equal(JSON.parse(response.content[0].text).findings.length, Number(expected), memoryPressure)
   }
@@ -422,7 +477,7 @@ test("MCP publishes, reads and edits a whole skill folder that reaches paired co
   const read = await call("get_skill", { id, itemId: created.data.id })
   assert.deepEqual(read.data.files, folder("one").files)
 
-  const machine = await machineFromToken(db, testKeys(db), `Bearer ${(await pairComputer(db, "owner", id, "Home")).token}`)
+  const machine = await machineFromToken(db, `Bearer ${(await pairComputer(db, "owner", id, "Home")).token}`)
   const synced = await deviceSync(db, machine, { since: -1, applied: -1, skillTargets: true, skillFiles: true })
   assert.deepEqual(synced.items?.[0]?.files, folder("one").files)
 
@@ -648,7 +703,7 @@ test("an agent updates its own skill folder and checks the computers with Doctor
 
   const { id: itemId } = (await call("create_skill", { id: personal.id, ...folder("one") })).data
   const { token } = await pairComputer(db, "owner", personal.id, "Laptop")
-  const machine = () => machineFromToken(db, testKeys(db), `Bearer ${token}`)
+  const machine = () => machineFromToken(db, `Bearer ${token}`)
   const sync = async () => (await deviceSync(db, await machine(), { since: -1, applied: -1, skillTargets: true, skillFiles: true })).items
   assert.deepEqual((await call("search_skills", { id: personal.id, query: "check" })).data,
     [{ id: itemId, kind: "skill", name: "checkout", version: 1, description: "Check orders" }])
@@ -668,6 +723,12 @@ test("an agent updates its own skill folder and checks the computers with Doctor
   assert.equal(stale.error, true)
   assert.match(stale.data, /Read the latest version/)
   assert.equal((await call("get_skill", { id: personal.id, itemId })).data.body, edit.body)
+
+  // A name in use has no version to read.
+  const taken = await call("create_skill", { id: personal.id, ...folder("one") })
+  assert.equal(taken.error, true)
+  assert.match(taken.data, /already in use/)
+  assert.doesNotMatch(taken.data, /Read the latest version/)
 
   // Read-only, disabled and other users' workspaces stay out of reach.
   const teamEdit = { id: team.id, itemId: teamSkill.id, version: 1, name: "standup", body: "Changed" }
@@ -756,7 +817,7 @@ test("limitation reports are private writes and revoking either grant blocks the
   assert.equal(await listed(), undefined)
   assert.doesNotMatch(await instructions(), /report_limitation/)
   await setAgentUsageAccess(db, "owner", id, true)
-  assert.match(await instructions(), /report_limitation.*once per problem.*workaround.*secrets.*continue/i)
+  assert.match(await instructions(), /report_limitation.*once per MCP issue.*workaround.*secrets.*continue/i)
   const tool = await listed()
   assert.deepEqual(JSON.parse((await call("list_workspaces")).content[0].text), [{ id, name: "First", access: "publish" }])
   assert.equal(tool.annotations.readOnlyHint, false)
@@ -863,4 +924,31 @@ test("each committed skill write has its own caller and a private session", asyn
   assert.deepEqual(rows[0]?.event, { principal: { id: "owner" }, subject: itemId, action: "skill.created",
     at: detail.history[1]?.createdAt, client: "test", agent })
   assert.deepEqual(rows[1]?.event.agent, {})
+})
+
+test("MCP read tools with explicit id skip workspace listing and return exact 404 messages", async () => {
+  const queries: string[] = []
+  const db = testDb({ logQuery(sql) { queries.push(sql) } })
+  const { id } = await createWorkspace(db, "owner", "Personal")
+  const disabled = await createWorkspace(db, "owner", "Hidden")
+  await setAgentAccess(db, "owner", id, "read")
+  await setAgentUsageAccess(db, "owner", id, true)
+  const rpc = client(db)
+  const call = (name: string, args: Record<string, unknown>) => rpc("tools/call", { name, arguments: args })
+
+  for (const name of ["get_doctor", "list_history", "get_actions", "get_usage", "get_workflows", "get_tool_friction", "get_my_limitations"]) {
+    queries.length = 0
+    const res = await call(name, { id })
+    assert.notEqual(res.isError, true, `${name} failed: ${res.content[0]?.text}`)
+    assert.equal(queries.some(sql => sql.includes('"workspaces"."name"') && sql.includes('"workspaces"."agent_access"')), false, `${name} should not run loadWorkspaces() when id is given`)
+  }
+
+  for (const name of ["get_doctor", "list_history"]) {
+    const denied = await call(name, { id: disabled.id })
+    assert.deepEqual([denied.isError, denied.content[0]?.text], [true, "Profile unavailable."])
+  }
+  for (const name of ["get_actions", "get_usage", "get_workflows", "get_tool_friction", "get_my_limitations"]) {
+    const denied = await call(name, { id: disabled.id })
+    assert.deepEqual([denied.isError, denied.content[0]?.text], [true, "Usage unavailable. Check list_workspaces and ask the owner to enable usage access on the Usage page."])
+  }
 })

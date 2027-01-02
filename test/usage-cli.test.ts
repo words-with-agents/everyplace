@@ -7,11 +7,13 @@ import { DatabaseSync } from "node:sqlite"
 import { PassThrough, Readable } from "node:stream"
 import { parse } from "valibot"
 // @ts-expect-error plain JavaScript package
-import { main } from "../cli/src/main.mjs"
+import { main, paths, uploadUsage } from "../cli/src/main.mjs"
+// @ts-expect-error plain JavaScript package
+import { collect } from "../cli/src/usage/index.mjs"
 import { initializeWorkspaces, machineFromToken } from "../server/utils/everyplace.ts"
 import { UsageBody } from "../server/utils/everyplace-schemas.ts"
 import { saveUsage, workspaceUsage } from "../server/utils/usage.ts"
-import { testDb, testKeys, pairComputer } from "./helpers.ts"
+import { testDb, pairComputer } from "./helpers.ts"
 import { usageShareCommand } from "../app/utils/action-prompt.ts"
 // @ts-expect-error plain JavaScript package
 import { toolFailure } from "../cli/src/usage/failure.mjs"
@@ -85,8 +87,8 @@ test("usage stays local until a paired sync explicitly shares it", async (t) => 
   writeFileSync(join(folder, "session.jsonl"), events.map(e => JSON.stringify(e)).join("\n") + "\n")
   let uploads = 0
   t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
-    const machine = await machineFromToken(db, testKeys(db), new Headers(init.headers).get("authorization"))
-    if (url.pathname === "/api/device/sync") return Response.json({ revision: 1 })
+    const machine = await machineFromToken(db, new Headers(init.headers).get("authorization"))
+    if (url.pathname === "/api/device/sync") return Response.json({ revision: 1, items: [] })
     assert.equal(url.pathname, "/api/device/usage")
     assert.doesNotMatch(String(init.body), /private-|sessionId|token|password/)
     const body = parse(UsageBody, JSON.parse(String(init.body)))
@@ -103,7 +105,7 @@ test("usage stays local until a paired sync explicitly shares it", async (t) => 
   assert.doesNotMatch(lines.join(" "), /private-/)
   assert.equal(uploads, 0)
   assert.equal(usageShareCommand("https://example.test", pairing.workspaceId, "versioned.tgz"),
-    `npx --yes --package=https://example.test/versioned.tgz everyplace sync --watch --share-usage --profile '${pairing.workspaceId}' --server 'https://example.test'`)
+    `npx --yes --allow-remote=root --package=https://example.test/versioned.tgz everyplace sync --watch --share-usage --profile '${pairing.workspaceId}' --server 'https://example.test'`)
   const shareTo = (workspaceId: string, origin: string) => ["sync", "--share-usage", "--workspace", workspaceId, "--server", origin]
   await assert.rejects(run(...shareTo("ws_other", "https://example.test")), /does not match/)
   await assert.rejects(run(...shareTo(pairing.workspaceId, "https://other.example.test")), /does not match/)
@@ -402,7 +404,152 @@ test("Codex skill samples skip their own tool call, not separate calls at the sa
   const report = JSON.parse(JSON.parse(output.read().toString()).result.content[0].text)
   assert.deepEqual(report.samples.map((row: { assessment: string }) => row.assessment), ["inferred", "read-failed"])
   const legacyDb = new DatabaseSync(database)
-  legacyDb.exec("ALTER TABLE events DROP COLUMN invocation_id; PRAGMA user_version = 1")
+  legacyDb.exec("DROP INDEX IF EXISTS events_invocation; ALTER TABLE events DROP COLUMN invocation_id; PRAGMA user_version = 1")
   legacyDb.close()
   assert.deepEqual(await samples(), expected)
+})
+
+test("uploadUsage skips idle watch ticks and still uploads after failed uploads, day rollover, usageDays change, or external db writes", async t => {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-usage-idle-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const data = join(home, "data")
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: data }
+  const where = paths(env)
+  const config = { server: "https://example.test", token: "tok_usage", machineId: "mc_usage", workspaceId: "ws_u" }
+  mkdirSync(data, { recursive: true })
+  writeFileSync(where.config, JSON.stringify(config))
+  const folder = join(home, ".claude", "projects", "proj-idle")
+  mkdirSync(folder, { recursive: true })
+  const DAY = 86_400_000
+  const day0 = Math.floor(Date.now() / DAY) * DAY - 2 * DAY + 12 * 3_600_000
+  const makeEvent = (id: string, ts: number, sessionId = "sess-1") => JSON.stringify({
+    type: "assistant",
+    sessionId,
+    timestamp: new Date(ts).toISOString(),
+    message: { content: [{ type: "tool_use", id, name: "Read", input: {} }] },
+  })
+  const transcript = join(folder, "session.jsonl")
+  writeFileSync(transcript, makeEvent("t1", day0) + "\n")
+
+  let uploads = 0
+  let failNext = false
+  t.mock.method(globalThis, "fetch", async (url: URL) => {
+    assert.equal(url.pathname, "/api/device/usage")
+    uploads++
+    if (failNext) return Response.json({ message: "unavailable" }, { status: 503 })
+    return Response.json({ stored: true })
+  })
+
+  const cache: Record<string, unknown> = {}
+  // Startup tick always runs sharedSummary + shareUsage.
+  assert.equal(await uploadUsage(where, config, 30, cache, day0), true)
+  assert.equal(uploads, 1)
+
+  // Idle tick on same UTC day with 0 new records skips sharedSummary + shareUsage.
+  assert.equal(await uploadUsage(where, config, 30, cache, day0 + 30_000), false)
+  assert.equal(uploads, 1)
+
+  // Changing usageDays forces a run; next idle tick skips again.
+  assert.equal(await uploadUsage(where, config, 90, cache, day0 + 60_000), true)
+  assert.equal(await uploadUsage(where, config, 90, cache, day0 + 90_000), false)
+
+  // Failed upload on new records must retry on the next idle tick even though collect() now sees 0 records.
+  writeFileSync(transcript, makeEvent("t1", day0) + "\n" + makeEvent("t2", day0 + 1000) + "\n")
+  failNext = true
+  await assert.rejects(uploadUsage(where, config, 90, cache, day0 + 120_000), /unavailable/)
+  failNext = false
+  assert.equal(await uploadUsage(where, config, 90, cache, day0 + 150_000), true)
+  assert.equal(uploads, 3)
+  assert.equal(await uploadUsage(where, config, 90, cache, day0 + 180_000), false)
+
+  // UTC day rollover runs again.
+  const day1 = day0 + 86_400_000
+  assert.equal(await uploadUsage(where, config, 90, cache, day1), true)
+  assert.equal(await uploadUsage(where, config, 90, cache, day1 + 30_000), false)
+
+  // External write to usage.db (e.g. from `everyplace usage`) is detected even when collect() finds 0 new records.
+  writeFileSync(transcript, makeEvent("t1", day0) + "\n" + makeEvent("t2", day0 + 1000) + "\n" + makeEvent("t3", day1 + 5000, "sess-2") + "\n")
+  const ext = await collect({ ...where, now: day1 + 10_000 })
+  assert.ok(ext.records > 0)
+  assert.equal(await uploadUsage(where, config, 90, cache, day1 + 60_000), true)
+  assert.equal(uploads, 4)
+
+  // A second collector commits after the summary is built but before the POST finishes.
+  writeFileSync(transcript, makeEvent("t4", day1 + 7000, "sess-3") + "\n", { flag: "a" })
+  t.mock.method(globalThis, "fetch", async () => {
+    uploads++
+    if (uploads === 5) {
+      writeFileSync(transcript, makeEvent("t5", day1 + 8000, "sess-4") + "\n", { flag: "a" })
+      assert.ok((await collect({ ...where, now: day1 + 90_000 })).records > 0)
+    }
+    return Response.json({ stored: true })
+  })
+  assert.equal(await uploadUsage(where, config, 90, cache, day1 + 90_000), true)
+  assert.equal(await uploadUsage(where, config, 90, cache, day1 + 120_000), true)
+  assert.equal(uploads, 6)
+  assert.equal(await uploadUsage(where, config, 90, cache, day1 + 150_000), false)
+})
+
+test("CLI usage costs matches across actor, project, session, run, and pr with measured and estimated totals", async t => {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-costs-cli-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const data = join(home, "data")
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: data }
+  const repoA = join(home, "repo-a")
+  const repoB = join(home, "repo-b")
+  mkdirSync(join(repoA, ".git"), { recursive: true })
+  mkdirSync(join(repoB, ".git"), { recursive: true })
+  const claudeDir = join(home, ".claude", "projects")
+  mkdirSync(claudeDir, { recursive: true })
+  const nowIso = new Date(Date.now() - 2000).toISOString()
+  writeFileSync(join(claudeDir, "session-a.jsonl"), [
+    { type: "user", sessionId: "s-a", uuid: "u-a", cwd: repoA, timestamp: nowIso, message: { role: "user", content: "hello" } },
+    { type: "assistant", sessionId: "s-a", cwd: repoA, costUSD: 0.05, timestamp: nowIso, message: {
+      id: "m-a", model: "claude-sonnet-4-5", usage: { input_tokens: 1000, cache_read_input_tokens: 2000, output_tokens: 100 },
+    } },
+  ].map(e => JSON.stringify(e)).join("\n") + "\n")
+  writeFileSync(join(claudeDir, "session-b.jsonl"), [
+    { type: "user", sessionId: "s-b", uuid: "u-b", cwd: repoB, timestamp: nowIso, message: { role: "user", content: "[T3 Code: scheduled task check]" } },
+    { type: "assistant", sessionId: "s-b", cwd: repoB, timestamp: nowIso, message: {
+      id: "m-b", model: "claude-opus-4-5", usage: { input_tokens: 500, cache_read_input_tokens: 500, output_tokens: 50 },
+    } },
+  ].map(e => JSON.stringify(e)).join("\n") + "\n")
+  writeFileSync(join(claudeDir, "session-none.jsonl"), [
+    { type: "assistant", sessionId: "s-none", timestamp: nowIso, message: {
+      id: "m-c", model: "claude-sonnet-4-5", usage: { input_tokens: 200, cache_read_input_tokens: 0, output_tokens: 20 },
+    } },
+  ].map(e => JSON.stringify(e)).join("\n") + "\n")
+
+  const costs = async (...args: string[]) => {
+    const logs: string[] = []
+    assert.equal(await main(["usage", "costs", "--json", ...args], { env, log: (s: string) => logs.push(s) }), 0)
+    return JSON.parse(logs[0]!).output
+  }
+
+  const byActor = await costs("--group-by", "actor")
+  assert.deepEqual(byActor.map((r: any) => r.key).sort(), ["automation", "human", "unknown"])
+  assert.equal(byActor.find((r: any) => r.key === "human").measuredUsd, 0.05)
+  assert.equal(byActor.find((r: any) => r.key === "human").estimatedUsd, null)
+  assert.ok(byActor.find((r: any) => r.key === "automation").estimatedUsd > 0)
+  assert.equal(byActor.find((r: any) => r.key === "unknown").calls, 1)
+
+  const byProject = await costs("--group-by", "project")
+  assert.deepEqual(byProject.map((r: any) => r.key).sort(), ["repo-a", "repo-b", "unknown"])
+  assert.equal(byProject.find((r: any) => r.key === "repo-a").measuredUsd, 0.05)
+  assert.ok(byProject.find((r: any) => r.key === "repo-b").estimatedUsd > 0)
+
+  const bySession = await costs("--group-by", "session")
+  assert.equal(bySession.length, 3)
+  assert.equal(bySession.reduce((sum: number, r: any) => sum + r.calls, 0), 3)
+
+  const byRun = await costs("--group-by", "run")
+  assert.equal(byRun.length, 3)
+  assert.equal(byRun.filter((r: any) => r.key === "unknown").length, 1)
+
+  const byPr = await costs("--group-by", "pr")
+  assert.equal(byPr.length, 1)
+  assert.equal(byPr[0].key, "unknown")
+  assert.equal(byPr[0].calls, 3)
+
+  assert.deepEqual(await costs("--group-by", "actor", "--from", "2020-01-01", "--to", "2020-01-02"), [])
 })

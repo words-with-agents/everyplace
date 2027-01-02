@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, watch } from "node:fs"
 import { join } from "node:path"
 import timers from "node:timers/promises"
 import { FleetlinkError } from "fleetlink"
@@ -70,7 +70,7 @@ export function activityMethods({ where, env, now = Date.now }) {
     if (collecting) return collecting
     if (now() - collected < COLLECT_EVERY) return Promise.resolve()
     collecting = import("./usage/index.mjs")
-      .then(({ collect }) => collect(where))
+      .then(({ collect }) => collect({ ...where, now: now() }))
       .then(() => { collected = now() })
       .finally(() => { collecting = undefined })
     return collecting
@@ -143,29 +143,67 @@ export async function ask(text, options, where, log) {
   if ([text, ...choices].some(value => containsSecret(value) || localPath.test(value) || /\p{Cc}/u.test(value)))
     throw new Error("Remove credentials, local paths and control characters from the question and choices.")
   if (!Number.isInteger(timeout) || timeout < 1 || timeout > 1800) throw new Error("Specify --timeout in seconds from 1 to 1800.")
+  const durationMs = options.timeoutMs === undefined ? timeout * 1000 : Number(options.timeoutMs)
+  if (!Number.isFinite(durationMs) || durationMs < 1 || durationMs > 1800_000)
+    throw new Error("Specify --timeout in seconds from 1 to 1800.")
 
   const startedAt = Date.now()
-  const question = { id: randomUUID(), text, choices, startedAt, expiresAt: startedAt + timeout * 1000, status: "open" }
+  const question = { id: randomUUID(), text, choices, startedAt, expiresAt: startedAt + durationMs, status: "open" }
+  const dir = questionsDir(where)
+  const target = `${question.id}.json`
   const file = questionFile(where, question.id)
-  mkdirSync(questionsDir(where), { recursive: true, mode: 0o700 })
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
   writeFile(file, JSON.stringify(question))
   let answer
   let answeredAt
+  let watcher
+  let wake
+  let notified = false
   try {
+    try {
+      watcher = watch(dir, (_, filename) => {
+        if (filename && filename !== target) return
+        notified = true
+        if (wake) {
+          const ac = wake
+          wake = undefined
+          ac.abort()
+        }
+      })
+      watcher.on("error", () => {})
+    } catch {
+      // Fall back to the 1 s poll below when fs.watch is unavailable.
+    }
     while (true) {
-      const current = readJson(file)
-      if (current.answer !== undefined) {
+      notified = false
+      let current
+      try {
+        current = readJson(file)
+      } catch {
+        current = undefined
+      }
+      if (current?.answer !== undefined) {
         answer = current.answer
         answeredAt = current.answeredAt
         break
       }
       const remaining = question.expiresAt - Date.now()
       if (remaining <= 0) throw new Error("Question timed out.")
-      await timers.setTimeout(Math.min(1000, remaining))
+      if (notified) continue
+      const ac = new AbortController()
+      wake = ac
+      try {
+        await timers.setTimeout(Math.min(1000, remaining), undefined, { signal: ac.signal })
+      } catch (error) {
+        if (error?.name !== "AbortError") throw error
+      } finally {
+        if (wake === ac) wake = undefined
+      }
     }
     log(answer)
     return 0
   } finally {
+    watcher?.close()
     writeFile(file, JSON.stringify({ ...question, answeredAt, status: answer ? "done" : "failed" }))
   }
 }

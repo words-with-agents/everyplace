@@ -2,12 +2,16 @@
 // Codex 0.177.4 with --no-browser takes the callback address on stdin as well as on its loopback listener;
 // this hands it over stdin, so a pasted address never reaches the network.
 import { spawn } from "node:child_process"
+import { createHash } from "node:crypto"
 import { createServer } from "node:net"
 import { needsClient, presetScopes } from "./connection-presets.mjs"
 import { readLine, saveOauth } from "./connection-setup.mjs"
 
 // A whole line only: output arrives in chunks, and an address cut at a chunk boundary must not match.
 export const URL_LINE = /^(https?:\/\/\S+)\r?\n/m
+// Codex prints it in seconds. A cold start on a busy disk, or a slow service that it asks first, takes longer.
+const ADDRESS_MS = 90_000
+const ANSWER_MS = 10_000
 const OFFLINE = [["access_type", "offline"], ["prompt", "consent"]]
 
 /**
@@ -33,10 +37,15 @@ export function answer(pasted, redirect, state) {
   return url.searchParams.get("code") ? "code" : url.searchParams.has("error") ? "refused" : undefined
 }
 
-async function json(url, failure, init) {
-  const res = await fetch(url, { redirect: "error", ...init, headers: { accept: "application/json", ...init?.headers } })
-  if (!res.ok) throw new Error(`${failure} (HTTP ${res.status}).`)
-  return res.json()
+/** One request to the service, with its JSON when it succeeds. The limit covers the body too. */
+async function ask(url, init) {
+  try {
+    const res = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(ANSWER_MS), ...init })
+    return { ok: res.ok, status: res.status, data: res.ok ? await res.json() : undefined }
+  } catch (error) {
+    if (error.name !== "TimeoutError") throw error
+    throw new Error(`${new URL(url).host} did not answer in ${ANSWER_MS / 1000} seconds, so the sign-in stopped. Check that the service is up, then run the command again.`)
+  }
 }
 
 const freePort = () => new Promise((resolve, reject) => {
@@ -47,33 +56,46 @@ const freePort = () => new Promise((resolve, reject) => {
 })
 
 /**
+ * The path segment Codex 0.179 adds to its callback for one server: nine bytes of the SHA-256 of the server address.
+ * Codex leaves it out when the authorization server names itself in its answer, so both addresses are registered.
+ */
+export function callbackId(serverUrl) {
+  const url = new URL(serverUrl)
+  url.hash = ""
+  return createHash("sha256").update(url.href).digest().subarray(0, 9).toString("base64url")
+}
+
+/**
  * Registers Everyplace as the server's OAuth client and saves it in config.toml, so the server lists the sign-in
  * as "Everyplace". Without it Codex registers itself as "Codex". Servers with no registration endpoint are left alone.
+ * Returns the registered callback address, or undefined when nothing was registered.
  */
 async function registerClient(key, serverUrl, home) {
   if (needsClient(serverUrl)) return
   const { origin, pathname } = new URL(serverUrl)
   const metadata = origin + "/.well-known/oauth-protected-resource"
-  let resource = await fetch(metadata + (pathname === "/" ? "" : pathname), { redirect: "error" })
-  if (resource.status === 404 && pathname !== "/") resource = await fetch(metadata, { redirect: "error" })
+  let resource = await ask(metadata + (pathname === "/" ? "" : pathname))
+  if (resource.status === 404 && pathname !== "/") resource = await ask(metadata)
   if (!resource.ok) return
-  const issuer = new URL((await resource.json()).authorization_servers?.[0] ?? origin)
-  const server = await fetch(new URL(`/.well-known/oauth-authorization-server${issuer.pathname.replace(/\/$/, "")}`, issuer), { redirect: "error" })
-  const registration = server.ok ? (await server.json()).registration_endpoint : undefined
+  const issuer = new URL(resource.data.authorization_servers?.[0] ?? origin)
+  const server = await ask(new URL(`/.well-known/oauth-authorization-server${issuer.pathname.replace(/\/$/, "")}`, issuer))
+  const registration = server.data?.registration_endpoint
   if (!registration) return
   const callback = `http://127.0.0.1:${await freePort()}/callback`
-  const client = await json(registration, `${origin} refused to register Everyplace for ${key}`, {
+  const client = await ask(registration, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { accept: "application/json", "content-type": "application/json" },
     body: JSON.stringify({
       client_name: "Everyplace",
-      redirect_uris: [callback],
+      redirect_uris: [callback, `${callback}/${callbackId(serverUrl)}`],
       token_endpoint_auth_method: "none",
       grant_types: ["authorization_code", "refresh_token"],
       response_types: ["code"],
     }),
   })
-  saveOauth(home, key, serverUrl, { client_id: client.client_id, callback_url: callback })
+  if (!client.ok) throw new Error(`${origin} refused to register Everyplace for ${key} (HTTP ${client.status}).`)
+  saveOauth(home, key, serverUrl, { client_id: client.data.client_id, callback_url: callback })
+  return callback
 }
 
 export async function signIn(key, { url: serverUrl, oauth }, { access, writes = [], scopes }, { home, env, input, output }) {
@@ -82,19 +104,26 @@ export async function signIn(key, { url: serverUrl, oauth }, { access, writes = 
   if (scopes !== undefined && !chosen.length) throw new Error("--scopes needs at least one scope.")
   if (!chosen && (access !== undefined || writes.length)) throw new Error("This service has no scope preset. Name its scopes with --scopes <a,b>.")
 
-  if (!oauth?.client_id) await registerClient(key, serverUrl, home)
-  const codex = spawn("codex", ["mcp", "login", key, "--no-browser", ...chosen?.length ? ["--scopes", chosen.join(",")] : []], { env, stdio: "pipe" })
+  const callback = URL.parse((oauth?.client_id ? oauth.callback_url : await registerClient(key, serverUrl, home)) ?? "")
+  // Codex listens on a new port for each sign-in, and a server may accept only the port its client registered.
+  const port = callback?.hostname === "127.0.0.1" && callback.port ? ["-c", `mcp_oauth_callback_port=${callback.port}`] : []
+  const codex = spawn("codex", ["mcp", "login", key, "--no-browser", ...port, ...chosen?.length ? ["--scopes", chosen.join(",")] : []], { env, stdio: "pipe" })
   codex.stdin.on("error", () => {})
   const exited = new Promise((resolve, reject) => {
     codex.once("error", () => reject(new Error("Cannot run codex. Install Codex and try again.")))
     codex.once("close", resolve)
   })
-  const stop = async message => {
-    codex.kill()
+  const stop = async (message, expired = false) => {
+    if (expired) {
+      // The address deadline also bounds shutdown, even with inherited pipes.
+      codex.kill("SIGKILL")
+      codex.stdout.destroy()
+      codex.stderr.destroy()
+    } else codex.kill()
     await exited.catch(() => {})
     throw new Error(message)
   }
-  let seen = ""
+  let seen = "", late
   const printed = await new Promise((resolve, reject) => {
     const collect = chunk => {
       seen += chunk
@@ -104,7 +133,9 @@ export async function signIn(key, { url: serverUrl, oauth }, { access, writes = 
     codex.stdout.setEncoding("utf8").on("data", collect)
     codex.stderr.setEncoding("utf8").on("data", collect)
     exited.then(() => resolve(undefined), reject)
-  })
+    late = setTimeout(resolve, ADDRESS_MS, "late")
+  }).finally(() => clearTimeout(late))
+  if (printed === "late") return stop(`Codex did not print a sign-in address for ${key} in ${ADDRESS_MS / 1000} seconds, so the sign-in stopped. Check that ${new URL(serverUrl).host} answers, then run the command again.`, true)
   if (!printed) throw new Error(`Codex did not start the sign-in for ${key}. Check it with codex mcp list.`)
   const authorize = new URL(printed)
   const redirect = URL.parse(authorize.searchParams.get("redirect_uri") ?? "")

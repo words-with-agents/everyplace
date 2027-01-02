@@ -9,7 +9,7 @@ const feedback = defineMcpFeedbackTool({
   annotations: { openWorldHint: false },
   handler() {},
 })
-export const reportingInstructions = "Call report_limitation once per problem when an MCP tool is missing, slow or fails, even after a workaround. Omit secrets, personal information and customer data. If reporting fails, continue the task without retrying or reporting that failure."
+export const reportingInstructions = "Call report_limitation once per MCP issue even after a workaround. Omit secrets and sensitive data. On failure continue."
 export const reportDescription = feedback.description
 
 // @vite-hub/mcp's feedback schema describes none of its fields, and the MCP check wants every property described.
@@ -90,21 +90,47 @@ export function limitationReport(snapshots, workflows, query = {}, expectedMachi
       selected.push({ day, rows: summarizeLimitations(reports), reports })
   }
   const groups = new Map()
-  for (const { day, rows } of selected) {
-    for (const row of rows) {
+  const serverNeedle = server ? JSON.stringify(server) : null
+  const toolNeedle = tool ? JSON.stringify(tool) : null
+  for (let i = 0; i < selected.length; i++) {
+    const snapshot = selected[i]
+    let rows = snapshot.rows
+    if (typeof rows === "string") {
+      if (rows.length <= 2) continue
+      if (
+        ((serverNeedle && !rows.includes(serverNeedle)) || (toolNeedle && !rows.includes(toolNeedle)))
+        && !rows.includes("\\")
+      ) continue
+      rows = JSON.parse(rows)
+    }
+    if (!rows || !rows.length) continue
+    const { day } = snapshot
+    for (let j = 0; j < rows.length; j++) {
+      const row = rows[j]
       if ((server && row.server !== server) || (tool && row.tool !== tool)) continue
-      const key = limitationKey(row)
-      const group = groups.get(key) ?? {
-        server: row.server, tool: row.tool, feedback_type: row.feedback_type, daily: new Map(),
-        tool_name: row.server === null ? row.tool : row.server + "." + row.tool,
+      const key = `${row.server ?? ""}\0${row.tool ?? ""}\0${row.feedback_type ?? ""}`
+      let group = groups.get(key)
+      if (!group) {
+        group = {
+          server: row.server, tool: row.tool, feedback_type: row.feedback_type, daily: new Map(),
+          tool_name: row.server === null ? row.tool : row.server + "." + row.tool,
+          reports: row.reports, completed: row.completed, blocked: row.blocked,
+        }
+        groups.set(key, group)
+      } else {
+        group.reports += row.reports
+        group.completed += row.completed
+        group.blocked += row.blocked
       }
-      const point = group.daily.get(day) ?? { day }
-      for (const field of counters) {
-        group[field] = (group[field] ?? 0) + row[field]
-        point[field] = (point[field] ?? 0) + row[field]
+      let point = group.daily.get(day)
+      if (!point) {
+        point = { day, reports: row.reports, completed: row.completed, blocked: row.blocked }
+        group.daily.set(day, point)
+      } else {
+        point.reports += row.reports
+        point.completed += row.completed
+        point.blocked += row.blocked
       }
-      group.daily.set(day, point)
-      groups.set(key, group)
     }
   }
   const matching = [...groups].filter(([, row]) => {
@@ -126,8 +152,19 @@ export function limitationReport(snapshots, workflows, query = {}, expectedMachi
       }
     }
   }
-  const tools = new Set(rows.filter(row => row.server !== null).map(row => row.tool_name))
-  const observed = observedWorkflows(workflows, query, expectedMachines, now,
-    row => tools.has(row.server + "." + row.tool))
+  const toolsByServer = new Map()
+  const toolNeedles = []
+  for (const row of rows) {
+    if (row.server === null) continue
+    let set = toolsByServer.get(row.server)
+    if (!set) { set = new Set(); toolsByServer.set(row.server, set) }
+    if (!set.has(row.tool)) {
+      set.add(row.tool)
+      toolNeedles.push(`"${row.tool}"`)
+    }
+  }
+  const observed = toolsByServer.size
+    ? observedWorkflows(workflows, query, expectedMachines, now, row => Boolean(toolsByServer.get(row.server)?.has(row.tool)), toolNeedles)
+    : { coverage: { ...workflowScope(workflows, query, expectedMachines, now).coverage, unattributed: 0 }, rows: [] }
   return { coverage, rows: rows.filter(row => !isPraise(row)), praise: rows.filter(isPraise), nextPage, observed }
 }

@@ -13,12 +13,12 @@ const loadError = { props: ["title", "description", "label"], render(this: { tit
 /**
  * Compiles `app/components/everyplace/<filename>` with `globals` standing in for Nuxt's auto-imports. `modules`
  * answers its imports; `LoadError.vue` shows its title, description and button label, and any other `.vue` import
- * is a stub that shows its name.
+ * is a stub that shows its name. With `server`, the code sees `import.meta.server`, as it does in Nuxt's server build.
  */
-export function component(filename: string, globals: Record<string, unknown>, modules: Record<string, unknown>, inlineTemplate = true): unknown {
+export function component(filename: string, globals: Record<string, unknown>, modules: Record<string, unknown>, inlineTemplate = true, server = false): unknown {
   const source = readFileSync(new URL(`../app/components/everyplace/${filename}`, import.meta.url), "utf8")
   const script = compileScript(parse(source, { filename }).descriptor, { id: filename, inlineTemplate, templateOptions: { ssr: true } })
-  const { code } = transformSync(`import { computed, ref, toRef, watch, onMounted, useTemplateRef, useId } from "vue";\n${script.content}`, { loader: "ts", format: "cjs" })
+  const { code } = transformSync(`import { computed, ref, toRef, watch, onMounted, useTemplateRef, useId } from "vue";\n${script.content}`, { loader: "ts", format: "cjs", supported: { "dynamic-import": false }, define: server ? { "import.meta.server": "true" } : {} })
   const module = { exports: {} as { default?: unknown } }
   const load = (name: string) => name === "vue" ? vue : name === "vue/server-renderer" ? serverRenderer : modules[name] ?? (name.endsWith("/LoadError.vue") ? loadError : name.endsWith(".vue") ? stub(name) : {})
   new Function("require", "module", ...Object.keys(globals), code)(load, module, ...Object.values(globals))

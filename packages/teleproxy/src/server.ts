@@ -8,11 +8,13 @@ import type { ReadableStream as NodeReadableStream } from "node:stream/web"
 import { readMessagesStream, writeMessagesStream } from "ai-protocols/messages"
 import { readResponsesStream, writeResponsesStream } from "ai-protocols/responses"
 import { translateRequest, translateResponse, translateStream, UnsupportedFeatureError, type StreamEventOf } from "ai-protocols/translate"
+import { built } from "./built.ts"
 import type { Route, TeleproxyConfig } from "./config.ts"
 import { actorCaller, type Caller } from "./routing.ts"
 import { anthropicDisabled, keepAliveFetch, retryAfter, usageError, type ParsedBody, type RequestBody } from "./pool.ts"
+import { rejected, subscriptionEnded } from "./accounts.ts"
 import { upgradeResponses } from "./websocket.ts"
-import { codexResponseHeaders, turnStateHeader } from "./continuations.ts"
+import { claimNodeStream, codexResponseHeaders, runNodeStreamClose, turnStateHeader, type NodeStreamMeta } from "./continuations.ts"
 import { parsePromptTurns, type PromptInput } from "./prompts.ts"
 import { createUpstreamRouter } from "./upstream.ts"
 
@@ -215,6 +217,7 @@ export function createTeleproxy(
     const started = performance.now()
     const entry: RequestInfo = { path: "-", route: "native", client: "unknown" }
     res.setHeader("x-teleproxy-request-id", id)
+    res.setHeader("x-teleproxy-built", built ?? "unknown")
     res.on("close", () => {
       const { path, route, bytes, client } = entry
       const status = res.statusCode
@@ -243,13 +246,14 @@ export function createTeleproxy(
     const id = randomUUID()
     const started = performance.now()
     const path = req.url?.split("?", 1)[0] === "/v1/responses" ? "/v1/responses" : "-"
-    const finish = (status: number, until?: number, limit = until ? usageError(until) : undefined) => {
+    const finish = (status: number, until?: number, errorBody: { error: { message: string } } | undefined = until ? usageError(until) : undefined) => {
       const ms = Math.round(performance.now() - started)
       log(JSON.stringify({ event: "upgrade", id, method: req.method, path, route: "native", status, ms, complete: status === 101 }))
       if (status !== 101 && !socket.destroyed) {
-        const body = limit ? JSON.stringify(limit) : ""
-        const type = until ? `Content-Type: application/json\r\nRetry-After: ${retryAfter(until)}\r\n` : ""
-        socket.end(`HTTP/1.1 ${status} Upgrade rejected\r\nConnection: close\r\n${type}Content-Length: ${body.length}\r\nx-teleproxy-request-id: ${id}\r\n\r\n${body}`)
+        const body = errorBody ? JSON.stringify(errorBody) : ""
+        const type = body ? "Content-Type: application/json\r\n" : ""
+        const retry = until ? `Retry-After: ${retryAfter(until)}\r\n` : ""
+        socket.end(`HTTP/1.1 ${status} Upgrade rejected\r\nConnection: close\r\n${type}${retry}Content-Length: ${Buffer.byteLength(body)}\r\nx-teleproxy-request-id: ${id}\r\n\r\n${body}`)
       }
     }
     socket.on("error", () => socket.destroy())
@@ -268,21 +272,24 @@ export function createTeleproxy(
           const pinned = pool.pinnedLimit({}, headers)
           if (pinned) return finish(429, pinned, pool.pinnedUsageError(pinned))
           const depleted = pool.depletedUntil({}, headers)
-          return finish(depleted ? 429 : 503, depleted)
+          if (depleted) return finish(429, depleted)
+          return finish(503, undefined, { error: { message: pool.unavailable({}, headers) } })
         }
         let limitedUntil: number | undefined
+        const credentials = account.credentials
         const target = pool.upstream(account, path, headers, new URLSearchParams())
         if (socket.destroyed) return
         account.busy++
         socket.once("close", () => { account.busy-- })
         return upgradeResponses(req, socket, head, {
           ...target, id, timeoutMs: config.timeoutMs,
+          ended: () => subscriptionEnded(account, Date.now()),
           onOpen: turnState => pool.acceptWebSocket(headers, turnState, account),
           onTurnState: turnState => pool.bindTurnState(turnState, account),
           onLimit: resetAt => { limitedUntil = pool.usageLimit(headers, account, resetAt) },
           finish(status) {
-            if (status === 401) account.needsLogin = true
-            if (status === 429) account.blockedUntil = Math.max(account.blockedUntil, Date.now() + 60_000)
+            if (status === 401) rejected(account, credentials, pool.env)
+            if (status === 429 && limitedUntil === undefined) account.blockedUntil = Math.max(account.blockedUntil, Date.now() + 60_000)
             const until = status === 429 ? limitedUntil : undefined
             finish(status, until, until ? pool.pinnedUsageError(until) : undefined)
           },
@@ -455,6 +462,519 @@ function translation(route: Route, endpoint: Endpoint): { from: Format, to: Form
   return undefined
 }
 
+const noop = () => {}
+
+function nodeStreamChunks(meta: NodeStreamMeta): AsyncIterable<Uint8Array> {
+  const { stream, onChunk, onEnd } = meta
+  let attached = false
+  let done = false
+  let upstreamEnded = false
+  let paused = false
+  let failure: { error: unknown } | undefined
+  const buffered: Buffer[] = []
+  let bufferedBytes = 0
+  let resolveNext: ((result: IteratorResult<Uint8Array>) => void) | undefined
+  let rejectNext: ((reason: unknown) => void) | undefined
+
+  const detach = () => {
+    stream.off("data", onData)
+    stream.off("end", onEndEvent)
+    stream.off("error", onErrorEvent)
+    stream.off("close", onCloseEvent)
+  }
+
+  const settleNext = (result: IteratorResult<Uint8Array>) => {
+    const resolve = resolveNext
+    resolveNext = undefined
+    rejectNext = undefined
+    resolve?.(result)
+  }
+
+  const failNext = (error: unknown) => {
+    const reject = rejectNext
+    resolveNext = undefined
+    rejectNext = undefined
+    if (reject) reject(error)
+    else failure = { error }
+  }
+
+  const onData = (raw: Buffer | string) => {
+    if (done) return
+    const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw)
+    for (let i = 0; i < onChunk.length; i++) onChunk[i](chunk)
+    if (chunk.length === 0) return
+    if (resolveNext) {
+      settleNext({ value: chunk, done: false })
+      return
+    }
+    buffered.push(chunk)
+    bufferedBytes += chunk.length
+    if (!paused && bufferedBytes >= 65_536) {
+      paused = true
+      stream.pause()
+    }
+  }
+
+  const onEndEvent = () => {
+    if (done) return
+    upstreamEnded = true
+    done = true
+    detach()
+    for (let i = 0; i < onEnd.length; i++) onEnd[i]()
+    runNodeStreamClose(meta)
+    if (resolveNext && buffered.length === 0) settleNext({ value: undefined, done: true })
+  }
+
+  const onErrorEvent = (error: unknown) => {
+    if (done) return
+    done = true
+    detach()
+    runNodeStreamClose(meta)
+    failNext(error)
+  }
+
+  const onCloseEvent = () => {
+    if (done || upstreamEnded) return
+    done = true
+    detach()
+    runNodeStreamClose(meta)
+    failNext(new Error("Premature close"))
+  }
+
+  if (meta.hasPendingError) {
+    done = true
+    runNodeStreamClose(meta)
+    failure = { error: meta.pendingError }
+  } else if (meta.ended) {
+    upstreamEnded = true
+    done = true
+    for (let i = 0; i < onEnd.length; i++) onEnd[i]()
+    runNodeStreamClose(meta)
+  } else if (meta.closed || stream.destroyed) {
+    done = true
+    runNodeStreamClose(meta)
+    failure = { error: new Error("Premature close") }
+  } else {
+    stream.pause()
+    stream.once("end", onEndEvent)
+    stream.once("error", onErrorEvent)
+    stream.once("close", onCloseEvent)
+  }
+
+  return {
+    [Symbol.asyncIterator]() {
+      return {
+        next(): Promise<IteratorResult<Uint8Array>> {
+          if (buffered.length > 0) {
+            const value = buffered.length === 1 ? buffered[0] : Buffer.concat(buffered, bufferedBytes)
+            buffered.length = 0
+            bufferedBytes = 0
+            if (paused && !done) {
+              paused = false
+              stream.resume()
+            }
+            return Promise.resolve({ value, done: false })
+          }
+          if (failure) {
+            const { error } = failure
+            failure = undefined
+            return Promise.reject(error)
+          }
+          if (done) return Promise.resolve({ value: undefined, done: true })
+          return new Promise<IteratorResult<Uint8Array>>((resolve, reject) => {
+            resolveNext = resolve
+            rejectNext = reject
+            if (!attached) {
+              attached = true
+              stream.on("data", onData)
+              if (!done) stream.resume()
+            } else if (paused) {
+              paused = false
+              stream.resume()
+            }
+          })
+        },
+        return(): Promise<IteratorResult<Uint8Array>> {
+          if (!done) {
+            done = true
+            detach()
+            runNodeStreamClose(meta)
+            if (!stream.destroyed) {
+              stream.on("error", noop)
+              stream.destroy()
+            }
+          }
+          buffered.length = 0
+          bufferedBytes = 0
+          failure = undefined
+          settleNext({ value: undefined, done: true })
+          return Promise.resolve({ value: undefined, done: true })
+        },
+      }
+    },
+  }
+}
+
+async function writeStreamToResponse(stream: ReadableStream<Uint8Array>, res: ServerResponse): Promise<void> {
+  const reader = stream.getReader()
+  let clientClosed = false
+  let resError: unknown
+  let hasResError = false
+  const pendingWrites: Uint8Array[] = []
+  let pendingWriteBytes = 0
+  let flushScheduled = false
+  let drainPromise: Promise<void> | undefined
+  let resolveDrain: (() => void) | undefined
+
+  const wakeDrain = () => {
+    const resolve = resolveDrain
+    resolveDrain = undefined
+    drainPromise = undefined
+    resolve?.()
+  }
+
+  const onDrain = () => wakeDrain()
+
+  const waitDrain = () => {
+    if (clientClosed || hasResError || res.destroyed) return Promise.resolve()
+    if (!drainPromise) {
+      drainPromise = new Promise<void>(resolve => {
+        resolveDrain = resolve
+        res.once("drain", onDrain)
+      })
+    }
+    return drainPromise
+  }
+
+  const flushWrites = (): boolean => {
+    flushScheduled = false
+    if (clientClosed || hasResError || res.destroyed || pendingWrites.length === 0) {
+      pendingWrites.length = 0
+      pendingWriteBytes = 0
+      return true
+    }
+    const batch = pendingWrites.length === 1
+      ? pendingWrites[0]
+      : Buffer.concat(pendingWrites, pendingWriteBytes)
+    pendingWrites.length = 0
+    pendingWriteBytes = 0
+    return res.write(batch)
+  }
+
+  const onTickFlush = () => {
+    if (!flushScheduled) return
+    if (!flushWrites()) void waitDrain()
+  }
+
+  const onResClose = () => {
+    if (res.writableFinished) return
+    clientClosed = true
+    flushScheduled = false
+    pendingWrites.length = 0
+    pendingWriteBytes = 0
+    wakeDrain()
+    void reader.cancel(new Error("Premature close")).catch(() => {})
+  }
+
+  const onResError = (error: unknown) => {
+    hasResError = true
+    resError = error
+    flushScheduled = false
+    pendingWrites.length = 0
+    pendingWriteBytes = 0
+    wakeDrain()
+    void reader.cancel(error).catch(() => {})
+  }
+
+  res.once("close", onResClose)
+  res.once("error", onResError)
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (hasResError) throw resError
+      if (clientClosed || res.destroyed) throw new Error("Premature close")
+      if (done) break
+      if (value.byteLength === 0) continue
+      pendingWrites.push(value)
+      pendingWriteBytes += value.byteLength
+      if (pendingWriteBytes >= 16_384) {
+        if (!flushWrites()) await waitDrain()
+      } else if (!flushScheduled) {
+        flushScheduled = true
+        process.nextTick(onTickFlush)
+      }
+      if (drainPromise) await drainPromise
+    }
+    if (hasResError) throw resError
+    if (clientClosed || res.destroyed) throw new Error("Premature close")
+    if (pendingWriteBytes > 0) flushWrites()
+    if (!res.writableEnded && !res.destroyed) {
+      await new Promise<void>((resolve, reject) => {
+        const cleanupEnd = () => {
+          res.off("finish", onFinish)
+          res.off("close", onEndClose)
+          res.off("error", onEndError)
+        }
+        const onFinish = () => {
+          cleanupEnd()
+          resolve()
+        }
+        const onEndClose = () => {
+          cleanupEnd()
+          if (res.writableFinished) resolve()
+          else reject(new Error("Premature close"))
+        }
+        const onEndError = (error: unknown) => {
+          cleanupEnd()
+          reject(error)
+        }
+        res.once("finish", onFinish)
+        res.once("close", onEndClose)
+        res.once("error", onEndError)
+        res.end()
+      })
+    }
+  } catch (error) {
+    if (pendingWriteBytes > 0 && !clientClosed && !hasResError && !res.destroyed) flushWrites()
+    await reader.cancel(error).catch(() => {})
+    throw error
+  } finally {
+    flushScheduled = false
+    pendingWrites.length = 0
+    pendingWriteBytes = 0
+    res.off("drain", onDrain)
+    res.off("close", onResClose)
+    res.off("error", onResError)
+    wakeDrain()
+    reader.releaseLock()
+  }
+}
+
+function createFinalWatcher(entry: RequestInfo): (chunk: Buffer) => void {
+  const carry = Buffer.allocUnsafe(maxPrefixCarry * 2)
+  let carryLen = 0
+  let final = false
+  return (chunk: Buffer) => {
+    if (entry.delivered || chunk.length === 0) return
+    let view = chunk
+    if (!final) {
+      let hit = -1
+      if (carryLen > 0) {
+        const headLen = Math.min(chunk.length, maxPrefixCarry)
+        chunk.copy(carry, carryLen, 0, headLen)
+        const boundary = carryLen + headLen === carry.length ? carry : carry.subarray(0, carryLen + headLen)
+        hit = findFinalEventEnd(boundary)
+        if (hit !== -1) {
+          final = true
+          view = chunk.subarray(Math.max(0, hit - carryLen))
+          carryLen = 0
+        }
+      }
+      if (!final) {
+        hit = findFinalEventEnd(chunk)
+        if (hit !== -1) {
+          final = true
+          view = chunk.subarray(hit)
+          carryLen = 0
+        } else {
+          carryLen = appendCarry(carry, carryLen, chunk, maxPrefixCarry)
+          return
+        }
+      }
+    }
+    if (view.length === 0) return
+    if (carryLen > 0) {
+      const headLen = Math.min(view.length, 2)
+      view.copy(carry, carryLen, 0, headLen)
+      if (hasEventBreak(carry.subarray(0, carryLen + headLen))) {
+        entry.delivered = true
+        return
+      }
+    }
+    if (hasEventBreak(view)) entry.delivered = true
+    else carryLen = appendCarry(carry, carryLen, view, 2)
+  }
+}
+
+function pipeNodeStream(
+  meta: NodeStreamMeta,
+  upstream: Response,
+  endpoint: Endpoint,
+  res: ServerResponse,
+  entry: RequestInfo,
+): Promise<void> {
+  const counting = upstream.ok && (endpoint === "/v1/responses" || endpoint === "/v1/chat/completions")
+  const watchFinal = endpoint === "/v1/responses" && upstream.ok && upstream.headers.get("content-type")?.startsWith("text/event-stream") === true
+  const tail = counting ? new ReplyTail() : undefined
+  if (tail) entry.replyTail = tail
+  const { stream, onChunk, onEnd } = meta
+  if (meta.hasPendingError) {
+    runNodeStreamClose(meta)
+    return Promise.reject(meta.pendingError)
+  }
+  if (meta.ended) {
+    for (let i = 0; i < onEnd.length; i++) onEnd[i]()
+    runNodeStreamClose(meta)
+    res.end()
+    return Promise.resolve()
+  }
+  if (meta.closed || stream.destroyed) {
+    runNodeStreamClose(meta)
+    return Promise.reject(new Error("Premature close"))
+  }
+  if (res.destroyed || res.writableEnded) {
+    runNodeStreamClose(meta)
+    stream.on("error", noop)
+    stream.destroy()
+    return Promise.resolve()
+  }
+
+  const observeFinal = watchFinal ? createFinalWatcher(entry) : undefined
+  const onChunkLen = onChunk.length
+  const singleChunkHook = onChunkLen === 1 ? onChunk[0] : undefined
+  let pendingFinal: Buffer[] | undefined
+
+  return new Promise<void>((resolve, reject) => {
+    let settled = false
+    let upstreamEnded = false
+    let paused = false
+    let flushScheduled = false
+    const pendingWrites: Buffer[] = []
+    let pendingWriteBytes = 0
+
+    const flushWrites = () => {
+      flushScheduled = false
+      if (settled || res.destroyed || pendingWrites.length === 0) {
+        pendingWrites.length = 0
+        pendingWriteBytes = 0
+        return
+      }
+      if (paused && !upstreamEnded) return
+      const batch = pendingWrites.length === 1
+        ? pendingWrites[0]
+        : Buffer.concat(pendingWrites, pendingWriteBytes)
+      pendingWrites.length = 0
+      pendingWriteBytes = 0
+      const ok = res.write(batch)
+      if (observeFinal && !entry.delivered) {
+        if (ok && !paused) {
+          observeFinal(batch)
+        } else {
+          if (!pendingFinal) pendingFinal = [batch]
+          else pendingFinal.push(batch)
+        }
+      }
+      if (!ok && !paused) {
+        paused = true
+        stream.pause()
+      }
+    }
+
+    const cleanup = () => {
+      pendingWrites.length = 0
+      pendingWriteBytes = 0
+      stream.off("data", onData)
+      stream.off("end", onStreamEnd)
+      stream.off("error", onStreamError)
+      stream.off("close", onStreamClose)
+      res.off("drain", onDrain)
+      res.off("finish", onResFinish)
+      res.off("close", onResClose)
+      res.off("error", onResError)
+    }
+
+    const finish = (error?: unknown) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      runNodeStreamClose(meta)
+      if (error !== undefined) reject(error)
+      else resolve()
+    }
+
+    const onDrain = () => {
+      paused = false
+      if (observeFinal && pendingFinal && pendingFinal.length > 0) {
+        for (let i = 0; i < pendingFinal.length; i++) observeFinal(pendingFinal[i])
+        pendingFinal.length = 0
+      }
+      if (!settled && pendingWrites.length > 0) flushWrites()
+      if (!settled && !paused && !upstreamEnded) stream.resume()
+    }
+
+    const onData = (raw: Buffer | string) => {
+      const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw)
+      if (tail) tail.push(chunk)
+      if (singleChunkHook) {
+        singleChunkHook(chunk)
+      } else if (onChunkLen > 1) {
+        for (let i = 0; i < onChunkLen; i++) onChunk[i](chunk)
+      }
+      if (res.destroyed || chunk.length === 0) return
+      pendingWrites.push(chunk)
+      pendingWriteBytes += chunk.length
+      if (!paused && pendingWriteBytes >= 16384) {
+        flushWrites()
+      } else if (!paused && !flushScheduled) {
+        flushScheduled = true
+        process.nextTick(flushWrites)
+      }
+    }
+
+    const onStreamEnd = () => {
+      upstreamEnded = true
+      for (let i = 0; i < onEnd.length; i++) onEnd[i]()
+      runNodeStreamClose(meta)
+      if (pendingWrites.length > 0) flushWrites()
+      if (!res.writableEnded && !res.destroyed) res.end()
+      else finish()
+    }
+
+    const onStreamError = (error: unknown) => {
+      finish(error)
+    }
+
+    const onStreamClose = () => {
+      if (!upstreamEnded) finish(new Error("Premature close"))
+    }
+
+    const onResFinish = () => {
+      finish()
+    }
+
+    const onResClose = () => {
+      if (!res.writableFinished) {
+        if (!stream.destroyed) {
+          stream.on("error", noop)
+          stream.destroy()
+        }
+        finish(new Error("Premature close"))
+      } else {
+        finish()
+      }
+    }
+
+    const onResError = (error: unknown) => {
+      if (!stream.destroyed) {
+        stream.on("error", noop)
+        stream.destroy()
+      }
+      finish(error)
+    }
+
+    stream.once("end", onStreamEnd)
+    stream.once("error", onStreamError)
+    stream.once("close", onStreamClose)
+    res.on("drain", onDrain)
+    res.once("finish", onResFinish)
+    res.once("close", onResClose)
+    res.once("error", onResError)
+    stream.on("data", onData)
+    if (!settled && !paused) stream.resume()
+  })
+}
+
 async function passthrough(
   config: TeleproxyConfig,
   selectUpstream: SelectUpstream,
@@ -473,58 +993,21 @@ async function passthrough(
   const allowed = endpoint === "/v1/responses" ? [...returnedResponseHeaders, ...codexResponseHeaders] : returnedResponseHeaders
   res.writeHead(upstream.status, returned(upstream.headers, allowed))
   if (!upstream.body) return void res.end()
+  const nodeMeta = claimNodeStream(upstream)
+  if (nodeMeta) return pipeNodeStream(nodeMeta, upstream, endpoint, res, entry)
   const source = Readable.fromWeb(upstream.body as NodeReadableStream)
   const counting = upstream.ok && (endpoint === "/v1/responses" || endpoint === "/v1/chat/completions")
   const watchFinal = endpoint === "/v1/responses" && upstream.ok && upstream.headers.get("content-type")?.startsWith("text/event-stream") === true
   if (!counting && !watchFinal) return pipeline(source, res)
   const tail = counting ? new ReplyTail() : undefined
   if (tail) entry.replyTail = tail
-  const carry = watchFinal ? Buffer.allocUnsafe(maxPrefixCarry * 2) : undefined
+  const observeFinal = watchFinal ? createFinalWatcher(entry) : undefined
   // The generator resumes after a chunk only once it was written to a client that is still connected.
   await pipeline(source, async function* (chunks: AsyncIterable<Buffer>) {
-    let carryLen = 0
-    let final = false
     for await (const chunk of chunks) {
       if (tail) tail.push(chunk)
       yield chunk
-      if (!carry || entry.delivered || chunk.length === 0) continue
-      let view = chunk
-      if (!final) {
-        let hit = -1
-        if (carryLen > 0) {
-          const headLen = Math.min(chunk.length, maxPrefixCarry)
-          chunk.copy(carry, carryLen, 0, headLen)
-          const boundary = carryLen + headLen === carry.length ? carry : carry.subarray(0, carryLen + headLen)
-          hit = findFinalEventEnd(boundary)
-          if (hit !== -1) {
-            final = true
-            view = chunk.subarray(Math.max(0, hit - carryLen))
-            carryLen = 0
-          }
-        }
-        if (!final) {
-          hit = findFinalEventEnd(chunk)
-          if (hit !== -1) {
-            final = true
-            view = chunk.subarray(hit)
-            carryLen = 0
-          } else {
-            carryLen = appendCarry(carry, carryLen, chunk, maxPrefixCarry)
-            continue
-          }
-        }
-      }
-      if (view.length === 0) continue
-      if (carryLen > 0) {
-        const headLen = Math.min(view.length, 2)
-        view.copy(carry, carryLen, 0, headLen)
-        if (hasEventBreak(carry.subarray(0, carryLen + headLen))) {
-          entry.delivered = true
-          continue
-        }
-      }
-      if (hasEventBreak(view)) entry.delivered = true
-      else carryLen = appendCarry(carry, carryLen, view, 2)
+      if (observeFinal) observeFinal(chunk)
     }
   }, res)
 }
@@ -596,11 +1079,23 @@ async function translated(config: TeleproxyConfig, selectUpstream: SelectUpstrea
 
   if (stream) {
     if (!upstream.body) throw new HttpError(502, "api_error", "upstream sent no stream")
+    const nodeMeta = claimNodeStream(upstream)
+    if (res.destroyed || res.writableEnded) {
+      if (nodeMeta) {
+        runNodeStreamClose(nodeMeta)
+        nodeMeta.stream.on("error", noop)
+        nodeMeta.stream.destroy()
+      } else {
+        await upstream.body.cancel().catch(() => {})
+      }
+      return
+    }
+    const source = nodeMeta ? nodeStreamChunks(nodeMeta) : upstream.body
     const events = from === "messages"
-      ? writeMessagesStream(translateObserved("responses", "messages", readResponsesStream(upstream.body), entry))
-      : writeResponsesStream(translateObserved("messages", "responses", readMessagesStream(upstream.body), entry))
+      ? writeMessagesStream(translateObserved("responses", "messages", readResponsesStream(source), entry))
+      : writeResponsesStream(translateObserved("messages", "responses", readMessagesStream(source), entry))
     res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache" })
-    await pipeline(Readable.fromWeb(events as NodeReadableStream), res)
+    await writeStreamToResponse(events, res)
     return
   }
 
@@ -794,10 +1289,25 @@ function readBody(req: IncomingMessage): Promise<Buffer> {
   })
 }
 
+/** Decodes at most `limit` characters as `text()` would, then drops the rest of the body. */
+async function readPrefix(response: Response, limit: number): Promise<string> {
+  if (!response.body) return ""
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let text = ""
+  while (text.length < limit) {
+    const { done, value } = await reader.read()
+    if (done) return (text + decoder.decode()).slice(0, limit)
+    text += decoder.decode(value, { stream: true })
+  }
+  void reader.cancel().catch(() => {})
+  return text.slice(0, limit)
+}
+
 async function upstreamErrorMessage(upstream: Response): Promise<string> {
   const fallback = `upstream returned HTTP ${upstream.status}`
   try {
-    const parsed = JSON.parse((await upstream.text()).slice(0, 65_536)) as { error?: { message?: unknown } }
+    const parsed = JSON.parse(await readPrefix(upstream, 65_536)) as { error?: { message?: unknown } }
     const message = parsed.error?.message
     return typeof message === "string" && message ? message.slice(0, 500) : fallback
   } catch {

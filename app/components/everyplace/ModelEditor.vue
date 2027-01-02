@@ -76,7 +76,7 @@ async function save(remove = false) {
       body: { revision: revision.value, machineId: machineId.value || null, target: target.value, defaults: remove || useLocal.value ? null : values.value, remove },
     })
   } catch (e) {
-    error.value = "Couldn’t save model settings. Try again."
+    error.value = `Couldn’t save model settings. ${problemText(e)}`
     if ((e as { statusCode?: number }).statusCode === 409) {
       try {
         await props.refresh()

@@ -1,14 +1,64 @@
 // What the Add skill modal and the Source tab call. npm and GitHub go through GET /api/import; a skill index
 // sits on any host, so the browser reads it directly, without cookies, and only when that host allows it (CORS).
 import { checkDigest, formatSource, ImportError, indexEntries, LIMITS, parseSource, readLimited, skillName, skillsInArchive, type ImportedSkill } from "../../shared/skill-import.ts"
+import { trimEndChars } from "../../shared/trim-end.ts"
+import { problemText } from "./services.ts"
 
 const INDEX_PATHS = ["/.well-known/agent-skills/index.json", "/.well-known/skills/index.json"]
+const IMPORT_CONCURRENCY = 6
+
+async function mapConcurrent<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (!items.length) return []
+  const results: R[] = []
+  let next = 0
+  let failed = false
+  const run = async () => {
+    while (!failed && next < items.length) {
+      const index = next++
+      try {
+        results[index] = await worker(items[index]!, index)
+      } catch (error) {
+        failed = true
+        throw error
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, run))
+  return results
+}
+
+/** Saves a batch of skills with bounded concurrency, keeping the failure count and last created item in batch order. */
+export async function saveSkillBatch<T, R>(
+  batch: readonly T[],
+  saveOne: (skill: T) => Promise<R>,
+  concurrency = IMPORT_CONCURRENCY,
+): Promise<{ failed: number; last: R | undefined }> {
+  type Outcome = { ok: true; item: R } | { ok: false }
+  const outcomes = await mapConcurrent<T, Outcome>(batch, concurrency, async (skill): Promise<Outcome> => {
+    try {
+      return { ok: true, item: await saveOne(skill) }
+    } catch {
+      return { ok: false }
+    }
+  })
+  let failed = 0
+  let last: R | undefined
+  for (const outcome of outcomes) {
+    if (outcome.ok) last = outcome.item
+    else failed++
+  }
+  return { failed, last }
+}
 
 /** The index files to try for an `index:` address: the file itself, or both well-known paths under it. */
 export function indexCandidates(url: string) {
   const at = new URL(url)
   if (at.pathname.endsWith(".json")) return [at.toString()]
-  const base = at.pathname.replace(/\/+$/, "")
+  const base = trimEndChars(at.pathname, "/")
   return INDEX_PATHS.map((path) => new URL(`${base}${path}`, at.origin).toString())
 }
 
@@ -46,22 +96,25 @@ export async function importIndex(address: string, fetcher: Fetch = fetch): Prom
   if (!indexUrl) throw failure ?? new ImportError("No skill index found there.", 404)
 
   const stored = `index:${indexUrl}`
-  const skills = new Map<string, ImportedSkill>()
-  for (const entry of indexEntries(index, indexUrl)) {
+  const entries = indexEntries(index, indexUrl)
+  const loaded = await mapConcurrent<typeof entries[number], ImportedSkill | undefined>(entries, IMPORT_CONCURRENCY, async (entry) => {
     if (entry.type === "archive") {
       const data = await download(entry.url, LIMITS.download, `the archive of ${entry.name}`, fetcher)
       await checkDigest(data, entry.digest, entry.name)
       if (data[0] === 0x50 && data[1] === 0x4b) throw new ImportError(`${entry.name} is a zip archive; Everyplace reads tar and .tar.gz.`, 422)
       const [skill] = await skillsInArchive(data, { base: "", stripTop: false, source: () => stored })
       const name = skill && skillName(skill.body, entry.name)
-      if (skill && name && !skills.has(name)) skills.set(name, { ...skill, name })
-    } else {
-      const data = await download(entry.url, LIMITS.skillFile, `the SKILL.md of ${entry.name}`, fetcher)
-      if (entry.type === "skill-md") await checkDigest(data, entry.digest, entry.name)
-      const body = new TextDecoder().decode(data)
-      const name = skillName(body, entry.name)
-      if (!skills.has(name)) skills.set(name, { name, body, source: stored })
+      return skill && name ? { ...skill, name } : undefined
     }
+    const data = await download(entry.url, LIMITS.skillFile, `the SKILL.md of ${entry.name}`, fetcher)
+    if (entry.type === "skill-md") await checkDigest(data, entry.digest, entry.name)
+    const body = new TextDecoder().decode(data)
+    const name = skillName(body, entry.name)
+    return { name, body, source: stored }
+  })
+  const skills = new Map<string, ImportedSkill>()
+  for (const skill of loaded) {
+    if (skill && !skills.has(skill.name)) skills.set(skill.name, skill)
   }
   return [...skills.values()]
 }
@@ -76,7 +129,5 @@ export async function importSkills(input: string): Promise<ImportedSkill[]> {
 
 /** The message to show for a failed import: ours as written, the server's from its JSON body. */
 export function importFailure(error: unknown) {
-  if (error instanceof ImportError) return error.message
-  const message = (error as { data?: { message?: unknown } })?.data?.message
-  return typeof message === "string" && message ? message : "Couldn't read that source. Check the name and that it's public."
+  return error instanceof ImportError ? error.message : problemText(error)
 }

@@ -2,11 +2,12 @@
 import { Markdown } from "@comark/vue"
 import { useEventListener } from "@vueuse/core"
 import { DocumentEditor } from "vite-hub/ui"
-import type { Item, WorkspaceDetail } from "../Workspace.vue"
+import type { Item, WorkspaceDetail } from "../../../shared/workspace"
+import LoadError from "./LoadError.vue"
 import BlockEditor from "./BlockEditor.vue"
 
-const props = defineProps<{ skill: Item; path: string; workspace: WorkspaceDetail }>()
-const emit = defineEmits<{ back: []; refresh: [] }>()
+const props = defineProps<{ skill: Item; path: string; loading?: boolean; error?: string | null; workspace: WorkspaceDetail }>()
+const emit = defineEmits<{ retry: []; back: []; refresh: [] }>()
 const toast = useToast()
 
 const text = computed(() => props.skill.files?.[props.path] ?? "")
@@ -44,6 +45,7 @@ onMounted(() => { unregister = router.beforeEach(() => finishEditing()) })
 onBeforeUnmount(() => unregister?.())
 
 async function publish() {
+  if (props.loading || outdated.value || publishing.value || !editable.value || !dirty.value) return
   publishing.value = true
   const submitted = draft.value
   try {
@@ -86,7 +88,10 @@ function discard() {
       <span>A newer version is available. Copy your edits before reloading.</span>
       <UiButton label="Load latest version" variant="outline" class="rounded-full" @click="discard" />
     </div>
+    <LoadError v-if="loading && error && !dirty" :description="error" title="File unavailable" label="Retry" @retry="emit('retry')" />
+    <p v-else-if="loading && !dirty" role="status" class="mt-4 text-sm text-muted">Loading file…</p>
     <DocumentEditor
+      v-else
       v-model="draft"
       v-model:mode="mode"
       :source-toggle="editable"
@@ -102,7 +107,7 @@ function discard() {
       </template>
       <template v-if="editable" #actions>
         <UiButton v-if="dirty" :disabled="publishing" class="rounded-full" variant="ghost" size="sm" label="Discard" @click="discard" />
-        <UiButton class="rounded-full" size="sm" label="Publish changes" :disabled="!dirty || outdated" :loading="publishing" @click="publish" />
+        <UiButton class="rounded-full" size="sm" label="Publish changes" :disabled="loading || !dirty || outdated" :loading="publishing" @click="publish" />
       </template>
       <template v-if="!editable" #body>
         <Markdown v-if="markdown" :value="text" class="skill-file" />

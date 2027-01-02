@@ -3,23 +3,90 @@ import type { JobReport } from "../server/utils/everyplace-schemas.ts"
 import { windowDays } from "./usage-view.ts"
 
 export type MachineJobs = InferOutput<typeof JobReport> & { machineId: string }
-type Day = MachineJobs["days"][number]
 
-function totals(rows: Day[]) {
-  const result = { count: 0, waitMs: 0, runMs: 0, waitedLonger: 0, remote: 0, retried: 0, failed: 0, neverStarted: 0 }
-  for (const row of rows) {
-    for (const key of Object.keys(result) as (keyof typeof result)[]) result[key] += row[key]
-  }
-  return {
-    ...result,
-    wait: result.count ? result.waitMs / result.count : null,
-    run: result.count ? result.runMs / result.count : null,
-  }
+interface JobBucket {
+  day: string
+  count: number
+  waitMs: number
+  runMs: number
+  waitedLonger: number
+  remote: number
+  retried: number
+  failed: number
+  neverStarted: number
+  wait: number | null
+  run: number | null
 }
 
-export function jobUsage(reports: MachineJobs[], lane: string, now: number) {
+export function jobUsage(reports: Pick<MachineJobs, "days">[], lane: string, now: number) {
   const dates = windowDays(7, now)
-  const rows = reports.flatMap(report => report.days).filter(row => (!lane || row.lane === lane) && dates.includes(row.day))
-  const days = dates.map(day => ({ day, ...totals(rows.filter(row => row.day === day)) }))
-  return { ...totals(rows), days, peak: Math.max(1, ...days.map(day => (day.wait ?? 0) + (day.run ?? 0))) }
+  const buckets = new Map<string, JobBucket>()
+  const days: JobBucket[] = []
+  for (let i = 0; i < dates.length; i++) {
+    const day = dates[i]!
+    const bucket: JobBucket = {
+      day, count: 0, waitMs: 0, runMs: 0, waitedLonger: 0, remote: 0, retried: 0, failed: 0, neverStarted: 0, wait: null, run: null,
+    }
+    days.push(bucket)
+    buckets.set(day, bucket)
+  }
+  let count = 0
+  let waitMs = 0
+  let runMs = 0
+  let waitedLonger = 0
+  let remote = 0
+  let retried = 0
+  let failed = 0
+  let neverStarted = 0
+  for (let i = 0; i < reports.length; i++) {
+    const reportDays = reports[i]!.days
+    for (let j = 0; j < reportDays.length; j++) {
+      const row = reportDays[j]!
+      if (lane && row.lane !== lane) continue
+      const bucket = buckets.get(row.day)
+      if (!bucket) continue
+      bucket.count += row.count
+      bucket.waitMs += row.waitMs
+      bucket.runMs += row.runMs
+      bucket.waitedLonger += row.waitedLonger
+      bucket.remote += row.remote
+      bucket.retried += row.retried
+      bucket.failed += row.failed
+      bucket.neverStarted += row.neverStarted
+      count += row.count
+      waitMs += row.waitMs
+      runMs += row.runMs
+      waitedLonger += row.waitedLonger
+      remote += row.remote
+      retried += row.retried
+      failed += row.failed
+      neverStarted += row.neverStarted
+    }
+  }
+  let peak = 1
+  for (let i = 0; i < days.length; i++) {
+    const bucket = days[i]!
+    if (bucket.count) {
+      const wait = bucket.waitMs / bucket.count
+      const run = bucket.runMs / bucket.count
+      bucket.wait = wait
+      bucket.run = run
+      const total = wait + run
+      if (total > peak) peak = total
+    }
+  }
+  return {
+    count,
+    waitMs,
+    runMs,
+    waitedLonger,
+    remote,
+    retried,
+    failed,
+    neverStarted,
+    wait: count ? waitMs / count : null,
+    run: count ? runMs / count : null,
+    days,
+    peak,
+  }
 }

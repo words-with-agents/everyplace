@@ -1,13 +1,13 @@
 <script setup lang="ts">
 // A dial per computer: each running job is an orbit that closes when it reaches its usual time, and waiting jobs circle outside.
 import type { MachineJobs } from "../../../shared/jobs"
-import { computerColor } from "../../utils/computer"
 import type { Machine } from "../Workspace.vue"
 import ComputerDevice from "./ComputerDevice.vue"
 
 type Job = MachineJobs["queue"][number] & { key: string }
 const props = defineProps<{ computers: { machine: Machine; jobs: Job[]; stale: boolean }[]; now: number; active?: string }>()
 
+const computerColor = useComputerColor()
 const OUTER = 78
 const dials = computed(() => props.computers.map(({ machine, jobs, stale }) => {
   const running = jobs.filter(job => job.startedAt != null)
@@ -28,7 +28,7 @@ const dials = computed(() => props.computers.map(({ machine, jobs, stale }) => {
 
 <template>
   <ul class="grid grid-cols-[repeat(auto-fit,minmax(150px,1fr))] gap-6 sm:grid-cols-[repeat(auto-fit,minmax(176px,1fr))]">
-    <li v-for="dial in dials" :key="dial.machine.id" class="flex flex-col items-center gap-3 text-center" :style="{ '--color': computerColor(dial.machine.icon) }">
+    <li v-for="dial in dials" :key="dial.machine.id" class="flex flex-col items-center gap-3 text-center" :style="{ '--color': computerColor(dial.machine.id) }">
       <span class="dial" aria-hidden="true">
         <span v-if="dial.waiting.length" class="dial-waiting">
           <i v-for="(job, index) in dial.waiting" :key="job.key" :style="{ rotate: `${index / Math.max(24, dial.waiting.length)}turn` }" :data-dim="!!active && active !== job.key || undefined" />

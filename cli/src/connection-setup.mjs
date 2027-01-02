@@ -1,15 +1,18 @@
 // `everyplace connections add`: register a saved connection in this computer's Codex home, with the
 // OAuth client settings Codex needs to refresh. The client secret has one copy, in that config.toml.
 import { randomBytes } from "node:crypto"
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs"
-import { dirname, join, resolve } from "node:path"
+import { chmodSync, lstatSync, mkdirSync, readFileSync } from "node:fs"
+import { join } from "node:path"
 import { createInterface } from "node:readline"
 import { Writable } from "node:stream"
 import { standardPlaces } from "fleethosts/places"
 import { replaceIfUnchanged, setTomlTable } from "skillrc/io"
 import { serversIn } from "./connection-commands.mjs"
 import { hostedByGoogle, needsClient } from "./connection-presets.mjs"
-import { KEY } from "./connection-state.mjs"
+import { KEY, keyFor } from "./connection-state.mjs"
+import { insideCheckout } from "./files.mjs"
+
+export { insideCheckout }
 
 const places = standardPlaces("everyplace")
 
@@ -40,16 +43,13 @@ function savedConnection(store, name) {
   } catch {
     throw new Error("Cannot read connections.json. Sync this profile first.")
   }
-  const saved = Array.isArray(rows) && rows.find(row => row?.name === name && URL.canParse(row.url))
+  const usable = Array.isArray(rows) ? rows.filter(row => typeof row?.name === "string" && URL.canParse(row.url)) : []
+  const exact = usable.find(row => row.name === name)
+  const matches = exact ? [exact] : usable.filter(row => name && keyFor(row.name) === name)
+  if (matches.length > 1) throw new Error(`More than one saved connection matches ${name}. Use its full name in quotes.`)
+  const [saved] = matches
   if (!saved) throw new Error(`No saved connection named ${name} in this profile.`)
   return saved
-}
-
-export function insideCheckout(dir) {
-  for (let at = existsSync(dir) ? realpathSync(dir) : resolve(dir); ; at = dirname(at)) {
-    if (existsSync(join(at, ".git"))) return true
-    if (dirname(at) === at) return false
-  }
 }
 
 function readSecretFile(file) {
@@ -90,7 +90,7 @@ function registration(config, saved, as) {
   const text = stat ? readFileSync(config, "utf8") : undefined
   const servers = serversIn(text ?? "")
   const adopted = Object.keys(servers).find(key => servers[key]?.url === saved.url)
-  const key = adopted ?? as ?? saved.name
+  const key = adopted ?? as ?? keyFor(saved.name)
   if (!adopted && !KEY.test(key)) throw new Error("Choose a key of lowercase letters, digits, - and _ with --as <key>.")
   if (!adopted && servers[key]) throw new Error(`${key} is already registered with another address. Choose another key with --as <key>.`)
   return { text, servers, adopted, key }

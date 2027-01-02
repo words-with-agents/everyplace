@@ -3,7 +3,7 @@
 `everyplace migrate` lists the skills and MCP servers on this computer and writes an import file for the skills you choose. It needs no pairing and leaves agent files, links and settings untouched.
 
 ```sh
-npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace migrate
+npx --yes --allow-remote=root --package=https://everyplace.dev/everyplace.tgz everyplace migrate
 ```
 
 ## What it reads

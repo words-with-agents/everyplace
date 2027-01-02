@@ -1,12 +1,13 @@
 import { execFile } from "node:child_process"
-import { existsSync, lstatSync, mkdirSync, readFileSync, statfsSync, writeFileSync, renameSync, unlinkSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statfsSync, writeFileSync, renameSync, unlinkSync } from "node:fs"
 import { availableParallelism, freemem, homedir, hostname, totalmem } from "node:os"
-import { basename, join, resolve } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 import { createInterface } from "node:readline/promises"
 import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 import { parseArgs, promisify } from "node:util"
-import { HOSTED_ORIGIN, pairingOrigin } from "./origin.mjs"
+import { HOSTED_ORIGIN, npxCli, pairingOrigin } from "./origin.mjs"
+import { toolFailure, unreached, UnreadableAnswer } from "./usage/failure.mjs"
 
 const HELP = `everyplace: your Everyplace skills, scripts, instructions and connections on this computer
 
@@ -18,6 +19,7 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace accounts codex --launcher                  install and print the Codex launcher path
   everyplace accounts login|logout claude <name>        sign a Claude account in or out on this computer
   everyplace pair [--name <computer>] [--server <url>]          connect this computer: open the page it prints and approve it
+  everyplace pair --watch                                      connect this computer and keep it in sync, as sync --watch does
   everyplace pair --skills-only                                pair without profile connections, instructions, scripts or model settings
   everyplace pair --private-from <user@host>                   fetch missing skill files from this trusted SSH account on future syncs
   everyplace pair --tailscale [--peer <id>]                    choose an online computer you trust over SSH
@@ -60,7 +62,7 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace workflows --clear-limitations [--share-limitations]   clear private reports and optionally retract shared counts
   everyplace actions [--kind <kind>] [--subject <id>] [--after <ms>] [--before <cursor>] [--limit N] [--json]  list what Everyplace did automatically on this computer
   everyplace mcp [--share-usage] [--workflows] [--decisions] [--actions] [--report-limitations] [--fleet-limitations]   serve local usage over stdio (read only by default)
-  everyplace github --login <login> --repo <owner/name> [--file <path>]... serve read-only GitHub tools for one repo over MCP stdio, using gh
+  everyplace github --login <login> --repo <owner/name>... [--file <path>]... serve read-only GitHub tools for these repos over MCP stdio, using gh
   everyplace gateway --codex-home <dir> --netlify-team <alias>:<slug>  list Netlify teams and projects for one team
   everyplace gateway launcher                                  install one gateway launcher in the data folder for every profile
   everyplace gateway prepare --codex-home <dir> --allow <server.tool>...  prepare a private search index for public docs and local Node servers
@@ -137,9 +139,23 @@ export function paths(env = process.env) {
 
 const readConfig = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null)
 
-function writeConfig(file, config) {
-  mkdirSync(join(file, ".."), { recursive: true, mode: 0o700 })
-  writeFileSync(file, JSON.stringify(config, null, 2) + "\n", { mode: 0o600, flag: "wx" })
+/** The file is there whole or not at all, because no command works with half of it. Fails if there is one already. */
+async function writeConfig({ config: file, data }, config) {
+  mkdirSync(data, { recursive: true, mode: 0o700 })
+  const { withStoreLock } = await import("./sync-revision.mjs")
+  await withStoreLock(data, () => {
+    if (existsSync(file)) throw new Error("Another command paired this computer first. Remove the computer you just approved from Computers.")
+    const whole = `${file}.new`
+    // Left by a pair that was cut short.
+    rmSync(whole, { force: true })
+    try {
+      writeFileSync(whole, JSON.stringify(config, null, 2) + "\n", { mode: 0o600, flag: "wx" })
+      renameSync(whole, file)
+    } catch (error) {
+      rmSync(whole, { force: true })
+      throw error
+    }
+  })
 }
 
 function checkDestination(config, { workspace, server }) {
@@ -176,7 +192,7 @@ async function operationApp(where, { grants = new Set(), upload, skillsOnly = fa
   const files = await import("./files.mjs")
   const checks = makePairingChecks(where, skillsOnly, files)
   const config = readConfig(where.config)
-  const { workflowClient } = await import("./usage/workflows.mjs")
+  let workflowsMod
   const send = (pairing, body) => {
     checks.checkPairing(config, true)
     return post(pairing.server, body.limitations ? "/api/device/limitations" : "/api/device/workflows", body, pairing.token, "error",
@@ -187,7 +203,7 @@ async function operationApp(where, { grants = new Set(), upload, skillsOnly = fa
     checkPairing: full => checks.checkPairing(config, full),
     fallback: input => post(config.server, "/api/device/claude-fallback", input, config.token, "error", AbortSignal.timeout(10_000)),
     checkDestination: values => checkDestination(config, values),
-    client: values => workflowClient(where, config, values, full => checks.checkPairing(config, full), send),
+    client: async values => (await (workflowsMod ??= import("./usage/workflows.mjs"))).workflowClient(where, config, values, full => checks.checkPairing(config, full), send),
   }
 }
 
@@ -216,15 +232,55 @@ export class ApiError extends Error {
   }
 }
 
-async function post(server, path, body, token, redirect, signal) {
-  const res = await fetch(new URL(path, server), {
-    method: "POST",
-    redirect, signal,
-    headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
-    body: JSON.stringify(body),
+const readJson = res => res.json().catch(error => { throw error instanceof SyntaxError ? new UnreadableAnswer() : error })
+
+function validSyncItem(item, holdsItems) {
+  if (item?.kind === "skill" && item.source != null && typeof item.source !== "string") return false
+  if (item?.disabledAgents !== undefined && (!Array.isArray(item.disabledAgents) || !item.disabledAgents.every(agent => typeof agent === "string"))) return false
+  if (item?.held !== undefined) return holdsItems && item.held === true && typeof item.id === "string" && item.id.length > 0
+  return ["skill", "connection", "script", "instruction"].includes(item?.kind)
+    && typeof item.name === "string" && item.name.length > 0 && typeof item.body === "string"
+}
+
+// `answerWithin` limits the wait for the response to start, so a slow download that keeps arriving is never cut off.
+async function post(server, path, body, token, redirect, signal, answerWithin) {
+  const control = answerWithin ? new AbortController() : undefined
+  const timer = control && setTimeout(() => control.abort(new DOMException("The server did not answer", "TimeoutError")), answerWithin)
+  let res
+  try {
+    res = await fetch(new URL(path, server), {
+      method: "POST",
+      redirect, signal: control?.signal ?? signal,
+      headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify(body),
+    })
+  } finally {
+    clearTimeout(timer)
+  }
+  const data = await readJson(res).catch(error => {
+    if (res.ok) throw error
+    return {}
   })
-  const data = await res.json().catch(() => ({}))
-  if (!res.ok) throw new ApiError(res.status, data.message || data.statusText || `${res.status} ${res.statusText}`)
+  if (!res.ok) throw new ApiError(res.status, data?.message || data?.statusText || `${res.status} ${res.statusText}`)
+  // Only a valid sync can grant session sharing by omitting shareSessions.
+  if (path === "/api/device/sync" && (
+    !Number.isSafeInteger(data?.revision) || data.revision < 0
+    || ((data.revision !== body.since || data.items != null) && !Array.isArray(data.items))
+    || (data.items != null && !data.items.every(item => validSyncItem(item, body.holdsItems)))
+    || (data.shareSessions !== undefined && typeof data.shareSessions !== "boolean")
+  )) throw new UnreadableAnswer()
+  if (path === "/api/device/sync" && data.items?.some(item => item.kind === "skill" && item.files != null)) {
+    const { releaseFiles } = await import("./skill-files.mjs")
+    for (const item of data.items) {
+      if (item.kind !== "skill" || item.files == null) continue
+      if (typeof item.files !== "object" || Array.isArray(item.files)) throw new UnreadableAnswer()
+      try {
+        releaseFiles(item)
+      } catch {
+        throw new UnreadableAnswer()
+      }
+    }
+  }
   return data
 }
 
@@ -258,19 +314,66 @@ async function diskCheck(home, env) {
   }
 }
 
-async function machineState(home, jobs, env) {
-  let diskFree = null
-  try {
-    const stats = statfsSync(home)
-    diskFree = stats.bavail * stats.bsize
-  } catch {}
-  const memoryPressure = process.platform === "darwin" ? await macMemoryPressure() : undefined
-  return { diskFree, memoryFree: freemem(), memoryPressure, jobs: jobs ? await fleetJobs(env) : [] }
-}
-
 function watchFileStamp(file) {
   const entry = lstatSync(file, { bigint: true, throwIfNoEntry: false })
   return entry ? `${entry.dev}:${entry.ino}:${entry.size}:${entry.mtimeNs}:${entry.ctimeNs}` : "missing"
+}
+
+// An upload is at most about 260 KB, so this is generous for a slow link and still far under Node's 300 s.
+const SYNC_ANSWER_MS = 90_000
+const CONFLICT_RETRY_MS = 15 * 60_000
+const AGENT_FILES_MEMORY_TTL = 300_000
+const MAX_CONFLICT_WATCH_PATHS = 256
+
+function isConflictUnchanged(cached, res, fileStamp, realNow) {
+  if (!cached) return false
+  if (cached.revision !== res.revision || cached.skillsOnly !== Boolean(res.skillsOnly)) return false
+  if (realNow() - cached.checkedAt >= CONFLICT_RETRY_MS) return false
+  for (let i = 0; i < cached.paths.length; i++) {
+    if (fileStamp(cached.paths[i]).stamp !== cached.stamps[i]) return false
+  }
+  return true
+}
+
+function stampConflictPaths(paths, fileStamp) {
+  const stamps = []
+  let settled = true
+  for (const path of paths) {
+    const entry = fileStamp(path)
+    stamps.push(entry.stamp)
+    if (!entry.settled) settled = false
+  }
+  return { stamps, settled }
+}
+
+function collectConflictPaths({ where, config, applyReport, settings, pairingKey, manifestFile, sidecarWatch, settingsConflictPaths }) {
+  const watched = new Set([manifestFile(where.store)])
+  if (applyReport) {
+    for (const path of applyReport.kept) {
+      watched.add(path)
+      watched.add(dirname(path))
+    }
+    if (applyReport.conflicts.length) {
+      if (where.sidecars) watched.add(where.sidecars)
+      watched.add(join(where.data, "private", "skill-recovery", pairingKey(config)))
+      for (const path of sidecarWatch.paths) watched.add(path)
+    }
+  }
+  if (settings === "conflict") {
+    for (const path of settingsConflictPaths(where)) watched.add(path)
+  }
+  return watched.size <= MAX_CONFLICT_WATCH_PATHS ? [...watched] : null
+}
+
+function mtimeStamp(file, emptyWhenZero = false) {
+  const entry = lstatSync(file, { bigint: true, throwIfNoEntry: false })
+  if (!entry || (emptyWhenZero && entry.size === 0n)) return "empty"
+  return `${entry.dev}:${entry.ino}:${entry.size}:${entry.mtimeNs}`
+}
+
+function usageDbStamp(data) {
+  const db = join(data, "usage", "usage.db")
+  return `${mtimeStamp(db)}|${mtimeStamp(db + "-wal", true)}`
 }
 
 function checkSyncPairing(file, config) {
@@ -278,14 +381,25 @@ function checkSyncPairing(file, config) {
 }
 
 /** One poll. Returns the profile revision now on disk. */
-export async function syncOnce({ config, where, since, applied, log, jobs = false, tailscale = false, shareAgentFiles = false, reportAgentFiles = true, adopt = [], env = process.env, watchCache, hooks }) {
+export async function syncOnce({ config, where, since, applied, log, requireSkillsOnly = false, jobs = false, tailscale = false, shareAgentFiles = false, reportAgentFiles = true, adopt = [], env = process.env, watchCache, hooks, diskCheck: checkDisk = diskCheck }) {
   const { config: file, store, home } = where
   checkSyncPairing(file, config)
-  const [{ hash, writeFile }, { agentFiles, managedBlocks }, { claudePool, machineSetup, skillRootsStamp, teleproxyService }] = await Promise.all([
+  const [
+    { fileStamp, hash, manifestFile, pairingKey, realNow, writeFile },
+    { agentFiles, managedBlocks },
+    { claudePool, machineSetup, runningBuilds, skillRootsStamp, teleproxyService },
+    { computerLoad },
+  ] = await Promise.all([
     import("./files.mjs"),
     import("./agent-files.mjs"),
     import("./setup.mjs"),
+    import("./load.mjs"),
   ])
+  // A watcher asks every ten minutes: each Teleproxy logs the request.
+  const cachedBuilds = watchCache?.builds && Date.now() - watchCache.builds.at < 600_000 ? watchCache.builds.value : undefined
+  const buildsPromise = cachedBuilds ? undefined : runningBuilds(home, env)
+  const jobsPromise = jobs ? fleetJobs(env) : undefined
+  const pressurePromise = process.platform === "darwin" ? macMemoryPressure() : undefined
   let cachedSkills
   let rootStamp
   if (watchCache) {
@@ -297,16 +411,14 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   const hardware = { cores: availableParallelism(), memoryTotal: totalmem() }
   const base = { ...machineSetup(store, home, env, cachedSkills), ...hardware }
   const pool = claudePool(home, env)
-  const setup = base.claudeAccounts || base.codexAccounts ? { ...base, teleproxyService: await teleproxyService(pool) } : base
-  if (watchCache && !cachedSkills && rootStamp?.settled) {
-    watchCache.skills = { stamp: rootStamp.stamp, value: setup.skills, at: Date.now() }
-  }
-  const state = { ...await machineState(home, jobs, env), modelSettings: true, ...(setup.claudeAccounts && { claudeFallback: true }), accountSelection: true, setup, skillTargets: true, connectionTargets: true, skillFiles: true }
+  const hasPoolAccounts = Boolean(base.claudeAccounts || base.codexAccounts)
+  const servicePromise = cachedBuilds && hasPoolAccounts ? teleproxyService(pool) : undefined
   // The agents' files go up when they change, and on the first poll of a run.
   const sentFile = join(where.data, "agent-files-sent")
-  const changedAgentFiles = (first) => {
+  const changedAgentFiles = (first, reuseMemory = false) => {
     if (!reportAgentFiles) return {}
-    const files = agentFiles({ home, env: where.agentEnv, share: shareAgentFiles, managed: managedBlocks(store) })
+    const memoryTtlMs = watchCache || reuseMemory ? AGENT_FILES_MEMORY_TTL : 0
+    const files = agentFiles({ home, env: where.agentEnv, share: shareAgentFiles, managed: managedBlocks(store), memoryTtlMs })
     const digest = hash(JSON.stringify(files))
     const lastSent = where.lastAgentFilesDigest ?? (existsSync(sentFile) ? readFileSync(sentFile, "utf8") : undefined)
     if (!first && lastSent === digest) return {}
@@ -318,67 +430,180 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
       },
     }
   }
-  const before = changedAgentFiles(since === -1)
-  const res = await post(config.server, "/api/device/sync", { applied, since, ...state, agentFiles: before.agentFiles }, config.token)
+  // One discovery marker per profile. The computer list is always read live.
+  function saveCua(response) {
+    const file = join(where.data, "cua-enabled")
+    const enabled = response.cua && !response.skillsOnly ? pairingKey(config) : ""
+    if (enabled !== (existsSync(file) ? readFileSync(file, "utf8") : "")) writeFile(file, enabled)
+  }
+  // A watcher keeps the last full list, so a poll asks only what changed since it.
+  const before = changedAgentFiles(watchCache ? !watchCache.held : since === -1)
+  let diskFree = null
+  try {
+    const stats = statfsSync(home)
+    diskFree = stats.bavail * stats.bsize
+  } catch {}
+  const memoryFree = freemem()
+  const load = computerLoad(where.data, memoryFree)
+  const [probedBuilds, runningJobs, memoryPressure, probedService, runs] = await Promise.all([
+    buildsPromise,
+    jobsPromise,
+    pressurePromise,
+    servicePromise,
+    import("./webhooks.mjs").then(({ runsReport }) => runsReport(where, config, env)),
+  ])
+  const builds = cachedBuilds ?? probedBuilds
+  if (watchCache && !cachedBuilds) watchCache.builds = { value: builds, at: Date.now() }
+  const setup = {
+    ...base,
+    builds,
+    ...(hasPoolAccounts && { teleproxyService: cachedBuilds ? probedService : builds.pool !== undefined }),
+  }
+  if (watchCache && !cachedSkills && rootStamp?.settled) {
+    watchCache.skills = { stamp: rootStamp.stamp, value: setup.skills, at: Date.now() }
+  }
+  const state = {
+    diskFree, memoryFree, load, memoryPressure, runs, jobs: runningJobs ?? [],
+    modelSettings: true, ...(setup.claudeAccounts && { claudeFallback: true }), accountSelection: true, cua: true, setup, skillTargets: true, connectionTargets: true, skillFiles: true,
+  }
+  // Nothing was applied if this fails, so the caller may keep `since`.
+  const ask = (held) => post(config.server, "/api/device/sync", { applied, since: held?.revision ?? since, ...(held && { holdsItems: true }), ...state, agentFiles: before.agentFiles }, config.token, undefined, undefined, SYNC_ANSWER_MS)
+    .catch(error => { throw Object.assign(error, { unapplied: true }) })
+  let res = await ask(watchCache?.held)
+  if (watchCache?.held && res.items?.some(entry => entry.held)) {
+    const stored = new Map(watchCache.held.items.map(entry => [entry.id, entry]))
+    if (res.items.every(entry => !entry.held || stored.has(entry.id))) {
+      res.items = res.items.map(({ held, ...entry }) => held ? { ...stored.get(entry.id), disabledAgents: entry.disabledAgents } : entry)
+    } else {
+      watchCache.held = undefined
+      res = await ask()
+    }
+  }
+  function checkScope(reply) {
+    if (reply.skillsOnly !== undefined && typeof reply.skillsOnly !== "boolean") throw new UnreadableAnswer()
+    if (requireSkillsOnly && !reply.skillsOnly) throw new UnreadableAnswer()
+    if (reply.skillsOnly && (reply.accountSelection !== undefined || reply.claudeFallback !== undefined)) throw new UnreadableAnswer()
+    if (reply.skillsOnly && reply.modelRules && Object.keys(reply.modelRules).length) throw new UnreadableAnswer()
+    if (reply.skillsOnly && (reply.items ?? watchCache?.held?.items)?.some(item => item.kind !== "skill")) throw new UnreadableAnswer()
+  }
+  checkScope(res)
+  let conflictUnchanged = false
+  if (watchCache && res.items) {
+    watchCache.held = { revision: res.revision, items: res.items }
+    watchCache.conflict = undefined
+  }
+  // The caller wants the list applied again (a conflict, an interrupted apply) and none was sent.
+  else if (watchCache?.held && since === -1 && !res.items) {
+    if (!res.doctorId && isConflictUnchanged(watchCache.conflict, res, fileStamp, realNow)) {
+      conflictUnchanged = true
+    } else {
+      watchCache.conflict = undefined
+      res.items = watchCache.held.items
+    }
+  }
   const { saveSessionPolicy } = await import("./link-policy.mjs")
   checkSyncPairing(file, config)
-  saveSessionPolicy(where, config, res)
-  before.sent?.()
-  if (setup.claudeAccounts) (await import("./teleproxy.mjs")).saveFallback(pool, res.claudeFallback)
-  if (res.accountSelection) await (await import("./accounts.mjs")).saveSelection(pool, res.accountSelection)
-  if (res.hooks && hooks) await hooks()
-  if (tailscale && res.discoveryId) {
-    try {
-      const { discoverPeers } = await import("./tailscale.mjs")
-      const peers = await discoverPeers(config.token)
-      await post(config.server, "/api/device/tailscale", { discoveryId: res.discoveryId, peers }, config.token)
-      if (!peers) log("Start Tailscale and sign in to share computers.")
-    } catch {
-      log("Couldn't update the Tailscale list. Library sync will continue.")
+  const diskPromise = res.doctorId && !res.skillsOnly ? checkDisk(home, env) : undefined
+  let prefetchedPromise = res.items && res.modelRules
+    ? import("./models.mjs").then(({ refreshProviderModels }) => refreshProviderModels(where, res.modelRules))
+    : undefined
+  let result
+  try {
+    saveSessionPolicy(where, config, res)
+    saveCua(res)
+    before.sent?.()
+    if (setup.claudeAccounts) (await import("./teleproxy.mjs")).saveFallback(pool, res.claudeFallback)
+    if (res.accountSelection) await (await import("./accounts.mjs")).saveSelection(pool, res.accountSelection)
+    if (res.hooks && hooks) await hooks(runs.agents)
+    if (tailscale && res.discoveryId) {
+      try {
+        const { discoverPeers } = await import("./tailscale.mjs")
+        const peers = await discoverPeers(config.token)
+        await post(config.server, "/api/device/tailscale", { discoveryId: res.discoveryId, peers }, config.token, undefined, AbortSignal.timeout(10_000))
+        if (!peers) log("Start Tailscale and sign in to share computers.")
+      } catch {
+        log("Couldn't update the Tailscale list. Library sync will continue.")
+      }
     }
-  }
-  if (!res.items && !res.doctorId) {
-    const modelReport = res.modelRules
-      ? (await import("./models.mjs")).cachedModelReport(where, res.modelRules)
-      : res.modelRules
-    if ((!res.modelRules || modelReport !== undefined) && JSON.stringify(modelReport) === where.lastModelReport) {
+    if (!res.items && !res.skillsOnly) {
       checkSyncPairing(file, config)
-      return res.revision
+      if (existsSync(join(where.data, "agent-settings-local.json")) && (await import("./settings.mjs")).syncSettings(where, config, "enforce") === "conflict")
+        log("Review the enrolled Codex MCP policy and local configuration.")
+    }
+    if (!res.items && !res.doctorId) {
+      const modelReport = res.modelRules
+        ? (await import("./models.mjs")).cachedModelReport(where, res.modelRules)
+        : res.modelRules
+      if ((!res.modelRules || modelReport !== undefined) && JSON.stringify(modelReport) === where.lastModelReport) {
+        checkSyncPairing(file, config)
+        return conflictUnchanged ? -1 : res.revision
+      }
+    }
+    if (conflictUnchanged) {
+      watchCache.conflict = undefined
+      res.items = watchCache.held.items
+    }
+    if (!prefetchedPromise && res.modelRules) {
+      prefetchedPromise = import("./models.mjs").then(({ refreshProviderModels }) => refreshProviderModels(where, res.modelRules))
+    }
+    const prefetched = await prefetchedPromise
+    checkSyncPairing(file, config)
+    const { applySyncRevision } = await import("./sync-revision.mjs")
+    const { noteWrites, unfinishedWrites } = await import("./files.mjs")
+    result = await applySyncRevision(where.data, config, res.revision,
+      () => noteWrites(unfinishedWrites(where.data), () => applySyncResponse({ config, where, res, log, adopt, prefetched, pairingKey, manifestFile, sidecarWatch: watchCache ? { paths: [] } : undefined })))
+  } finally {
+    if (prefetchedPromise) await prefetchedPromise
+  }
+  if (!result) {
+    if (watchCache) watchCache.conflict = undefined
+    return -1
+  }
+  const { revision, conflict, conflictPaths, settings, historyDays, modelReport, digest, quiet, applyMutated, settingsMutated } = result
+  if (quiet) return revision
+  if (watchCache) {
+    if (conflict && conflictPaths) {
+      const { stamps, settled } = stampConflictPaths(conflictPaths, fileStamp)
+      watchCache.conflict = settled
+        ? { revision: res.revision, skillsOnly: Boolean(res.skillsOnly), paths: conflictPaths, stamps, checkedAt: realNow() }
+        : undefined
+    } else if (res.items || !conflict) {
+      watchCache.conflict = undefined
+    }
+    if (applyMutated || (cachedSkills && (res.items || res.doctorId))) watchCache.skills = undefined
+  }
+  const doctor = res.doctorId ? { id: res.doctorId, changed: (await import("./apply.mjs")).checkInstallation(store) } : undefined
+  const doctorMcp = doctor ? (await import("./doctor-mcp.mjs")).doctorMcp(home, env) : undefined
+  const doctorFiles = doctor ? { settings, historyDays, skills: (await import("./sidecars.mjs")).localSkills(where, config, "check") } : undefined
+  const doctorDisk = diskPromise ? await diskPromise : undefined
+  const after = res.items ? changedAgentFiles(false, true) : {}
+  const needSkillRefresh = applyMutated || Boolean(cachedSkills && (res.items || res.doctorId))
+  const needSetupRefresh = needSkillRefresh || settingsMutated
+  const afterSkillsBefore = watchCache && needSkillRefresh ? skillRootsStamp(store, home, env) : undefined
+  const nextSetup = needSetupRefresh
+    ? { ...machineSetup(store, home, env, needSkillRefresh ? undefined : setup.skills), ...hardware, builds: setup.builds, teleproxyService: setup.teleproxyService }
+    : state.setup
+  if (afterSkillsBefore) {
+    const afterSkills = skillRootsStamp(store, home, env)
+    if (afterSkills.settled && afterSkills.stamp === afterSkillsBefore.stamp) {
+      watchCache.skills = { stamp: afterSkills.stamp, value: nextSetup.skills, at: Date.now() }
     }
   }
-  const prefetched = res.modelRules ? await (await import("./models.mjs")).refreshProviderModels(where, res.modelRules) : undefined
-  const { applySyncRevision } = await import("./sync-revision.mjs")
-  const result = await applySyncRevision(where.data, config, res.revision,
-    () => applySyncResponse({ config, where, res, log, adopt, prefetched }))
-  if (!result) return -1
-  const { revision, conflict, settings, modelReport, digest, quiet } = result
-  if (quiet) return revision
-  if (watchCache && (res.items || res.doctorId)) watchCache.skills = undefined
-  const diskPromise = res.doctorId && !res.skillsOnly ? diskCheck(home, env) : undefined
-  const doctor = res.doctorId ? { id: res.doctorId, changed: (await import("./apply.mjs")).checkInstallation(store) } : undefined
-  const doctorMcp = doctor ? (await import("./migrate.mjs")).doctorMcp(home, env) : undefined
-  const doctorFiles = doctor ? { settings, skills: (await import("./sidecars.mjs")).localSkills(where, config, "check") } : undefined
-  const doctorDisk = diskPromise ? await diskPromise : undefined
-  const after = res.items ? changedAgentFiles(false) : {}
-  const nextSetup = res.items || settings !== "off" ? { ...machineSetup(store, home, env), ...hardware, teleproxyService: setup.teleproxyService } : state.setup
-  const confirmed = await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, doctorMcp, doctorFiles, doctorDisk, ...state, modelReport, setup: nextSetup, agentFiles: after.agentFiles }, config.token)
+  const confirmed = await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, doctorMcp, doctorFiles, doctorDisk, ...state, modelReport, setup: nextSetup, agentFiles: after.agentFiles }, config.token, undefined, undefined, SYNC_ANSWER_MS)
   checkSyncPairing(file, config)
+  checkScope(confirmed)
   saveSessionPolicy(where, config, confirmed)
+  saveCua(confirmed)
   where.lastModelReport = digest
   after.sent?.()
   return revision
 }
 
-async function applySyncResponse({ config, where, res, log, adopt, prefetched }) {
+async function applySyncResponse({ config, where, res, log, adopt, prefetched, pairingKey, manifestFile, sidecarWatch }) {
   const { config: file, store, home } = where
   checkSyncPairing(file, config)
-  const modelReport = res.modelRules && (await import("./models.mjs")).syncModels(where, res.modelRules, prefetched)
-  const digest = JSON.stringify(modelReport)
-  if (!res.items && !res.doctorId && digest === where.lastModelReport) return { revision: res.revision, quiet: true }
-  if (modelReport && !["off", "applied"].includes(modelReport.status)) log(`Codex model settings: ${modelReport.status}`)
-  if (modelReport?.unmatchedTargets?.length) log(`Not in this Codex catalog: ${modelReport.unmatchedTargets.join(", ")}`)
-  if (modelReport?.incompatibleModels?.length) log(`Selected settings not supported by: ${modelReport.incompatibleModels.join(", ")}`)
   let conflict
+  let applyReport
   if (res.items) {
     const [{ localSkills }, { apply, describe }] = await Promise.all([
       import("./sidecars.mjs"),
@@ -391,28 +616,65 @@ async function applySyncResponse({ config, where, res, log, adopt, prefetched })
       checkSyncPairing(file, config)
     }
     if (res.skillsOnly) log("Syncing skills only.")
-    const report = apply({ items: res.items, skillsOnly: res.skillsOnly, store, home, env: where.agentEnv, project: where.project, sidecars: where.sidecars, adopt, adoptedFile: where.adopted })
-    for (const line of describe(report, store, home)) log(line)
-    conflict = report.kept.length > 0 || report.skipped.length > 0 || report.conflicts.length > 0
+    applyReport = apply({ items: res.items, skillsOnly: res.skillsOnly, store, home, env: where.agentEnv, project: where.project, sidecars: where.sidecars, sidecarWatch, adopt, adoptedFile: where.adopted })
+    for (const line of describe(applyReport, store, home)) log(line)
+    conflict = applyReport.kept.length > 0 || applyReport.skipped.length > 0 || applyReport.conflicts.length > 0
   }
-  const settings = res.skillsOnly ? "off" : (await import("./settings.mjs")).syncSettings(where, config, res.items ? "sync" : "check")
+  const models = res.modelRules && await import("./models.mjs")
+  checkSyncPairing(file, config)
+  const modelReport = models && models.syncModels(where, res.modelRules, prefetched)
+  const digest = JSON.stringify(modelReport)
+  if (!res.items && !res.doctorId && digest === where.lastModelReport) return { revision: res.revision, quiet: true }
+  if (modelReport && !["off", "applied"].includes(modelReport.status)) log(`Codex model settings: ${modelReport.status}`)
+  if (modelReport?.unmatchedTargets?.length) log(`Not in this Codex catalog: ${modelReport.unmatchedTargets.join(", ")}`)
+  if (modelReport?.incompatibleModels?.length) log(`Selected settings not supported by: ${modelReport.incompatibleModels.join(", ")}`)
+  const report = {}
+  const settingsMod = !res.skillsOnly && existsSync(join(where.data, "agent-settings-local.json")) ? await import("./settings.mjs") : undefined
+  const settings = settingsMod ? settingsMod.syncSettings(where, config, res.items ? "sync" : "check", undefined, report) : "off"
   if (settings === "conflict") {
     log("Agent settings differ. Review agent-settings.json and the enrolled preferences on this computer.")
     if (res.items) conflict = true
   }
-  return { revision: conflict ? -1 : res.revision, conflict, settings, modelReport, digest }
+  const applyMutated = Boolean(applyReport && (applyReport.written.length || applyReport.removed.length || applyReport.linked.length || applyReport.adopted.length))
+  const settingsMutated = Boolean(report.changed)
+  const conflictPaths = conflict && sidecarWatch && !sidecarWatch.unsafe
+    ? collectConflictPaths({ where, config, applyReport, settings, pairingKey, manifestFile, sidecarWatch, settingsConflictPaths: settingsMod?.settingsConflictPaths })
+    : undefined
+  return { revision: conflict ? -1 : res.revision, conflict, conflictPaths, settings, historyDays: report.historyDays, modelReport, digest, applyMutated, settingsMutated }
 }
 
-async function uploadUsage(where, config, usageDays) {
+export async function uploadUsage(where, config, usageDays, cache, now = Date.now()) {
   const { collect, sharedSummary } = await import("./usage/index.mjs")
-  await collect(where)
+  const stats = await collect(where)
   checkSyncPairing(where.config, config)
+  const utcDay = new Date(now).toISOString().slice(0, 10)
+  const dbStamp = cache ? usageDbStamp(where.data) : undefined
+  const receipt = join(where.data, "usage-shared.json")
+  if (
+    cache
+    && stats.records === 0
+    && cache.utcDay === utcDay
+    && cache.usageDays === usageDays
+    && cache.machineId === config.machineId
+    && cache.dbStamp === dbStamp
+    && cache.receiptStamp === mtimeStamp(receipt)
+  ) return false
+  if (cache) cache.utcDay = undefined
   const { shareUsage } = await import("./share-usage.mjs")
-  await shareUsage(where.data, config.machineId, sharedSummary(where.data, Date.now(), usageDays), body =>
-    post(config.server, "/api/device/usage", body, config.token, "error"))
+  await shareUsage(where.data, config.machineId, sharedSummary(where.data, now, usageDays), body =>
+    post(config.server, "/api/device/usage", body, config.token, "error"), now)
+  // Another collector may have committed records while the upload was in flight.
+  if (cache && dbStamp === usageDbStamp(where.data)) {
+    cache.utcDay = utcDay
+    cache.usageDays = usageDays
+    cache.machineId = config.machineId
+    cache.dbStamp = dbStamp
+    cache.receiptStamp = mtimeStamp(receipt)
+  }
+  return true
 }
 
-export async function main(argv, { env = process.env, log = console.log, input = process.stdin, output = process.stdout, service: serviceDeps = {} } = {}) {
+export async function main(argv, { env = process.env, log = console.log, input = process.stdin, output = process.stdout, service: serviceDeps = {}, minIntervalMs = 5000, diskCheck: checkDisk = diskCheck, startupWaitMs } = {}) {
   if (argv[0] === "triage") {
     const { triage } = await import("./triage.mjs")
     return triage(argv.slice(1), paths(env), env, log)
@@ -442,7 +704,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const [{ accounts }, { claudePool }] = await Promise.all([import("./accounts.mjs"), import("./setup.mjs")])
     const pool = claudePool(where.home, env)
     const config = readConfig(where.config)
-    const refresh = () => syncOnce({ config, where, since: -1, applied: -1, log, env, reportAgentFiles: false })
+    const refresh = () => syncOnce({ config, where, since: -1, applied: -1, log, env, reportAgentFiles: false, diskCheck: checkDisk })
     return accounts(argv.slice(1), { pool, config, post, log, home: where.home, env, refresh, runPool: async (args, dir) => (await import("./teleproxy-commands.mjs")).poolCommand(args, { ...env, TELEPROXY_POOL_DIR: dir }) })
   }
   if (argv[0] === "recovery") {
@@ -470,7 +732,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const siteOrigin = pairingOrigin(env.EVERYPLACE_SERVER || config?.server || HOSTED_ORIGIN)
     const share = async (enabled) => {
       if (!config) throw new Error("This computer isn't paired, so it can't change session sharing for the account. Run everyplace pair first.")
-      await post(config.server, "/api/device/share-sessions", { enabled }, config.token)
+      const answer = await post(config.server, "/api/device/share-sessions", { enabled }, config.token)
+      if (answer?.enabled !== enabled) throw new UnreadableAnswer()
       const { saveSessionPolicy } = await import("./link-policy.mjs")
       saveSessionPolicy(where, config, { shareSessions: enabled }, true)
     }
@@ -497,13 +760,16 @@ export async function main(argv, { env = process.env, log = console.log, input =
     if (old) throw new Error(`everyplace limitations ${old} is now everyplace ${movedLimitations[old]}.`)
   }
   const runOperation = async args => {
-    const [{ createCli }, { registry }] = await Promise.all([import("whocalls/cli"), import("./operations.mjs")])
-    const app = await operationApp(paths(env))
     // The dashboard and the docs write --profile; the operations take the id as workspace.
     const flagged = name => args.filter(arg => arg === name || arg.startsWith(`${name}=`)).length
     if (flagged("--profile") > 1 || (flagged("--profile") && flagged("--workspace"))) throw new Error("Use --profile <id> once, without --workspace.")
     const named = args.map(arg => arg === "--profile" ? "--workspace" : arg.startsWith("--profile=") ? `--workspace=${arg.slice(10)}` : arg)
-    return createCli(registry, { context: () => ({ app }), io: { env, stdin: input, stdout: { write: chunk => log(chunk.replace(/\n$/, "")), isTTY: output.isTTY } } }).run(named)
+    const [{ createCli }, { cliRegistry }] = await Promise.all([import("whocalls/cli"), import("./operations-cli.mjs")])
+    let appPromise
+    return createCli(cliRegistry, {
+      context: async () => ({ app: await (appPromise ??= operationApp(paths(env))) }),
+      io: { env, stdin: input, stdout: { write: chunk => log(chunk.replace(/\n$/, "")), isTTY: output.isTTY } },
+    }).run(named)
   }
   if (argv[0] === "usage" || argv[0] === "decisions" || (argv[0] === "limitations" && ["fleet", "sharing"].includes(argv[1]))) return runOperation(argv)
   const poolDir = env.TELEPROXY_POOL_DIR
@@ -540,7 +806,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       machine: { type: "string" },
       name: { type: "string" },
       login: { type: "string" },
-      repo: { type: "string" },
+      repo: { type: "string", multiple: true },
       file: { type: "string", multiple: true },
       allow: { type: "string", multiple: true },
       "writes-from": { type: "string" },
@@ -682,7 +948,10 @@ export async function main(argv, { env = process.env, log = console.log, input =
       const response = await fetch(new URL("/api/device/teleproxy", config.server), {
         headers: { authorization: `Bearer ${config.token}` }, redirect: "error", signal: AbortSignal.timeout(10_000),
       })
-      if (!response.ok || (await response.json()).machineId !== (values.machine ?? config.machineId))
+      if (!response.ok && response.status !== 403) throw new Error(toolFailure("Checking the primary server", response))
+      const primary = response.ok ? (await readJson(response))?.machineId : undefined
+      if (response.ok && (typeof primary !== "string" || !primary.trim())) throw new UnreadableAnswer()
+      if (!response.ok || primary !== (values.machine ?? config.machineId))
         throw new Error("Check the selected primary server in Library → Teleproxy and copy a fresh command.")
       if (sharing) {
         const { shareQuotas } = await import("./teleproxy.mjs")
@@ -755,7 +1024,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     if (workflows) return workflows
     const app = await operationApp(where, { skillsOnly })
     isSkillsOnly = app.isSkillsOnly
-    workflows = app.client(values)
+    workflows = await app.client(values)
     return workflows
   }
   if (command === "workflows" || values["collect-workflows"] || (command === "sync" && scan)) {
@@ -786,7 +1055,30 @@ export async function main(argv, { env = process.env, log = console.log, input =
       throw new Error("Run everyplace gateway --codex-home <dir> with --allow <server.tool> or --prompt <server.tool>.")
     }
     const { serveGateway } = await import("./gateway.mjs")
-    return serveGateway({ env, workflows, operations, prepare, data: where.data, store: where.store, netlifyTeam: values["netlify-team"], home: values["codex-home"], allowed: values.allow, writesFrom: values["writes-from"], grantsFrom: values["grants-from"], accessRequests: values["access-requests"], promptGrants: values.prompt, manifest: values["skills-from"], skillFiles: values["skill-files"], input, output })
+    let cua
+    const marker = join(where.data, "cua-enabled")
+    if (!prepare && values["netlify-team"] === undefined && existsSync(marker)) {
+      const files = await import("./files.mjs")
+      const config = readConfig(where.config)
+      const checks = makePairingChecks(where, false, files)
+      if (config && !checks.isSkillsOnly() && readFileSync(marker, "utf8") === files.pairingKey(config)) {
+        cua = async () => {
+          checks.checkPairing(config, true)
+          const read = () => post(config.server, "/api/device/cua", {}, config.token, "error", AbortSignal.timeout(8000))
+          // Only an answer from the server says anything about the pairing. A busy computer can miss one, so it is asked twice.
+          const computers = await read().catch(error => {
+            if (error instanceof ApiError) throw error
+            return read().catch(again => {
+              if (unreached(error) && unreached(again)) again.unanswered = true
+              throw again
+            })
+          })
+          checks.checkPairing(config, true)
+          return computers
+        }
+      }
+    }
+    return serveGateway({ env, cua, workflows, operations, prepare, data: where.data, store: where.store, netlifyTeam: values["netlify-team"], home: values["codex-home"], allowed: values.allow, writesFrom: values["writes-from"], grantsFrom: values["grants-from"], accessRequests: values["access-requests"], promptGrants: values.prompt, manifest: values["skills-from"], skillFiles: values["skill-files"], input, output })
   }
 
   if (command === "github") {
@@ -808,32 +1100,45 @@ export async function main(argv, { env = process.env, log = console.log, input =
   if (privateFrom !== undefined && (!(command === "sync" || command === "pair" && !values.tailscale) || (await import("fleethosts")).hostProblem(privateFrom)))
     throw new Error("Use pair or sync --private-from <trusted SSH host>.")
 
+  let requireSkillsOnly = command === "sync" && skillsOnly
   if (command === "pair") {
     if (values.tailscale) {
       if (arg || values.name || values.server) throw new Error("Run everyplace pair --tailscale and choose the computer when asked.")
       const { pairPeer } = await import("./tailscale.mjs")
-      return pairPeer({ input, output, log, post, skillsOnly, server: HOSTED_ORIGIN, selected: values.peer, token: values.peer && readConfig(where.config)?.token })
+      return pairPeer({ input, output, log, post, skillsOnly, viaNpx: env.npm_command === "exec", server: HOSTED_ORIGIN, selected: values.peer, token: values.peer && readConfig(where.config)?.token })
     }
-    if (existsSync(where.config)) {
-      throw new Error("Already paired. Run everyplace unpair before switching profiles.")
-    }
+    const current = readConfig(where.config)
     const server = values.server || env.EVERYPLACE_SERVER || HOSTED_ORIGIN
-    const name = values.name || hostname()
-    if (arg) throw new Error("everyplace pair takes no code. Run it, open the page it prints and approve this computer.")
-    const { devicePair, waitForApproval } = await import("./device-pair.mjs")
-    // `pair --tailscale` on another computer started the request and sends its device code over SSH on stdin, so it
-    // never shows in a process list.
-    const paired = values["device-code-stdin"]
-      ? await waitForApproval({ server, deviceCode: await readStdinLine(input), name, skillsOnly, post })
-      : await devicePair({ server, name, skillsOnly, post, log })
-    if (skillsOnly && !paired.skillsOnly) throw new Error("Server did not confirm skills-only pairing. No files synced. Remove this computer and update the server.")
-    const config = { server, token: paired.token, machineId: paired.machineId, workspaceId: paired.workspaceId, workspaceName: paired.workspaceName, privateFrom }
-    writeConfig(where.config, config)
-    log(`Paired ${name} with ${paired.workspaceName}.`)
-    const revision = await syncOnce({ config, where, since: -1, applied: -1, log, env })
-    if (revision < 0) return 2
-    log("Keep it in sync with: everyplace sync --watch")
-    return 0
+    // Under npx there is no `everyplace` on the PATH, so a bare command would send the reader to "command not found".
+    const cli = env.npm_command === "exec" ? npxCli(current?.server ?? server) : "everyplace"
+    if (current) {
+      // The Manual command run again, such as from the shell history, starts the watcher again and pairs nothing.
+      if (!values.watch || current.server !== server || (values.workspace && current.workspaceId !== values.workspace)) throw new Error(`Already paired. Keep it in sync with: ${cli} sync --watch\nRun ${cli} unpair before switching profiles.`)
+      log(`Already paired with ${current.workspaceName}, so its settings in Computers stay as they are. To switch profiles, run ${cli} unpair first.`)
+    } else {
+      const name = (values.name?.trim() || hostname()).slice(0, 80)
+      if (arg) throw new Error("everyplace pair takes no code. Run it, open the page it prints and approve this computer.")
+      const { devicePair, waitForApproval } = await import("./device-pair.mjs")
+      // `pair --tailscale` on another computer started the request and sends its device code over SSH on stdin, so it
+      // never shows in a process list.
+      const paired = values["device-code-stdin"]
+        ? await waitForApproval({ server, deviceCode: await readStdinLine(input), name, skillsOnly, post })
+        : await devicePair({ server, name, skillsOnly, post, log })
+      if (values.workspace && paired.workspaceId !== values.workspace) throw new Error(`Approved for a different profile (${paired.workspaceName}). No files synced. Remove this computer from Computers in that profile, then run the command again and approve the requested profile.`)
+      if (skillsOnly && paired.skillsOnly !== true) throw new Error("Server did not confirm skills-only pairing. No files synced. Remove this computer and update the server.")
+      if (paired.skillsOnly !== undefined && typeof paired.skillsOnly !== "boolean") throw new UnreadableAnswer()
+      requireSkillsOnly = paired.skillsOnly === true
+      const config = { server, token: paired.token, machineId: paired.machineId, workspaceId: paired.workspaceId, workspaceName: paired.workspaceName, privateFrom }
+      await writeConfig(where, config)
+      log(`Paired ${name} with ${paired.workspaceName}.`)
+      if (!values.watch) {
+        const revision = await syncOnce({ config, where, requireSkillsOnly, since: -1, applied: -1, log, env, diskCheck: checkDisk })
+        if (revision < 0) return 2
+        log(`Keep it in sync with: ${cli} sync --watch`)
+        return 0
+      }
+    }
+    log("Keeping it in sync. Leave this running, or press Ctrl+C to stop.")
   }
 
   if (command === "mcp") {
@@ -845,7 +1150,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const config = readConfig(where.config)
     if (!config) return 0
     try {
-      await post(config.server, "/api/device/unpair", {}, config.token)
+      const answer = await post(config.server, "/api/device/unpair", {}, config.token)
+      if (answer?.ok !== true) throw new UnreadableAnswer()
     } catch (error) {
       if (!(error instanceof ApiError && error.status === 401)) throw error
     }
@@ -856,26 +1162,30 @@ export async function main(argv, { env = process.env, log = console.log, input =
       import("./settings.mjs"),
       import("./link-policy.mjs"),
     ])
-    const current = readConfig(where.config)
-    if (!current || pairingKey(current) !== pairingKey(config)) throw new Error("Pairing changed. Disconnect stopped.")
-    if (existsSync(where.store)) {
-      const backup = join(where.data, "backup-" + crypto.randomUUID())
-      if ((await import("./models.mjs")).syncModels(where, {}).status !== "off") log("Check the local Codex model catalog before removing it.")
-      detach(where.store, where.home, where.agentEnv)
-      renameSync(where.store, backup)
-      log(`Files kept in ${backup}`)
-    }
-    if (existsSync(where.sidecars)) {
-      const backup = join(where.data, "backup-sidecars-" + crypto.randomUUID())
-      renameSync(where.sidecars, backup)
-      log(`Local skill files kept in ${backup}`)
-    }
-    restoreAdopted(where.adopted, log)
-    syncSettings(where, config, "disable")
-    forgetLimitations(where, config, () => {
-      preserveUnpairedPolicy(where)
-      unlinkSync(where.config)
-    })
+    const { noteWrites, unfinishedWrites } = await import("./files.mjs")
+    const { withStoreLock } = await import("./sync-revision.mjs")
+    await withStoreLock(where.data, () => noteWrites(unfinishedWrites(where.data), async () => {
+      const current = readConfig(where.config)
+      if (!current || pairingKey(current) !== pairingKey(config)) throw new Error("Pairing changed. Disconnect stopped.")
+      if (existsSync(where.store)) {
+        const backup = join(where.data, "backup-" + crypto.randomUUID())
+        if ((await import("./models.mjs")).syncModels(where, {}).status !== "off") log("Check the local Codex model catalog before removing it.")
+        detach(where.store)
+        renameSync(where.store, backup)
+        log(`Files kept in ${backup}`)
+      }
+      if (existsSync(where.sidecars)) {
+        const backup = join(where.data, "backup-sidecars-" + crypto.randomUUID())
+        renameSync(where.sidecars, backup)
+        log(`Local skill files kept in ${backup}`)
+      }
+      restoreAdopted(where.adopted, log)
+      syncSettings(where, config, "disable")
+      forgetLimitations(where, config, () => {
+        preserveUnpairedPolicy(where)
+        unlinkSync(where.config)
+      })
+    }))
     log(`Disconnected from ${config.workspaceName}.`)
     return 0
   }
@@ -885,7 +1195,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       throw new Error("Run everyplace connections check [--probe] [--json].")
     }
     const { checkConnections } = await import("./connections.mjs")
-    return checkConnections(where.store, env, log, values.json, values.probe)
+    return checkConnections(where.store, env, log, values.json, values.probe, { startupWaitMs })
   }
 
   if (command === "sidecars") {
@@ -945,11 +1255,17 @@ export async function main(argv, { env = process.env, log = console.log, input =
     if (manifest) log(`Last sync: ${manifest.skillsOnly ? "skills only" : "full profile"}`)
     log(`Files in ${where.store}`)
     if (config.privateFrom) log(`Private skill files from ${config.privateFrom} over SSH`)
-    for (const { agent, dir, mine, elsewhere } of skillCounts(where.store, where.home))
-      log(`${agent[0].toUpperCase() + agent.slice(1)} skills: ${mine} from Everyplace, ${elsewhere} from elsewhere (${dir})`)
+    for (const { agent, dir, mine, elsewhere, skipped, unreadable } of skillCounts(where.store, where.home)) {
+      const counts = unreadable ? "unknown, no permission to open the folder" : `${mine} from Everyplace, ${elsewhere} from elsewhere${skipped ? `, ${skipped} skipped without permission to open` : ""}`
+      log(`${agent[0].toUpperCase() + agent.slice(1)} skills: ${counts} (${dir})`)
+    }
     const sessions = await post(config.server, "/api/device/share-sessions", {}, config.token, "error", AbortSignal.timeout(5000))
-      .then(({ enabled }) => enabled ? "on" : "off", () => "unknown, Everyplace didn't answer")
-    log(`Session link: ${sessions} for this account`)
+      .then(answer => {
+        if (typeof answer?.enabled !== "boolean") throw new UnreadableAnswer()
+        return `${answer.enabled ? "on" : "off"} for this account`
+      })
+      .catch(error => `unknown. ${toolFailure("Reading it", error)}`)
+    log(`Session link: ${sessions}`)
     return 0
   }
 
@@ -983,17 +1299,18 @@ export async function main(argv, { env = process.env, log = console.log, input =
     return ask(arg, values, where, log)
   }
 
-  if (command === "sync") {
+  // `pair --watch` arrives here paired, and from here on it is `sync --watch`.
+  if (command === "sync" || command === "pair") {
     const usageDays = values["share-usage"] ? Number(values["usage-days"] ?? 30) : 0
     const config = readConfig(where.config)
-    checkDestination(config, values)
+    if (command === "sync") checkDestination(config, values)
     if (!config) {
       log("Not paired. Run: everyplace pair")
       return 1
     }
-    if (skillsOnly) {
+    if (skillsOnly && command === "sync") {
       const result = await post(config.server, "/api/device/skills-only", {}, config.token)
-      if (!result.skillsOnly) throw new Error("Server did not confirm skills-only sync.")
+      if (result?.skillsOnly !== true) throw new Error("Server did not confirm skills-only sync.")
     }
     if (privateFrom) config.privateFrom = privateFrom
     if (values.project) where.project = resolve(values.project)
@@ -1004,13 +1321,13 @@ export async function main(argv, { env = process.env, log = console.log, input =
       const report = importSidecars({ from: resolve(values["sidecars-from"]), dir: where.sidecars, home: where.home, store: where.store, refresh: values["refresh-sidecars"], adopt })
       for (const line of describeImport(report, where.sidecars)) log(line)
     }
-    const interval = Math.max(5, Number(values.interval ?? 30)) * 1000
+    const interval = Math.max(minIntervalMs, Number(values.interval ?? 30) * 1000)
     if (!Number.isFinite(interval)) throw new Error("Specify an interval in seconds.")
     const files = await import("./files.mjs")
     isSkillsOnly ??= makePairingChecks(where, skillsOnly, files).isSkillsOnly
-    const takeHooks = async () => {
+    const takeHooks = async (agents) => {
       try {
-        await (await import("./webhooks.mjs")).takeWebhooks({ post, config, where, env, log })
+        await (await import("./webhooks.mjs")).takeWebhooks({ post, config, where, env, log, agents })
       } catch (error) {
         if (error instanceof ApiError && error.status === 401) throw error
         log("Couldn't pick up webhook deliveries. Trying again on the next poll.")
@@ -1022,6 +1339,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     let restoringBundles
     const restoreController = new AbortController()
     const watchCache = values.watch ? {} : undefined
+    const usageCache = values.watch ? {} : undefined
     const bundleBackoff = values.watch ? new Map() : undefined
     let lastLimitationsKey
     const folder = files.workflowFolder(where, config)
@@ -1034,11 +1352,16 @@ export async function main(argv, { env = process.env, log = console.log, input =
       : undefined
     while (true) {
       if (Date.now() >= nextRecovery) {
-        if (config.privateFrom || existsSync(join(where.data, "private", "skill-recovery", files.pairingKey(config)))) since = -1
+        if (config.privateFrom || existsSync(join(where.data, "private", "skill-recovery", files.pairingKey(config)))) {
+          since = -1
+          if (watchCache) watchCache.conflict = undefined
+        }
         nextRecovery = Date.now() + 30 * 60_000
       }
       try {
-        applied = since = await syncOnce({ config, where, since, applied, log, env, jobs: values.jobs, tailscale: values.tailscale, shareAgentFiles: values["share-agent-files"], adopt, watchCache, hooks: values.watch ? takeHooks : undefined })
+        applied = since = await syncOnce({ config, where, requireSkillsOnly, since, applied, log, env, jobs: values.jobs, tailscale: values.tailscale, shareAgentFiles: values["share-agent-files"], adopt, watchCache, hooks: values.watch ? takeHooks : undefined, diskCheck: checkDisk })
+        // Later polls follow changes the owner makes in Computers.
+        requireSkillsOnly = false
         if (!restoringBundles && existsSync(join(where.data, "private/bundle-requests"))) {
           restoringBundles = import("./bundle-transfer.mjs")
             .then(({ retryBundles }) => retryBundles(where, config, { log, post }, restoreController.signal, bundleBackoff))
@@ -1049,10 +1372,10 @@ export async function main(argv, { env = process.env, log = console.log, input =
         failures = 0
         let reportFailed = false
         try {
-          if (usageDays) await uploadUsage(where, config, usageDays)
+          if (usageDays) await uploadUsage(where, config, usageDays, usageCache)
         } catch (error) {
           if (error instanceof ApiError && error.status === 401) throw error
-          log("Couldn't share usage. Run the same command again to retry.")
+          log(toolFailure("Sharing usage", error))
           reportFailed = true
         }
         if (!isSkillsOnly() && existsSync(workflowsDbPath)) {
@@ -1066,7 +1389,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
               lastLimitationsKey = limKey
             } catch (error) {
               if (error instanceof ApiError && error.status === 401) throw new ApiError(401, "Pairing changed. Sync stopped.")
-              log("Could not sync limitation counts. Check the connection and full pairing.")
+              log(toolFailure("Sharing limitation counts", error))
               reportFailed = true
             }
           }
@@ -1077,7 +1400,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
             await client.refresh()
           } catch (error) {
             if (error instanceof ApiError && error.status === 401) throw error
-            log("Could not update workflows. Check the selected projects, sources and full pairing.")
+            log(toolFailure("Updating workflows", error))
             reportFailed = true
           }
         }
@@ -1091,14 +1414,15 @@ export async function main(argv, { env = process.env, log = console.log, input =
           return 1
         }
         if (!values.watch) throw error
-        // Offline: fetch everything again once the server answers.
-        since = -1
+        // A request that failed before any answer changed nothing here. Otherwise an apply may have been cut short: fetch everything again.
+        if (!error.unapplied) since = -1
         failures++
-        log(`Could not reach ${config.server}, retrying (${error.message})`)
+        log(`${unreached(error) ? `Could not reach ${config.server}` : "Sync failed"}, retrying (${error.message})`)
       }
       if (!values.watch) return applied < 0 ? 2 : 0
       await supervisor?.tick()
-      await sessionLink?.tick()
+      // Not awaited: a start can take 40 seconds, and the next sync must not wait for it.
+      sessionLink?.tick().catch(error => log(`Session link could not follow the last sync: ${error.message}`))
       await sleep(Math.min(interval * 2 ** failures, 5 * 60 * 1000))
     }
   }

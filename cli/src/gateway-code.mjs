@@ -1,4 +1,4 @@
-// Runs scripts for the gateway's `execute`. Keeps one warm worker thread with the compiled
+// Runs scripts for the gateway's `execute`. Keeps up to four warm worker threads with the compiled
 // QuickJS WebAssembly module across calls while each run gets a fresh runtime and context.
 // Any timeout, worker error, or abnormal exit terminates the thread so untrusted code cannot
 // hold the gateway or leak state between runs.
@@ -11,9 +11,11 @@ export const MAX_INPUT = 65_536
 const RUN_MS = 2000
 const IDLE_MS = 120_000
 const CANCEL_MS = 200
+const MAX_WARM = 4
 const WORKER_URL = new URL("./gateway-code-worker.mjs", import.meta.url)
 
-let warm = null
+const warm = []
+let active = 0
 let nextRunId = 0
 
 function spawnWorker() {
@@ -26,40 +28,100 @@ function spawnWorker() {
   })
 }
 
-function takeWarm() {
-  if (!warm) return null
-  const slot = warm
-  warm = null
+function removeSlot(slot) {
+  const index = warm.indexOf(slot)
+  if (index === -1) return false
+  warm.splice(index, 1)
   clearTimeout(slot.timer)
   slot.worker.off("error", slot.onDead)
   slot.worker.off("exit", slot.onDead)
-  slot.worker.ref()
-  return slot.worker
+  if (slot.onReady) slot.worker.off("message", slot.onReady)
+  return true
 }
 
-function parkWarm(worker) {
-  if (warm) {
+function takeWarm() {
+  const slot = warm.pop()
+  if (!slot) return null
+  clearTimeout(slot.timer)
+  slot.worker.off("error", slot.onDead)
+  slot.worker.off("exit", slot.onDead)
+  if (slot.onReady) slot.worker.off("message", slot.onReady)
+  slot.worker.ref()
+  return { worker: slot.worker, fresh: !slot.ready }
+}
+
+function parkWarm(worker, ready = true) {
+  if (warm.length >= MAX_WARM) {
     void worker.terminate()
     return
   }
-  const slot = { worker, timer: null, onDead: null }
+  const slot = { worker, ready, timer: null, onDead: null, onReady: null }
   slot.onDead = () => {
-    if (warm === slot) warm = null
-    clearTimeout(slot.timer)
+    removeSlot(slot)
+  }
+  if (!ready) {
+    slot.onReady = message => {
+      if (!message?.ready) {
+        if (removeSlot(slot)) void worker.terminate()
+        return
+      }
+      slot.ready = true
+      worker.off("message", slot.onReady)
+      slot.onReady = null
+    }
+    worker.on("message", slot.onReady)
   }
   worker.on("error", slot.onDead)
   worker.on("exit", slot.onDead)
   // An idle worker never prevents the CLI or gateway from exiting.
   worker.unref()
   slot.timer = setTimeout(() => {
-    if (warm !== slot) return
-    warm = null
-    worker.off("error", slot.onDead)
-    worker.off("exit", slot.onDead)
+    if (!removeSlot(slot)) return
     void worker.terminate()
   }, IDLE_MS)
   slot.timer.unref()
-  warm = slot
+  warm.push(slot)
+}
+
+export function prewarmWorker() {
+  if (warm.length > 0 || active >= MAX_WARM) return false
+  parkWarm(spawnWorker(), false)
+  return true
+}
+
+export async function closeWarm() {
+  const slots = warm.splice(0)
+  await Promise.all(slots.map(slot => {
+    clearTimeout(slot.timer)
+    slot.worker.off("error", slot.onDead)
+    slot.worker.off("exit", slot.onDead)
+    if (slot.onReady) slot.worker.off("message", slot.onReady)
+    return slot.worker.terminate()
+  }))
+}
+
+function encodeResult(result, preStructuredJson) {
+  if (result && typeof result === "object" && !Array.isArray(result)
+      && result.content !== undefined && result.structuredContent !== undefined) {
+    const keys = Object.keys(result)
+    if (keys.length === 2 && Object.hasOwn(result, "content") && Object.hasOwn(result, "structuredContent")) {
+      const structuredJson = preStructuredJson !== undefined ? preStructuredJson : JSON.stringify(result.structuredContent)
+      if (structuredJson !== undefined) {
+        const c = result.content
+        const block = Array.isArray(c) && c.length === 1 ? c[0] : null
+        const blockKeys = block && typeof block === "object" && !Array.isArray(block) ? Object.keys(block) : null
+        const sameText = blockKeys !== null && blockKeys.length === 2
+          && blockKeys[0] === "type" && blockKeys[1] === "text"
+          && block.type === "text" && typeof block.text === "string"
+          && block.text === structuredJson
+        const reversed = keys[0] === "structuredContent"
+        if (sameText) return { split: { structuredJson, sameText: true, reversed } }
+        const contentJson = JSON.stringify(c)
+        if (contentJson !== undefined) return { split: { contentJson, structuredJson, sameText: false, reversed } }
+      }
+    }
+  }
+  return { result: JSON.stringify(result) }
 }
 
 /**
@@ -67,13 +129,14 @@ function parkWarm(worker) {
  * is returned as it is, so a script can neither catch a refused read nor learn why it was refused.
  * Returns `{ reply }`, `{ stopped: message }` or `{ text }` with the script's value as JSON.
  */
-export async function runScript(code, read) {
-  let worker = takeWarm()
-  const fresh = !worker
-  if (fresh) worker = spawnWorker()
+export async function runScript(code, read, { runMs = RUN_MS } = {}) {
+  const taken = takeWarm()
+  const fresh = !taken || taken.fresh
+  const worker = taken ? taken.worker : spawnWorker()
+  active++
 
   const runId = ++nextRunId
-  let left = RUN_MS
+  let left = runMs
   // Messages wait here until the loop below asks for one, so a script that finishes at once is not missed.
   const inbox = []
   let wake
@@ -133,12 +196,13 @@ export async function runScript(code, read) {
         }
         return outcome
       }
-      worker.postMessage({ id: runId, result: JSON.stringify(outcome.result) })
+      worker.postMessage({ id: runId, ...encodeResult(outcome.result, outcome.structuredJson) })
       message = await turn(true)
     }
     if (!broken && message.id === runId && !message.recycle) reusable = true
     return message.text !== undefined ? { text: message.text } : { stopped: message.stopped }
   } finally {
+    active--
     worker.off("message", push)
     worker.off("error", onDead)
     worker.off("exit", onDead)

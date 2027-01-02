@@ -1,31 +1,32 @@
 <script setup lang="ts">
-import { useTimeAgo } from "@vueuse/core"
+import { formatTimeAgo } from "@vueuse/core"
 import type { TailscalePeer, WorkspaceDetail } from "../Workspace.vue"
-import { computerColor, initialComputerId, online, syncStatus } from "../../utils/computer"
-import ComputerActions from "./ComputerActions.vue"
-import ComputerActivity from "./ComputerActivity.vue"
+import { initialComputerId, online, syncStatus } from "../../utils/computer"
 import ComputerDevice from "./ComputerDevice.vue"
-import ComputerList from "./ComputerList.vue"
-import ComputerSettings from "./ComputerSettings.vue"
-import ComputerStorage from "./ComputerStorage.vue"
-import ComputerSync from "./ComputerSync.vue"
-import CopyPrompt from "./CopyPrompt.vue"
-import FleetJobs from "./FleetJobs.vue"
-import JobMap from "./JobMap.vue"
 import ComputerOverview from "./ComputerOverview.vue"
+import CopyPrompt from "./CopyPrompt.vue"
 
+const ComputerActions = defineAsyncComponent(() => import("./ComputerActions.vue"))
+const ComputerActivity = defineAsyncComponent(() => import("./ComputerActivity.vue"))
 const ComputerEdit = defineAsyncComponent(() => import("./ComputerEdit.vue"))
+const ComputerList = defineAsyncComponent(() => import("./ComputerList.vue"))
+const ComputerSettings = defineAsyncComponent(() => import("./ComputerSettings.vue"))
+const ComputerStorage = defineAsyncComponent(() => import("./ComputerStorage.vue"))
+const ComputerSync = defineAsyncComponent(() => import("./ComputerSync.vue"))
+const FleetJobs = defineAsyncComponent(() => import("./FleetJobs.vue"))
+const JobMap = defineAsyncComponent(() => import("./JobMap.vue"))
 const PairModal = defineAsyncComponent(() => import("./PairModal.vue"))
 
 const props = defineProps<{ workspace: WorkspaceDetail; refresh: () => Promise<void>; machineId?: string; linkedMachineId?: string | null }>()
 defineEmits<{ home: [] }>()
 const linkedSelection = computed(() => initialComputerId(props.workspace, props.linkedMachineId))
 const scope = useComputerScope()
+const computerColor = useComputerColor()
 const selected = ref<string | null>(scope.value || null)
 watch(scope, id => { if (id !== (selected.value ?? "")) select(id || null) })
 const machine = computed(() => props.workspace.machines.find(m => m.id === selected.value) ?? null)
 const now = useClock(15_000)
-const seen = useTimeAgo(() => machine.value?.lastSeen ?? 0)
+const seen = computed(() => formatTimeAgo(new Date(machine.value?.lastSeen ?? 0), {}, now.value))
 const needsInput = ref(false)
 const labels = { overview: "Overview", sessions: "Sessions", jobs: "Jobs", actions: "Actions", sync: "Sync", settings: "Settings", capacity: "Capacity", storage: "Storage" }
 const icons = { overview: "i-lucide-layout-grid", sessions: "i-lucide-activity", actions: "i-lucide-zap", sync: "i-lucide-refresh-cw", storage: "i-lucide-hard-drive", settings: "i-lucide-settings", jobs: "i-lucide-list-video", capacity: "i-lucide-gauge" }
@@ -151,7 +152,7 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
           </button>
           <div v-if="!machine && tab !== 'overview' && workspace.machines.length > 1" role="group" aria-label="Filter by computer" class="mb-5 flex flex-wrap gap-1.5">
             <button v-for="m in workspace.machines" :key="m.id" type="button" :aria-pressed="filter.has(m.id)" class="flex min-h-8 max-w-full items-center gap-1.5 rounded-full border border-default px-2.5 text-xs hover:bg-muted aria-pressed:bg-elevated pointer-coarse:min-h-11" :class="filter.size > 0 && !filter.has(m.id) && 'text-muted'" @click="toggle(m.id)">
-              <span class="size-1.5 shrink-0 rounded-full" :style="{ background: computerColor(m.icon) }" /><span class="truncate">{{ m.name }}</span>
+              <span class="size-1.5 shrink-0 rounded-full" :style="{ background: computerColor(m.id) }" /><span class="truncate">{{ m.name }}</span>
             </button>
           </div>
           <p v-if="linkedMachineId !== undefined && !linkedSelection" role="status" class="mb-4 text-sm text-muted">The linked computer is unavailable.</p>
@@ -206,11 +207,11 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
       </div>
     </div>
 
-    <UiModal v-model:open="choosing" title="Choose a computer" :description="workspace.name">
+    <LazyUiModal v-if="choosing" v-model:open="choosing" title="Choose a computer" :description="workspace.name">
       <template #body>
-        <ComputerList v-bind="list" @select="select" @inbox="select(null, true)" @add="pair()" />
+        <ComputerList v-if="choosing" v-bind="list" @select="select" @inbox="select(null, true)" @add="pair()" />
       </template>
-    </UiModal>
+    </LazyUiModal>
     <ComputerEdit v-if="editing && machine" :workspace="workspace" :machine="machine" @close="editing = false" @refresh="refresh()" />
     <PairModal v-if="pairing" v-model:open="pairing" :target="target" :workspace="workspace" @refresh="refresh()" @joined="select($event); tab = 'overview'" />
   </div>

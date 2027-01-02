@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
+import { registerHooks } from "node:module"
 import { dirname, join, relative } from "node:path"
 import { test } from "node:test"
 import { main, paths } from "../cli/src/main.mjs"
@@ -166,6 +167,9 @@ test("watch applies and acknowledges workspace updates without waiting for or du
     polls.push(JSON.parse(body))
     if (polls.length === 1) return Response.json({ revision: 1, items: [item] })
     if (polls.length === 2) writeFileSync(acknowledged, "")
+    if (polls.length === 3) {
+      while (!existsSync(attempts)) await new Promise(resolve => setTimeout(resolve, 10))
+    }
     if (polls.length < 4) return Response.json({ revision: 1 })
     writeFileSync(release, "")
     await attemptFinished
@@ -173,7 +177,7 @@ test("watch applies and acknowledges workspace updates without waiting for or du
   })
   let finished
   const attemptFinished = new Promise(resolve => { finished = resolve })
-  assert.equal(await main(["sync", "--watch", "--interval", "5"], { env, log(line) {
+  assert.equal(await main(["sync", "--watch", "--interval", "0.05"], { env, minIntervalMs: 50, log(line) {
     if (line.startsWith("Restore pending")) finished()
   } }), 1)
   await attemptFinished
@@ -216,12 +220,14 @@ test("watch cancels a stalled restore and leaves later requests pending when pai
     else process.env.EVERYPLACE_SSH = old
   })
   let polls = 0
-  t.mock.method(globalThis, "fetch", async url => url.pathname === "/api/device/bundle-ticket"
-    ? Response.json(ticket(machineId))
-    : ++polls === 1
-    ? Response.json({ revision: 1 })
-    : Response.json({ message: "Pairing removed" }, { status: 401 }))
-  assert.equal(await main(["sync", "--watch", "--interval", "5"], { env, log() {} }), 1)
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url.pathname === "/api/device/bundle-ticket") return Response.json(ticket(machineId))
+    if (++polls === 1) return Response.json({ revision: 1, items: [] })
+    if (polls === 2) return Response.json({ revision: 1 })
+    while (!existsSync(pidFile)) await new Promise(resolve => setTimeout(resolve, 10))
+    return Response.json({ message: "Pairing removed" }, { status: 401 })
+  })
+  assert.equal(await main(["sync", "--watch", "--interval", "0.05"], { env, minIntervalMs: 50, log() {} }), 1)
   pid = Number(readFileSync(pidFile, "utf8"))
   assert.throws(() => process.kill(pid, 0), { code: "ESRCH" })
   pid = undefined
@@ -605,4 +611,130 @@ test("retryBundles skips unreachable hosts within a pass and applies per-request
   // Immediate third pass skips both because both are in backoff.
   await retryBundles(where, config, io, new AbortController().signal, backoff)
   assert.equal(readFileSync(attempts, "utf8"), "hit\nhit\n")
+
+  writeFileSync(ssh, 'console.log("Login banner")')
+  const lines = []
+  await retryBundles(where, config, { ...io, log: line => lines.push(line) }, new AbortController().signal)
+  assert.match(lines[0], /SSH shell/)
+})
+
+test("serve rechecks approval after loading the bundle reader", async t => {
+  const { data, folder, run, review } = setup(t)
+  const args = ["adopt", "tools", folder]
+  await run(...args, "--approve", await review(...args))
+  const config = join(data, "config.json")
+  const source = "mc_source"
+  const machineId = "mc_peer"
+  writeFileSync(config, JSON.stringify({ machineId: source, token: "token" }))
+  const pin = (await run("allow", "tools", machineId)).split(" ").at(-1)
+  const root = join(data, "private/bundles")
+  const { transfer } = await import("../cli/src/bundle-transfer.mjs?cold")
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier === "./bundle-files.mjs") rmSync(join(root, "tools/allow", machineId))
+      return next(specifier, context)
+    },
+  })
+  t.after(() => hooks.deregister())
+  await assert.rejects(transfer(["serve"], { config }, root, {
+    input: [JSON.stringify({ name: "tools", peer: { machineId, revision: pin.split(":")[1] } })],
+    output: { write: () => assert.fail("sent revoked bundle") },
+    post: async () => ({ machineId, source }),
+  }), /Transfer is not approved/)
+})
+
+test("saved() uses cryptographic baseline fast-path matching inspect() and falls back on any tampering", async t => {
+  const { inspect, saved } = await import("../cli/src/bundle-files.mjs")
+  const { home, data, run, review } = setup(t)
+  const collection = join(home, "multi")
+  mkdirSync(join(collection, "notes/sub"), { recursive: true })
+  mkdirSync(join(collection, "extra"), { recursive: true })
+  writeFileSync(join(collection, "notes/SKILL.md"), "---\nname: notes\ndescription: Notes\n---\nPrivate notes")
+  writeFileSync(join(collection, "notes/run"), Buffer.from([0, 255, 1, 2]), { mode: 0o700 })
+  writeFileSync(join(collection, "notes/sub/payload.js"), "const x = \"hello\\\\nworld\";\n".repeat(1000))
+  writeFileSync(join(collection, "extra/SKILL.md"), "---\nname: extra\ndescription: Extra\n---\nExtra skill")
+  writeFileSync(join(collection, "extra/data.bin"), Buffer.alloc(4096, 0xab))
+  const adopt = ["adopt", "tools", collection, "--snapshot"]
+  await run(...adopt, "--approve", await review(...adopt))
+
+  const dir = join(data, "private/bundles/tools")
+  const filesRoot = join(dir, "current/files")
+
+  // Spy on Buffer.prototype.toString to prove unmodified saved() never UTF-8 decodes file Buffers.
+  let utf8BufferDecodes = 0
+  const origToString = Buffer.prototype.toString
+  t.mock.method(Buffer.prototype, "toString", function (encoding, start, end) {
+    if (encoding === "utf8" || encoding === "utf-8") utf8BufferDecodes++
+    return origToString.call(this, encoding, start, end)
+  })
+
+  const fast = saved(dir)
+  assert.equal(utf8BufferDecodes, 0, "unmodified saved() should skip Buffer.toString('utf8') and containsSecret")
+
+  // Compare bit-for-bit against direct inspect() on the same files.
+  const full = inspect(fast.files)
+  assert.deepEqual(fast.manifest, full.manifest)
+  assert.deepEqual(Object.keys(fast.manifest), Object.keys(full.manifest))
+  assert.deepEqual(fast.skills, full.skills)
+  assert.equal(fast.digest, full.digest)
+  assert.deepEqual(fast.files, full.files)
+
+  // Legacy revisions and obsolete validation rules require a fresh scan.
+  const historyPath = join(dir, "current/history.json")
+  const history = JSON.parse(readFileSync(historyPath, "utf8"))
+  for (const version of [undefined, 0]) {
+    writeFileSync(historyPath, JSON.stringify({ ...history, validationVersion: version }))
+    utf8BufferDecodes = 0
+    assert.equal(saved(dir).digest, fast.digest)
+    assert.ok(utf8BufferDecodes > 0, "stale validation must trigger full inspection")
+  }
+  writeFileSync(historyPath, JSON.stringify(history))
+
+  // 1. 1-byte modification falls back to inspect() and updates digest.
+  const payloadFile = join(filesRoot, "notes/sub/payload.js")
+  const origPayload = readFileSync(payloadFile)
+  writeFileSync(payloadFile, Buffer.concat([origPayload.subarray(0, -1), Buffer.from("!")]))
+  utf8BufferDecodes = 0
+  const modified = saved(dir)
+  assert.ok(utf8BufferDecodes > 0, "tampered file must fall back to full inspect()")
+  assert.notEqual(modified.digest, fast.digest)
+
+  // 2. Secret injected into a file is caught identically by inspect().
+  writeFileSync(payloadFile, "Bearer " + "x".repeat(24))
+  assert.throws(() => saved(dir), /Remove private credentials/)
+  writeFileSync(payloadFile, origPayload)
+
+  // 3. Execute-bit chmod change falls back to inspect().
+  const runFile = join(filesRoot, "notes/run")
+  chmodSync(runFile, 0o600)
+  utf8BufferDecodes = 0
+  const chmodded = saved(dir)
+  assert.ok(utf8BufferDecodes > 0, "chmod change must fall back to full inspect()")
+  assert.equal(chmodded.manifest["notes/run"][1], 0)
+  assert.notEqual(chmodded.digest, fast.digest)
+  chmodSync(runFile, 0o700)
+
+  // 4. Added file (including one with a secret) falls back to inspect().
+  const addedFile = join(filesRoot, "notes/added.txt")
+  writeFileSync(addedFile, "Bearer " + "y".repeat(24))
+  assert.throws(() => saved(dir), /Remove private credentials/)
+  rmSync(addedFile)
+
+  // 5. Removed file falls back to inspect().
+  rmSync(runFile)
+  utf8BufferDecodes = 0
+  const removed = saved(dir)
+  assert.ok(utf8BufferDecodes > 0, "removed file must fall back to full inspect()")
+  assert.equal(removed.manifest["notes/run"], undefined)
+  writeFileSync(runFile, Buffer.from([0, 255, 1, 2]), { mode: 0o700 })
+
+  // 6. Malformed baseline.json falls back to inspect() cleanly.
+  const baselinePath = join(realpathSync(join(dir, "current")), "baseline.json")
+  const origBaseline = readFileSync(baselinePath, "utf8")
+  writeFileSync(baselinePath, JSON.stringify({ "notes/SKILL.md": ["not-a-sha", 0] }))
+  utf8BufferDecodes = 0
+  const malformed = saved(dir)
+  assert.ok(utf8BufferDecodes > 0, "malformed baseline.json must fall back to full inspect()")
+  assert.equal(malformed.digest, fast.digest)
+  writeFileSync(baselinePath, origBaseline)
 })

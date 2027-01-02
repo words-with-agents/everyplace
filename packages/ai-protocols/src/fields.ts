@@ -19,26 +19,39 @@ export function reportUnknown(source: Payload, known: ReadonlySet<string> | read
   }
 }
 
+interface NodeBufferInstance extends Uint8Array {
+  toString(encoding?: "utf8" | "base64"): string
+  subarray(start?: number, end?: number): NodeBufferInstance
+}
+
 interface NodeBuffer {
-  from(input: string, encoding: "utf8"): { toString(encoding: "base64"): string }
+  from(input: string, encoding: "utf8" | "latin1" | "base64"): NodeBufferInstance
 }
 
-const nodeBuffer = (globalThis as { Buffer?: NodeBuffer }).Buffer
-const textEncoder = new TextEncoder()
+function isNodeBuffer(value: unknown): value is NodeBuffer {
+  return typeof value === "function" && "from" in value
+}
+
+const rawBuffer: unknown = Reflect.get(globalThis, "Buffer")
+const nodeBuffer = isNodeBuffer(rawBuffer) ? rawBuffer : undefined
 const textDecoder = new TextDecoder()
-
-export function encodeBase64(text: string): string {
-  if (nodeBuffer) return nodeBuffer.from(text, "utf8").toString("base64")
-  const bytes = textEncoder.encode(text)
-  const chunks: string[] = []
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    chunks.push(String.fromCharCode(...bytes.subarray(i, i + 0x8000)))
-  }
-  return btoa(chunks.join(""))
-}
+const NON_LATIN1 = /[\u0100-\uffff]/
 
 export function decodeBase64(data: string): string {
+  const len = data.length
+  if (len === 0) return ""
+  if (nodeBuffer && (len & 3) === 0 && !NON_LATIN1.test(data) && !data.includes("-") && !data.includes("_")) {
+    const pad = data.charCodeAt(len - 1) === 61 /* = */ ? (data.charCodeAt(len - 2) === 61 /* = */ ? 2 : 1) : 0
+    const expected = (len >>> 2) * 3 - pad
+    const buf = nodeBuffer.from(data, "base64")
+    if (buf.length === expected) {
+      return buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf
+        ? buf.subarray(3).toString("utf8")
+        : buf.toString("utf8")
+    }
+  }
   const binary = atob(data)
+  if (nodeBuffer) return textDecoder.decode(nodeBuffer.from(binary, "latin1"))
   const bytes = new Uint8Array(binary.length)
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
   return textDecoder.decode(bytes)

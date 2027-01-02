@@ -1,42 +1,39 @@
 import { execFile, spawnSync } from "node:child_process"
-import { lstatSync, mkdtempSync, realpathSync, rmSync } from "node:fs"
-import { join, relative } from "node:path"
-import { performance } from "node:perf_hooks"
+import { accessSync, constants, lstatSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs"
+import { delimiter, join, relative } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { standardPlaces } from "fleethosts/places"
-import { agentLocations } from "@loadsheet/harnesses/locations"
+import { agentLocations } from "whohosts/paths"
 import { codexModelSettings } from "@loadsheet/harnesses/codex-models"
 import { codexModelWith } from "skillrc/definitions"
 import { lockFile, manageTomlString, readText, readToml, replaceIfUnchanged } from "skillrc/io"
 import * as v from "valibot"
 import { maxReportedModels, ModelDefaults, ModelId, modelRuleFor, ModelTarget, ReportedModel } from "../../shared/model-settings.ts"
-import { hash, writeFile } from "./files.mjs"
+import { fileStamp, hash, writeFile } from "./files.mjs"
 
 const places = standardPlaces("everyplace")
 const result = status => ({ status, models: [] })
 const stat = file => lstatSync(file, { throwIfNoEntry: false })
 const rulesSchema = v.record(ModelTarget, v.nullable(ModelDefaults))
-const RACY_MS = 20
 const MAX_CACHE_ENTRIES = 64
 const syncCache = new Map()
 
-const realNow = () => performance.timeOrigin + performance.now()
-
-function fileStamp(file) {
-  const entry = lstatSync(file, { bigint: true, throwIfNoEntry: false })
-  if (!entry) return { stamp: "missing", settled: true }
-  const now = realNow()
-  const settled = now - Number(entry.mtimeNs) / 1e6 > RACY_MS && now - Number(entry.ctimeNs) / 1e6 > RACY_MS
-  return {
-    stamp: `${entry.dev}:${entry.ino}:${entry.mode}:${entry.size}:${entry.mtimeNs}:${entry.ctimeNs}`,
-    settled,
-  }
+function readModels(text) {
+  return readCatalog(text)?.models
 }
 
-function readModels(text) {
+function readCatalog(text) {
+  const catalog = readJson(text)
+  if (validModels(catalog?.models)) return catalog
+}
+
+function validModels(models) {
+  return Array.isArray(models) && models.length && models.every(model => typeof model?.slug === "string")
+}
+
+function readJson(text) {
   try {
-    const models = JSON.parse(text)?.models
-    if (Array.isArray(models) && models.length && models.every(model => typeof model?.slug === "string")) return models
+    return JSON.parse(text)
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error
   }
@@ -50,7 +47,7 @@ function reportModel(model, config) {
     .map(([key]) => [key, settings[key]]))
 }
 
-function resolvePaths({ home, agentEnv = {}, store }) {
+function resolvePaths({ home, agentEnv = {}, store, data }) {
   const at = agentLocations("codex", { home, env: agentEnv, cwd: home })
   const folder = stat(at.home)
   const codexHome = folder?.isDirectory() ? realpathSync(at.home) : at.home
@@ -63,18 +60,94 @@ function resolvePaths({ home, agentEnv = {}, store }) {
     receipt: join(store, `codex-models-${id}.json`),
     snapshot: join(store, `codex-provider-${id}.json`),
     legacy: join(store, "codex-models.json"),
+    // One small overwritten file per computer, keyed by the resolved codex binary stat.
+    bundledCache: join(data ?? store, "codex-bundled-cache.json"),
   }
 }
 
-function providerState(home, snapshot) {
+function codexBinaryStamp(env = process.env) {
+  const pathVar = env.PATH
+  if (!pathVar) return undefined
+  for (const dir of pathVar.split(delimiter)) {
+    if (!dir) continue
+    const candidate = join(dir, "codex")
+    try {
+      accessSync(candidate, constants.X_OK)
+      const real = realpathSync(candidate)
+      const info = statSync(real, { bigint: true })
+      if (!info.isFile()) continue
+      return `${real}:${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`
+    } catch {
+      continue
+    }
+  }
+  return undefined
+}
+
+function readBundledCache(cacheFile, stamp) {
+  if (!cacheFile || !stamp) return undefined
+  try {
+    const parsed = JSON.parse(readText(cacheFile) ?? "null")
+    if (parsed?.stamp === stamp && Array.isArray(parsed.models) && parsed.models.length && parsed.models.every(model => typeof model?.slug === "string")) {
+      return parsed.models
+    }
+  } catch {
+    // Ignore corrupt or missing cache; fall back to spawning codex.
+  }
+  return undefined
+}
+
+function writeBundledCache(cacheFile, stamp, models) {
+  if (!cacheFile || !stamp || !models?.length) return
+  try {
+    writeFile(cacheFile, JSON.stringify({ stamp, models }))
+  } catch {
+    // Cache writes are best-effort.
+  }
+}
+
+// One local snapshot per catalog, overwritten on refresh and removed when rules are disabled.
+function readSnapshot(file) {
+  const saved = readJson(readText(file))
+  if (saved?.configHash === undefined && saved?.providerHash === undefined && validModels(saved?.models)
+    && Number.isFinite(saved.checkedAt) && saved.checkedAt <= Date.now() + 5000) {
+    return { legacy: true, checkedAt: saved.checkedAt, models: saved.models }
+  }
+  if (typeof saved?.configHash !== "string" || !/^[a-f0-9]{64}$/.test(saved.configHash)) return
+  if (saved.native === true) return saved
+  return validModels(saved.models) && Number.isFinite(saved.checkedAt) && saved.checkedAt <= Date.now() + 5000 ? saved : undefined
+}
+
+function probeIdentity(settings) {
+  const config = readToml(settings)
+  const provider = config.profiles?.[config.profile]?.model_provider ?? config.model_provider
+  const identity = [provider, config.model_providers?.[provider], config.openai_base_url]
+  return { configHash: hash(settings), providerHash: hash(JSON.stringify(identity)) }
+}
+
+function providerState(home, snapshot, settings) {
   const cache = join(home, "models_cache.json")
   const local = stat(cache)
-  const saved = JSON.parse(readText(snapshot) ?? "null")
-  const native = local && (!saved || local.mtimeMs > saved.checkedAt)
-  const source = native ? JSON.parse(readText(cache)) : saved
+  let saved = readSnapshot(snapshot)
+  if (saved?.legacy) {
+    // Pre-hash snapshots are fallback only when the config predates the probe.
+    if ((!local || local.mtimeMs <= saved.checkedAt) && stat(join(home, "config.toml"))?.mtimeMs <= saved.checkedAt) return { source: saved, fresh: false }
+    saved = undefined
+  }
+  const identity = probeIdentity(settings)
+  const changed = saved && saved.configHash !== identity.configHash
+  // A different provider cannot use the previous provider's cache, even offline.
+  if (changed && saved.providerHash !== identity.providerHash) return { fresh: false, providerChanged: true }
+  const native = local && (!saved || saved.native || local.mtimeMs > saved.checkedAt)
+  const source = native ? JSON.parse(readText(cache)) : saved?.native ? undefined : saved
   const checkedAt = native ? local.mtimeMs : saved?.checkedAt
-  const fetchedAt = source?.fetched_at ? Date.parse(source.fetched_at) : checkedAt
-  return { source, fetchedAt, fresh: Boolean(source && Date.now() - fetchedAt < 300_000) }
+  const fetchedAt = native && source?.fetched_at ? Date.parse(source.fetched_at) : checkedAt
+  const fresh = Boolean(!changed && source && Date.now() - fetchedAt < 300_000)
+  // Record only identity for native hits. Codex owns the models and their freshness timestamp.
+  if (native && !saved && validModels(source.models)) {
+    writeFile(snapshot, JSON.stringify({ ...identity, native: true }))
+  }
+  return { source, fetchedAt, fresh }
 }
 
 function differsFromBundled(stdout, fallback) {
@@ -94,22 +167,26 @@ function probeCodexAsync(dir, args = []) {
 }
 
 /** Refreshes the cached provider catalog outside SQLite and config.toml locks when its TTL expired. */
-export async function refreshProviderModels({ home, agentEnv = {}, store }, rules) {
+export async function refreshProviderModels({ home, agentEnv = {}, store, data }, rules) {
   if (!rules || !Object.values(rules).some(Boolean)) return
   try {
     if (!v.is(rulesSchema, rules)) return
-    const { folder, codexHome, file, path, cache, receipt, snapshot, legacy } = resolvePaths({ home, agentEnv, store })
+    const { folder, codexHome, file, path, cache, receipt, snapshot, legacy, bundledCache } = resolvePaths({ home, agentEnv, store, data })
     if (!folder?.isDirectory()) return
     if ([file, path, receipt, legacy].some(name => {
       const entry = stat(name)
       return entry && !entry.isFile()
     })) return
-    const { source, fresh } = providerState(codexHome, snapshot)
-    if (fresh) return
-    if (!stat(receipt) && !stat(legacy) && stat(path)) return
+    // syncModels reports an unowned or edited catalog as a conflict, and checks again under the lock.
+    const installed = readText(path)
+    const scoped = readText(receipt)
+    if (installed === undefined ? scoped : hash(installed) !== (scoped ?? readText(legacy))) return
     const before = readText(file)
+    if (readToml(before ?? "").model_catalog_json !== (installed === undefined ? undefined : path)) return
     const original = manageTomlString(before ?? "", "model_catalog_json", path, false)
     if ("refused" in original) return
+    const { source, fresh } = providerState(codexHome, snapshot, original.text)
+    if (fresh) return
     const dir = mkdtempSync(join(codexHome, ".everyplace-refresh-"))
     try {
       writeFile(join(dir, "config.toml"), original.text)
@@ -119,14 +196,20 @@ export async function refreshProviderModels({ home, agentEnv = {}, store }, rule
       if (!models && stdout) {
         if (!source?.models?.length) models = stdout
         else {
-          const bundled = await probeCodexAsync(dir, ["--bundled"])
-          const fallback = bundled.status === 0 ? readModels(bundled.stdout) : undefined
+          const binStamp = codexBinaryStamp()
+          let fallback = readBundledCache(bundledCache, binStamp)
+          if (!fallback) {
+            const bundled = await probeCodexAsync(dir, ["--bundled"])
+            fallback = bundled.status === 0 ? readModels(bundled.stdout) : undefined
+            writeBundledCache(bundledCache, binStamp, fallback)
+          }
           if (differsFromBundled(stdout, fallback)) models = stdout
         }
       }
       models ??= source?.models
-      if (!models?.length) return { probeFailed: true, cacheStamp: fileStamp(cache).stamp }
-      writeFile(snapshot, JSON.stringify({ checkedAt: Date.now(), models }))
+      if (readText(file) !== before) return
+      if (!models?.length) return { probeFailed: true, configHash: hash(original.text), cacheStamp: fileStamp(cache).stamp }
+      writeFile(snapshot, JSON.stringify({ ...probeIdentity(original.text), checkedAt: Date.now(), models }))
       return { refreshed: true }
     } finally {
       rmSync(dir, { recursive: true, force: true })
@@ -139,10 +222,12 @@ export async function refreshProviderModels({ home, agentEnv = {}, store }, rule
 // Codex treats model_catalog_json as authoritative, even for "debug models".
 // Give just the refresh process a private home without our line. The user's
 // active config, persistent credentials and provider cache stay in place.
-function providerModels(home, snapshot, settings, prefetched) {
-  const { source, fetchedAt, fresh } = providerState(home, snapshot)
+function providerModels(home, snapshot, settings, prefetched, bundledCache) {
+  const { source, fetchedAt, fresh, providerChanged } = providerState(home, snapshot, settings)
   if (fresh) return { models: source.models, fetchedAt }
-  if (prefetched?.probeFailed && !source?.models?.length && fileStamp(join(home, "models_cache.json")).stamp === prefetched.cacheStamp) {
+  if (prefetched?.probeFailed && prefetched.configHash === hash(settings) && !source?.models?.length
+    && fileStamp(join(home, "models_cache.json")).stamp === prefetched.cacheStamp) {
+    if (providerChanged) return { detach: true }
     throw new Error("No Codex catalog")
   }
 
@@ -159,16 +244,20 @@ function providerModels(home, snapshot, settings, prefetched) {
     if (!models && stdout) {
       if (!source?.models?.length) models = stdout
       else {
-        const bundled = probe("--bundled")
-        const fallback = bundled.status === 0 ? readModels(bundled.stdout) : undefined
+        const binStamp = codexBinaryStamp()
+        let fallback = readBundledCache(bundledCache, binStamp)
+        if (!fallback) {
+          const bundled = probe("--bundled")
+          fallback = bundled.status === 0 ? readModels(bundled.stdout) : undefined
+          writeBundledCache(bundledCache, binStamp, fallback)
+        }
         if (differsFromBundled(stdout, fallback)) models = stdout
       }
     }
     models ??= source?.models
+    if (!models?.length && providerChanged) return { detach: true }
     if (!models?.length) throw new Error("No Codex catalog")
-    const checkedAt = Date.now()
-    writeFile(snapshot, JSON.stringify({ checkedAt, models }))
-    return { models, fetchedAt: checkedAt }
+    return { models, fetchedAt: Date.now(), refreshed: true }
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -242,14 +331,14 @@ export function cachedModelReport({ home, agentEnv = {}, store }, rules) {
   return undefined
 }
 
-export function syncModels({ home, agentEnv = {}, store }, rules, prefetched) {
+export function syncModels({ home, agentEnv = {}, store, data }, rules, prefetched) {
   const enabled = Object.values(rules).some(Boolean)
   const off = result("off")
   const conflict = result("conflict")
   let release
   try {
     if (!v.is(rulesSchema, rules)) return result("unsupported")
-    const { folder, codexHome, file, path, cache, receipt, snapshot, legacy } = resolvePaths({ home, agentEnv, store })
+    const { folder, codexHome, file, path, cache, receipt, snapshot, legacy, bundledCache } = resolvePaths({ home, agentEnv, store, data })
     const cacheKey = `${store}\0${path}`
     if (!enabled) {
       rmSync(snapshot, { force: true })
@@ -297,14 +386,22 @@ export function syncModels({ home, agentEnv = {}, store }, rules, prefetched) {
     let report
     let text
     if (enabled) {
-      const provider = providerModels(codexHome, snapshot, original.text, prefetched)
+      const provider = providerModels(codexHome, snapshot, original.text, prefetched, bundledCache)
       fetchedAt = provider.fetchedAt
-      ;({ text, report } = buildCatalog(provider.models, rules, config))
+      if (provider.detach) {
+        report = result("unavailable")
+      } else {
+        ;({ text, report } = buildCatalog(provider.models, rules, config))
+      }
+      if (readText(file) !== before) return conflict
+      if (provider.refreshed) writeFile(snapshot, JSON.stringify({ ...probeIdentity(original.text), checkedAt: fetchedAt, models: provider.models }))
     } else {
       report = off
     }
     const edit = text === undefined ? original : manageTomlString(before ?? "", "model_catalog_json", path, true)
     if ("refused" in edit) return conflict
+    // Only replacements use replaceIfUnchanged. A probe can also race a no-op or removal.
+    if (enabled && (text === previous || text === undefined) && readText(path) !== previous) return conflict
     let mutated = false
     if (text !== undefined) {
       if (text !== previous) {

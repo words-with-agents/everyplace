@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { PassThrough, Readable } from "node:stream"
-import { test, type TestContext } from "node:test"
+import { describe, test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
 import { many, one, schema, value } from "./gateway-script.ts"
@@ -93,7 +93,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     output.on("data", chunk => text += chunk)
     const flags = ["--codex-home", home, ...args]
     assert.equal(await main(["gateway", ...flags], { env, input, output }), 0)
-    return text.trim().split("\n").map(line => JSON.parse(line).result)
+    return text.trim().split("\n").map(line => JSON.parse(line)).sort((a, b) => a.id - b.id).map(reply => reply.result)
   }
   const report = async () => {
     const lines: string[] = []
@@ -106,7 +106,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     return { code, executor, status: row.status, auth: row.auth }
   }
   const calls = () => readFileSync(join(root, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line))
-  return { set, gateway, connection, calls, report }
+  return { home, set, gateway, connection, calls, report }
 }
 
 const request = (name: string, args: object) => ({ method: "tools/call", params: { name, arguments: args } })
@@ -132,6 +132,7 @@ async function check(netlify: ReturnType<typeof profile>) {
 }
 
 const responses = { "get-teams": reply(teams), "get-projects": reply(projects) }
+describe("netlify-reads", { concurrency: 6 }, () => {
 test("the gateway limits both lists to the configured alias", async t => {
   const alias = "netlify-personal"
   const calls = lists(alias)
@@ -168,10 +169,11 @@ test("a signed-in profile lists teams and projects and refuses the updater and i
   const netlify = profile(t)
   netlify.set(signedIn, responses)
   assert.deepEqual(await check(netlify), bounded)
-  assert.deepEqual(netlify.calls(), [
+  const byTool = (a: { tool: string }, b: { tool: string }) => a.tool.localeCompare(b.tool)
+  assert.deepEqual(netlify.calls().toSorted(byTool), [
     { tool: "netlify-team-services-reader", arguments: teamsCall.input },
     { tool: "netlify-project-services-reader", arguments: projectsCall.input },
-  ])
+  ].toSorted(byTool))
 })
 
 test("signed-out states show login-required and an empty catalog, so no read reaches Netlify", async t => {
@@ -245,6 +247,22 @@ test("scoped reads reject extra operations, other teams and mixed scripts before
   assert.deepEqual(schema({ result: search }, granted[1]).inputSchema.const, projectsCall.input)
 })
 
+test("a server Codex already runs gets no setup step, though config.toml does not name it", async t => {
+  const netlify = profile(t)
+  netlify.set(signedIn)
+  const [search] = await netlify.gateway([request("search", {})], ["--allow", granted[0]!])
+  assert.deepEqual(paths(search), [granted[0]])
+})
+
+test("scoped mode shows the sign-in step for its own key, and no step for another saved connection", async t => {
+  const netlify = profile(t)
+  writeFileSync(join(netlify.home, "config.toml"), `[mcp_servers.linear]\nurl = "https://mcp.linear.app/mcp"\n[mcp_servers.netlify-other]\nurl = "${NETLIFY_URL}"\n[mcp_servers.netlify-work]\nurl = "${NETLIFY_URL}"\n`)
+  writeFileSync(join(netlify.home, "../workspace/connections.json"), JSON.stringify([{ name: "Netlify", url: NETLIFY_URL }, { name: "linear", url: "https://mcp.linear.app/mcp" }, { name: "notion", url: "https://mcp.notion.com/mcp" }]))
+  netlify.set({ runtimeStatus: "authenticationRequired", authStatus: "notLoggedIn" })
+  const [search] = await netlify.gateway([request("search", {})])
+  assert.deepEqual(JSON.parse(search.content[0].text).map((entry: any) => entry.setup.command), ["everyplace connections login netlify-work"])
+})
+
 test("scoped mode refuses broader grants, unsafe slugs and other servers", async t => {
   const netlify = profile(t)
   const search = [request("search", {})]
@@ -263,4 +281,5 @@ test("scoped mode refuses broader grants, unsafe slugs and other servers", async
     assert.deepEqual(paths((await netlify.gateway(search))[0]), [])
   }
   assert.throws(() => netlify.calls(), /ENOENT/)
+})
 })

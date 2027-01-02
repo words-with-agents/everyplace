@@ -36,7 +36,11 @@ export const session = sqliteTable(
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
   },
-  (table) => [index("session_userId_idx").on(table.userId)],
+  (table) => [
+    index("session_userId_idx").on(table.userId),
+    // Seeks expired sessions on sign-in sweeps without scanning the session table.
+    index("session_expires_at_idx").on(table.expiresAt),
+  ],
 )
 
 export const account = sqliteTable(
@@ -60,7 +64,11 @@ export const account = sqliteTable(
       .$onUpdate(() => new Date())
       .notNull(),
   },
-  (table) => [index("account_userId_idx").on(table.userId)],
+  (table) => [
+    index("account_userId_idx").on(table.userId),
+    // Seeks OAuth accounts by provider and external account id on sign-in without scanning account.
+    index("account_provider_account_idx").on(table.providerId, table.accountId),
+  ],
 )
 
 export const verification = sqliteTable(
@@ -76,7 +84,11 @@ export const verification = sqliteTable(
       .$onUpdate(() => new Date())
       .notNull(),
   },
-  (table) => [index("verification_identifier_idx").on(table.identifier)],
+  (table) => [
+    index("verification_identifier_idx").on(table.identifier),
+    // Seeks expired verification tokens on cleanup sweeps without scanning verification.
+    index("verification_expires_at_idx").on(table.expiresAt),
+  ],
 )
 
 export const passkey = sqliteTable(
@@ -100,18 +112,25 @@ export const passkey = sqliteTable(
 )
 
 /** Better Auth's device authorization plugin: one row per `everyplace pair` waiting for a person to approve it. */
-export const deviceCode = sqliteTable("device_code", {
-  id: text("id").primaryKey(),
-  deviceCode: text("device_code").notNull().unique(),
-  userCode: text("user_code").notNull().unique(),
-  userId: text("user_id").references(() => user.id, { onDelete: "cascade" }),
-  expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
-  status: text("status").notNull(),
-  lastPolledAt: integer("last_polled_at", { mode: "timestamp_ms" }),
-  pollingInterval: integer("polling_interval"),
-  clientId: text("client_id"),
-  scope: text("scope"),
-})
+export const deviceCode = sqliteTable(
+  "device_code",
+  {
+    id: text("id").primaryKey(),
+    deviceCode: text("device_code").notNull().unique(),
+    userCode: text("user_code").notNull().unique(),
+    userId: text("user_id").references(() => user.id, { onDelete: "cascade" }),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+    status: text("status").notNull(),
+    lastPolledAt: integer("last_polled_at", { mode: "timestamp_ms" }),
+    pollingInterval: integer("polling_interval"),
+    clientId: text("client_id"),
+    scope: text("scope"),
+  },
+  (table) => [
+    // Supports ON DELETE CASCADE on user without scanning device_code.
+    index("device_code_user_id_idx").on(table.userId),
+  ],
+)
 
 const { organization, member, invitation, jwks, oauthClient, oauthResource, oauthClientResource, oauthRefreshToken, oauthAccessToken, oauthConsent, oauthClientAssertion, apikey } = createAuthSqliteSchema({ plugins: ["apiKey"] })
 

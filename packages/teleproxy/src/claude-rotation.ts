@@ -1,16 +1,19 @@
-import { lstatSync, readdirSync, readFileSync, statSync } from "node:fs"
-import { lstat, readdir, stat } from "node:fs/promises"
+import { lstatSync, readFileSync, statSync, type Stats } from "node:fs"
+import fsp from "node:fs/promises"
 import { join } from "node:path"
 import { maintain, openLocalStore } from "@everyplace/ai-recovery/local-store"
 import type { DatabaseSync, StatementSync } from "node:sqlite"
 import { claudeModels, fallbackRules, type ClaudeFallbackRule, type ClaudeModel } from "./claude-fallback.ts"
 import { hash } from "./claude-launch.mjs"
-import { claudeProfiles, type ClaudeProfile } from "./claude.ts"
+import { claudeProfiles, hasClaudeRegistration, type ClaudeProfile } from "./claude.ts"
 import { actorCaller, backAt, modelFamily, remaining, type Caller, type Candidate, type Router } from "./routing.ts"
+import { isFreshMs, isFreshStat, wallClockNs } from "./subscriptions.ts"
 
 export interface ClaudeSelection {
   client?: "sdk" | "cli"
   key?: string
+  /** Optional raw session UUID over local control.sock for direct transcript probing; never persisted or logged. */
+  sessionId?: string
   model?: string
   directory?: string
   interactiveDirectory?: string
@@ -39,8 +42,6 @@ export interface ClaudeSelectionResult {
   message?: string
 }
 
-const RACY_MS = 20
-const RACY_NS = 20_000_000n
 const STORE_IDLE_MS = 60_000
 const MAINTAIN_INTERVAL_MS = 60 * 60_000
 // selections is state (one row per profile) and needs no limit. A cooldown that ended a week ago blocks nothing.
@@ -54,14 +55,22 @@ const rotationBudgets = (now: number) => [
   { table: "continuations", keep: SESSION_ROWS },
   { table: "handoffs", keep: SESSION_ROWS },
 ]
+const SESSION_UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
 const UUID_JSONL = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.jsonl$/i
+const FOLDER_SCAN_CONCURRENCY = 16
+
+function directSessionId(sessionId: unknown, key: string | undefined): string | undefined {
+  if (typeof sessionId !== "string" || !key || !SESSION_UUID.test(sessionId)) return undefined
+  return hash("session", sessionId) === key ? sessionId : undefined
+}
 
 interface FolderIndex {
+  path: string
   ino: number
   mtimeMs: number
   ctimeMs: number
   scannedAt: number
-  entries: Map<string, string[]>
+  files?: Map<string, string>
 }
 
 interface HomeTranscriptIndex {
@@ -69,7 +78,9 @@ interface HomeTranscriptIndex {
   mtimeMs: number
   ctimeMs: number
   scannedAt: number
+  homes: Set<string>
   folders: Map<string, FolderIndex>
+  byKey: Map<string, string | Set<string>>
 }
 
 interface RotationStore {
@@ -82,7 +93,6 @@ interface RotationStore {
   bind: StatementSync
   limit: StatementSync
   limitModel: StatementSync
-  modelCooldowns: StatementSync
   clearKnownCooldown: StatementSync
   clearKnownModelCooldown: StatementSync
   remember: StatementSync
@@ -109,70 +119,142 @@ type CachedFile<T> = {
   value: T
 }
 
+interface RootScanState {
+  running: Promise<void>
+  next?: {
+    homes: Set<string>
+    promise: Promise<HomeTranscriptIndex | undefined>
+  }
+}
+
 const transcriptIndex = new Map<string, HomeTranscriptIndex>()
+const homeToRealRoot = new Map<string, string>()
+const activeScans = new Map<string, RootScanState>()
 const stores = new Map<string, RotationStore>()
 const settingsCache = new Map<string, CachedFile<string | undefined>>()
 const fallbackCache = new Map<string, CachedFile<ClaudeFallbackRule[]>>()
 
-function wallClockNs() {
-  return BigInt(Math.trunc(performance.timeOrigin + performance.now())) * 1_000_000n
-}
-
-function isFreshFile(
-  stat: { ino: bigint, mtimeNs: bigint, ctimeNs: bigint, size: bigint },
-  cached: { ino: bigint, mtimeNs: bigint, ctimeNs: bigint, size: bigint, scannedAtNs: bigint },
-) {
-  const latestNs = stat.mtimeNs > stat.ctimeNs ? stat.mtimeNs : stat.ctimeNs
-  return stat.ino === cached.ino
-    && stat.mtimeNs === cached.mtimeNs
-    && stat.ctimeNs === cached.ctimeNs
-    && stat.size === cached.size
-    && cached.scannedAtNs - latestNs >= RACY_NS
-}
-
-function isFreshDir(
-  stat: { ino: number, mtimeMs: number, ctimeMs: number },
-  cached: { ino: number, mtimeMs: number, ctimeMs: number, scannedAt: number },
-) {
-  return stat.ino === cached.ino
-    && stat.mtimeMs === cached.mtimeMs
-    && stat.ctimeMs === cached.ctimeMs
-    && cached.scannedAt - Math.max(stat.mtimeMs, stat.ctimeMs) >= RACY_MS
-}
-
-function buildFolderIndex(
-  folderPath: string,
-  stat: { ino: number, mtimeMs: number, ctimeMs: number },
-  files: string[],
-  scannedAt: number,
-): FolderIndex {
-  const entries = new Map<string, string[]>()
-  for (const file of files) {
-    if (!UUID_JSONL.test(file)) continue
-    const k = hash("session", file.slice(0, -6))
-    const full = join(folderPath, file)
-    const list = entries.get(k)
-    if (list) list.push(full)
-    else entries.set(k, [full])
+function addKeyEntry(byKey: Map<string, string | Set<string>>, key: string, rel: string) {
+  const existing = byKey.get(key)
+  if (existing === undefined) {
+    byKey.set(key, rel)
+  } else if (typeof existing === "string") {
+    if (existing !== rel) byKey.set(key, new Set([existing, rel]))
+  } else {
+    existing.add(rel)
   }
-  return { ino: stat.ino, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, scannedAt, entries }
+}
+
+function removeKeyEntry(byKey: Map<string, string | Set<string>>, key: string, rel: string) {
+  const existing = byKey.get(key)
+  if (existing === undefined) return
+  if (typeof existing === "string") {
+    if (existing === rel) byKey.delete(key)
+  } else {
+    existing.delete(rel)
+    if (existing.size === 0) byKey.delete(key)
+    else if (existing.size === 1) byKey.set(key, existing.values().next().value!)
+  }
+}
+
+function removeFolderEntries(byKey: Map<string, string | Set<string>>, name: string, folder: FolderIndex) {
+  if (!folder.files) return
+  for (const [file, key] of folder.files) removeKeyEntry(byKey, key, join(name, file))
+}
+
+function removeFolderIndex(index: HomeTranscriptIndex, name: string, prev: FolderIndex) {
+  removeFolderEntries(index.byKey, name, prev)
+  index.folders.delete(name)
+}
+
+function updateFolderIndex(
+  index: HomeTranscriptIndex,
+  name: string,
+  prev: FolderIndex,
+  stat: { ino: number, mtimeMs: number, ctimeMs: number },
+  scannedAt: number,
+  fileNames: string[],
+) {
+  const prevFiles = prev.files
+  let nextFiles: Map<string, string> | undefined
+  let retained = 0
+  for (const file of fileNames) {
+    const existingKey = prevFiles?.get(file)
+    if (existingKey !== undefined) {
+      if (nextFiles?.has(file)) continue
+      nextFiles ??= new Map()
+      nextFiles.set(file, existingKey)
+      retained++
+      continue
+    }
+    if (!UUID_JSONL.test(file)) continue
+    if (nextFiles?.has(file)) continue
+    const key = hash("session", file.slice(0, -6))
+    nextFiles ??= new Map()
+    nextFiles.set(file, key)
+    addKeyEntry(index.byKey, key, join(name, file))
+  }
+  if (prevFiles && retained < prevFiles.size) {
+    for (const [file, key] of prevFiles) {
+      if (!nextFiles?.has(file)) removeKeyEntry(index.byKey, key, join(name, file))
+    }
+  }
+  index.folders.set(name, {
+    path: prev.path,
+    ino: stat.ino,
+    mtimeMs: stat.mtimeMs,
+    ctimeMs: stat.ctimeMs,
+    scannedAt,
+    files: nextFiles,
+  })
+}
+
+function deleteRootIndex(realRoot: string) {
+  const entry = transcriptIndex.get(realRoot)
+  if (!entry) return
+  for (const home of entry.homes) {
+    if (homeToRealRoot.get(home) === realRoot) homeToRealRoot.delete(home)
+  }
+  transcriptIndex.delete(realRoot)
+}
+
+function detachHome(home: string, keepRealRoot?: string) {
+  const prev = homeToRealRoot.get(home)
+  if (prev === undefined || prev === keepRealRoot) return
+  homeToRealRoot.delete(home)
+  const entry = transcriptIndex.get(prev)
+  if (entry) {
+    entry.homes.delete(home)
+    if (entry.homes.size === 0) transcriptIndex.delete(prev)
+  }
+}
+
+function attachHome(home: string, realRoot: string, index: HomeTranscriptIndex) {
+  detachHome(home, realRoot)
+  homeToRealRoot.set(home, realRoot)
+  index.homes.add(home)
 }
 
 function syncRootIndex(
-  home: string,
+  realRoot: string,
   rootStat: { ino: number, mtimeMs: number, ctimeMs: number },
   projectNames: string[],
   scannedAt: number,
 ): HomeTranscriptIndex {
-  const existing = transcriptIndex.get(home)
+  const existing = transcriptIndex.get(realRoot)
   const nextNames = new Set(projectNames)
   if (existing) {
-    for (const name of existing.folders.keys()) {
-      if (!nextNames.has(name)) existing.folders.delete(name)
+    if (existing.ino !== rootStat.ino) {
+      existing.folders.clear()
+      existing.byKey.clear()
+    } else {
+      for (const [name, folder] of existing.folders) {
+        if (!nextNames.has(name)) removeFolderIndex(existing, name, folder)
+      }
     }
     for (const name of nextNames) {
       if (!existing.folders.has(name)) {
-        existing.folders.set(name, { ino: -1, mtimeMs: -1, ctimeMs: -1, scannedAt: 0, entries: new Map() })
+        existing.folders.set(name, { path: join(realRoot, name), ino: -1, mtimeMs: -1, ctimeMs: -1, scannedAt: 0 })
       }
     }
     existing.ino = rootStat.ino
@@ -181,19 +263,24 @@ function syncRootIndex(
     existing.scannedAt = scannedAt
     return existing
   }
-  if (transcriptIndex.size > 64) transcriptIndex.clear()
+  if (transcriptIndex.size > 64) {
+    transcriptIndex.clear()
+    homeToRealRoot.clear()
+  }
   const folders = new Map<string, FolderIndex>()
   for (const name of nextNames) {
-    folders.set(name, { ino: -1, mtimeMs: -1, ctimeMs: -1, scannedAt: 0, entries: new Map() })
+    folders.set(name, { path: join(realRoot, name), ino: -1, mtimeMs: -1, ctimeMs: -1, scannedAt: 0 })
   }
   const created: HomeTranscriptIndex = {
     ino: rootStat.ino,
     mtimeMs: rootStat.mtimeMs,
     ctimeMs: rootStat.ctimeMs,
     scannedAt,
+    homes: new Set(),
     folders,
+    byKey: new Map(),
   }
-  transcriptIndex.set(home, created)
+  transcriptIndex.set(realRoot, created)
   return created
 }
 
@@ -201,105 +288,232 @@ function validTranscriptStat(stat: { isFile(): boolean, size: number, nlink: num
   return Boolean(stat && stat.isFile() && stat.size && stat.nlink === 1 && stat.uid === process.getuid?.())
 }
 
-async function lstatSafe(path: string, follow = false) {
-  try {
-    return await (follow ? stat : lstat)(path)
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code
-    if (code === "ENOENT" || code === "ENOTDIR") return undefined
+function isMissingError(error: unknown) {
+  const code = (error as NodeJS.ErrnoException).code
+  return code === "ENOENT" || code === "ENOTDIR"
+}
+
+async function lstatOnlySafe(path: string) {
+  try { return await fsp.lstat(path) } catch (error) {
+    if (isMissingError(error)) return undefined
+    throw error
+  }
+}
+
+async function statSafe(path: string) {
+  try { return await fsp.stat(path) } catch (error) {
+    if (isMissingError(error)) return undefined
     throw error
   }
 }
 
 async function readdirSafe(path: string) {
-  try {
-    return await readdir(path)
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code
-    if (code === "ENOENT" || code === "ENOTDIR") return undefined
+  try { return await fsp.readdir(path) } catch (error) {
+    if (isMissingError(error)) return undefined
     throw error
   }
 }
 
-async function transcriptPathAsync(home: string, key: string) {
-  // Accounts that share transcripts reach them through a link.
-  const root = join(home, "projects")
-  const rootStat = await lstatSafe(root, true)
-  if (!rootStat?.isDirectory()) {
-    transcriptIndex.delete(home)
-    return undefined
+async function readdirWithTypesSafe(path: string) {
+  try { return await fsp.readdir(path, { withFileTypes: true }) } catch (error) {
+    if (isMissingError(error)) return undefined
+    throw error
   }
-  let index = transcriptIndex.get(home)
-  if (!index || !isFreshDir(rootStat, index)) {
-    const scannedAt = Date.now()
-    const dirents = await readdir(root, { withFileTypes: true })
-    index = syncRootIndex(home, rootStat, dirents.filter(d => d.isDirectory()).map(d => d.name), scannedAt)
-  }
-  let match: string | undefined
-  for (const [name, folder] of index.folders) {
-    const folderPath = join(root, name)
-    const stat = await lstatSafe(folderPath)
-    if (!stat?.isDirectory()) {
-      index.folders.delete(name)
-      continue
-    }
-    let current = folder
-    if (!isFreshDir(stat, folder)) {
-      const scannedAt = Date.now()
-      const files = await readdirSafe(folderPath)
-      if (!files) {
-        index.folders.delete(name)
-        continue
-      }
-      current = buildFolderIndex(folderPath, stat, files, scannedAt)
-      index.folders.set(name, current)
-    }
-    const found = current.entries.get(key)
-    if (found) {
-      if (found.length > 1 || match) return undefined
-      match = found[0]
-    }
-  }
-  if (!match) return undefined
-  return validTranscriptStat(await lstatSafe(match)) ? match : undefined
 }
 
-function transcriptPathSync(home: string, key: string) {
+async function resolveProjectsRootAsync(home: string) {
   const root = join(home, "projects")
-  const rootStat = statSync(root, { throwIfNoEntry: false })
+  try {
+    return await fsp.realpath(root)
+  } catch (error) {
+    if (isMissingError(error)) {
+      detachHome(home)
+      deleteRootIndex(root)
+      return undefined
+    }
+    return root
+  }
+}
+
+async function scanTranscriptRootAsync(realRoot: string, homes: string[]): Promise<HomeTranscriptIndex | undefined> {
+  const rootStat = await statSafe(realRoot)
   if (!rootStat?.isDirectory()) {
-    transcriptIndex.delete(home)
+    for (const home of homes) detachHome(home)
+    deleteRootIndex(realRoot)
     return undefined
   }
-  let index = transcriptIndex.get(home)
-  if (!index || !isFreshDir(rootStat, index)) {
+  let index = transcriptIndex.get(realRoot)
+  if (!index || !isFreshMs(rootStat, index)) {
     const scannedAt = Date.now()
-    const dirents = readdirSync(root, { withFileTypes: true })
-    index = syncRootIndex(home, rootStat, dirents.filter(d => d.isDirectory()).map(d => d.name), scannedAt)
+    const dirents = await readdirWithTypesSafe(realRoot)
+    if (!dirents) {
+      for (const home of homes) detachHome(home)
+      deleteRootIndex(realRoot)
+      return undefined
+    }
+    index = syncRootIndex(realRoot, rootStat, dirents.filter(d => d.isDirectory()).map(d => d.name), scannedAt)
   }
-  let match: string | undefined
-  for (const [name, folder] of index.folders) {
-    const folderPath = join(root, name)
-    const stat = lstatSync(folderPath, { throwIfNoEntry: false })
-    if (!stat?.isDirectory()) {
-      index.folders.delete(name)
-      continue
+  for (const home of homes) attachHome(home, realRoot, index)
+
+  const items = Array.from(index.folders.entries())
+  if (!items.length) return index
+
+  const workerCount = Math.min(FOLDER_SCAN_CONCURRENCY, items.length)
+  let cursor = 0
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (cursor < items.length) {
+      const [name, folder] = items[cursor++]
+      const stat = await lstatOnlySafe(folder.path)
+      if (!stat?.isDirectory()) {
+        removeFolderIndex(index, name, folder)
+        continue
+      }
+      if (!isFreshMs(stat, folder)) {
+        const scannedAt = Date.now()
+        const files = await readdirSafe(folder.path)
+        if (!files) {
+          removeFolderIndex(index, name, folder)
+          continue
+        }
+        updateFolderIndex(index, name, folder, stat, scannedAt, files)
+      }
     }
-    let current = folder
-    if (!isFreshDir(stat, folder)) {
-      const scannedAt = Date.now()
-      const files = readdirSync(folderPath)
-      current = buildFolderIndex(folderPath, stat, files, scannedAt)
-      index.folders.set(name, current)
-    }
-    const found = current.entries.get(key)
-    if (found) {
-      if (found.length > 1 || match) return undefined
-      match = found[0]
+  })
+  try {
+    await Promise.all(workers)
+  } catch (error) {
+    // Stop assigning folders and drain in-flight writes before releasing the root lock.
+    cursor = items.length
+    await Promise.allSettled(workers)
+    throw error
+  }
+  return index
+}
+
+function finishRootScan(realRoot: string, entry: RootScanState, token: Promise<void>) {
+  if (entry.running === token && !entry.next && activeScans.get(realRoot) === entry) {
+    activeScans.delete(realRoot)
+  }
+}
+
+function refreshTranscriptIndexAsync(realRoot: string, homes: string[]): Promise<HomeTranscriptIndex | undefined> {
+  const state = activeScans.get(realRoot)
+  if (!state) {
+    const scan = scanTranscriptRootAsync(realRoot, homes)
+    const token = scan.then(() => {}, () => {})
+    const entry: RootScanState = { running: token }
+    activeScans.set(realRoot, entry)
+    void token.then(() => finishRootScan(realRoot, entry, token))
+    return scan
+  }
+  if (state.next) {
+    for (const home of homes) state.next.homes.add(home)
+    return state.next.promise
+  }
+  const nextHomes = new Set(homes)
+  const prevRunning = state.running
+  const nextPromise = prevRunning.then(() => {
+    state.next = undefined
+    return scanTranscriptRootAsync(realRoot, Array.from(nextHomes))
+  })
+  const token = nextPromise.then(() => {}, () => {})
+  state.running = token
+  state.next = { homes: nextHomes, promise: nextPromise }
+  void token.then(() => finishRootScan(realRoot, state, token))
+  return nextPromise
+}
+
+function uniqueRelMatch(index: HomeTranscriptIndex | undefined, key: string) {
+  const hit = index?.byKey.get(key)
+  return typeof hit === "string" ? hit : undefined
+}
+
+function groupProfilesByRealRoot(profiles: ClaudeProfile[], roots: Array<string | undefined>) {
+  const byRealRoot = new Map<string, { homes: string[], indices: number[] }>()
+  for (let i = 0; i < profiles.length; i++) {
+    const realRoot = roots[i]
+    if (!realRoot) continue
+    const group = byRealRoot.get(realRoot)
+    if (group) {
+      group.homes.push(profiles[i].home)
+      group.indices.push(i)
+    } else {
+      byRealRoot.set(realRoot, { homes: [profiles[i].home], indices: [i] })
     }
   }
-  if (!match) return undefined
-  return validTranscriptStat(lstatSync(match, { throwIfNoEntry: false })) ? match : undefined
+  return byRealRoot
+}
+
+async function probeTranscriptRootAsync(realRoot: string, sessionId: string): Promise<string | undefined> {
+  const rootStat = await statSafe(realRoot)
+  if (!rootStat?.isDirectory()) return undefined
+  const dirents = await readdirWithTypesSafe(realRoot)
+  if (!dirents) return undefined
+  const folders = dirents.filter(d => d.isDirectory()).map(d => d.name)
+  if (!folders.length) return undefined
+  const filename = `${sessionId}.jsonl`
+  let match: { rel: string, stat: Stats } | undefined
+  let duplicate = false
+  const workerCount = Math.min(FOLDER_SCAN_CONCURRENCY, folders.length)
+  let cursor = 0
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (cursor < folders.length) {
+      const name = folders[cursor++]
+      const rel = join(name, filename)
+      const stat = await lstatOnlySafe(join(realRoot, rel))
+      if (!stat) continue
+      if (match) {
+        duplicate = true
+        cursor = folders.length
+        return
+      }
+      match = { rel, stat }
+    }
+  })
+  try {
+    await Promise.all(workers)
+  } catch (error) {
+    cursor = folders.length
+    await Promise.allSettled(workers)
+    throw error
+  }
+  return !duplicate && match && validTranscriptStat(match.stat) ? match.rel : undefined
+}
+
+async function transcriptPathAsync(home: string, key: string, sessionId?: string) {
+  // Accounts that share transcripts reach them through a link.
+  const root = join(home, "projects")
+  const realRoot = await resolveProjectsRootAsync(home)
+  if (!realRoot) return undefined
+  const direct = directSessionId(sessionId, key)
+  if (direct) {
+    const rel = await probeTranscriptRootAsync(realRoot, direct)
+    return rel ? join(root, rel) : undefined
+  }
+  const rel = uniqueRelMatch(await refreshTranscriptIndexAsync(realRoot, [home]), key)
+  if (!rel) return undefined
+  const full = join(root, rel)
+  return validTranscriptStat(await lstatOnlySafe(full)) ? full : undefined
+}
+
+async function findTranscriptHoldersAsync(profiles: ClaudeProfile[], key: string, sessionId?: string) {
+  const direct = directSessionId(sessionId, key)
+  const roots = await Promise.all(profiles.map(p => resolveProjectsRootAsync(p.home)))
+  const byRealRoot = groupProfilesByRealRoot(profiles, roots)
+  const matched = Array.from({ length: profiles.length }, () => false)
+  await Promise.all(Array.from(byRealRoot.entries(), async ([realRoot, group]) => {
+    if (direct) {
+      const rel = await probeTranscriptRootAsync(realRoot, direct)
+      if (!rel) return
+      for (const idx of group.indices) matched[idx] = true
+      return
+    }
+    const rel = uniqueRelMatch(await refreshTranscriptIndexAsync(realRoot, group.homes), key)
+    if (!rel) return
+    if (!validTranscriptStat(await lstatOnlySafe(join(realRoot, rel)))) return
+    for (const idx of group.indices) matched[idx] = true
+  }))
+  return profiles.filter((_, i) => matched[i])
 }
 
 function closeStoreInstance(store: RotationStore) {
@@ -320,30 +534,35 @@ function createStore(dir: string): RotationStore {
       CREATE TABLE IF NOT EXISTS owners (key TEXT PRIMARY KEY, profile TEXT);
       CREATE TABLE IF NOT EXISTS continuations (directory TEXT PRIMARY KEY, session TEXT);
       CREATE TABLE IF NOT EXISTS handoffs (session TEXT PRIMARY KEY, profile TEXT);`)
-    runInTransaction(db, () => {
-      if (!db.prepare("SELECT 1 FROM pragma_table_info('cooldowns') WHERE name = 'rate_limit_type'").get())
-        db.exec("ALTER TABLE cooldowns ADD COLUMN rate_limit_type TEXT")
-    })
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('cooldowns') WHERE name = 'rate_limit_type'").get()) {
+      runInTransaction(db, () => {
+        if (!db.prepare("SELECT 1 FROM pragma_table_info('cooldowns') WHERE name = 'rate_limit_type'").get())
+          db.exec("ALTER TABLE cooldowns ADD COLUMN rate_limit_type TEXT")
+      })
+    }
     const now = Date.now()
     maintain(db, { name: "rotation", budgets: rotationBudgets(now) })
     const ino = lstatSync(path).ino
     const bind = db.prepare("INSERT OR IGNORE INTO owners VALUES (?, ?)")
-    const limit = db.prepare(`INSERT INTO cooldowns (profile, cooldown, known, rate_limit_type) VALUES (?, ?, ?, ?)
-      ON CONFLICT(profile) DO UPDATE SET cooldown = excluded.cooldown, known = excluded.known, rate_limit_type = excluded.rate_limit_type
-      WHERE excluded.known OR NOT cooldowns.known OR cooldowns.cooldown <= ?`)
-    const limitModel = db.prepare(`INSERT INTO model_cooldowns VALUES (?, ?, ?, ?)
-      ON CONFLICT(profile, model) DO UPDATE SET cooldown = excluded.cooldown, known = excluded.known
-      WHERE excluded.known OR NOT model_cooldowns.known OR model_cooldowns.cooldown <= ?`)
-    const modelCooldowns = db.prepare("SELECT profile, cooldown FROM model_cooldowns WHERE model = ? AND cooldown > ?")
-    const clearKnownCooldown = db.prepare(`DELETE FROM cooldowns WHERE profile = ? AND known = 1
+    // Give each rejection a new identity even when the provider repeats the same reset.
+    const limit = db.prepare(`INSERT INTO cooldowns (rowid, profile, cooldown, known, rate_limit_type) VALUES (random(), ?, ?, ?, ?)
+      ON CONFLICT(profile) DO UPDATE SET rowid = excluded.rowid,
+        cooldown = CASE WHEN NOT excluded.known AND cooldowns.known AND cooldowns.cooldown > ? THEN cooldowns.cooldown ELSE excluded.cooldown END,
+        known = CASE WHEN NOT excluded.known AND cooldowns.known AND cooldowns.cooldown > ? THEN cooldowns.known ELSE excluded.known END,
+        rate_limit_type = CASE WHEN NOT excluded.known AND cooldowns.known AND cooldowns.cooldown > ? THEN cooldowns.rate_limit_type ELSE excluded.rate_limit_type END`)
+    const limitModel = db.prepare(`INSERT INTO model_cooldowns (rowid, profile, model, cooldown, known) VALUES (random(), ?, ?, ?, ?)
+      ON CONFLICT(profile, model) DO UPDATE SET rowid = excluded.rowid,
+        cooldown = CASE WHEN NOT excluded.known AND model_cooldowns.known AND model_cooldowns.cooldown > ? THEN model_cooldowns.cooldown ELSE excluded.cooldown END,
+        known = CASE WHEN NOT excluded.known AND model_cooldowns.known AND model_cooldowns.cooldown > ? THEN model_cooldowns.known ELSE excluded.known END`)
+    const clearKnownCooldown = db.prepare(`DELETE FROM cooldowns WHERE profile = ? AND rowid = ? AND known = 1
       AND (rate_limit_type IS NULL OR rate_limit_type IN (?, ?))`)
-    const clearKnownModelCooldown = db.prepare("DELETE FROM model_cooldowns WHERE profile = ? AND model = ? AND known = 1")
+    const clearKnownModelCooldown = db.prepare("DELETE FROM model_cooldowns WHERE profile = ? AND model = ? AND rowid = ? AND known = 1")
     const remember = db.prepare("INSERT OR REPLACE INTO continuations VALUES (?, ?)")
     const continuation = db.prepare("SELECT session FROM continuations WHERE directory = ?")
     const owner = db.prepare("SELECT profile FROM owners WHERE key = ?")
     const handoff = db.prepare("SELECT profile FROM handoffs WHERE session = ?")
-    const states = db.prepare(`SELECT profile, turn, cooldown FROM selections LEFT JOIN cooldowns USING (profile)
-      UNION ALL SELECT profile, NULL, cooldown FROM cooldowns WHERE profile NOT IN (SELECT profile FROM selections)`)
+    const states = db.prepare(`SELECT value AS profile, turn, cooldown FROM json_each(?)
+      LEFT JOIN selections ON selections.profile = value LEFT JOIN cooldowns ON cooldowns.profile = value`)
     const recordHandoff = db.prepare("INSERT OR REPLACE INTO handoffs VALUES (?, ?)")
     const recordSelection = db.prepare("INSERT OR REPLACE INTO selections (profile, turn) SELECT ?, MAX(?, COALESCE(MAX(turn), 0) + 1) FROM selections")
     const idleStmt = db.prepare(`SELECT 1 FROM selections WHERE profile = ? AND turn >= ?
@@ -361,7 +580,6 @@ function createStore(dir: string): RotationStore {
       bind,
       limit,
       limitModel,
-      modelCooldowns,
       clearKnownCooldown,
       clearKnownModelCooldown,
       remember,
@@ -419,8 +637,11 @@ export function closeClaudeRotation(dir: string) {
   if (store) closeStoreInstance(store)
   fallbackCache.delete(join(dir, "claude-fallback.json"))
   const prefix = join(dir, "claude") + "/"
-  for (const home of transcriptIndex.keys()) {
-    if (home.startsWith(prefix)) transcriptIndex.delete(home)
+  for (const home of Array.from(homeToRealRoot.keys())) {
+    if (home.startsWith(prefix)) detachHome(home)
+  }
+  for (const rootKey of Array.from(transcriptIndex.keys())) {
+    if (rootKey.startsWith(prefix)) deleteRootIndex(rootKey)
   }
   for (const path of settingsCache.keys()) {
     if (path.startsWith(prefix)) settingsCache.delete(path)
@@ -446,9 +667,11 @@ export function claudeIdle(dir: string, registration: string, since: number) {
   return !store.idleStmt.get(registration, since, registration, Date.now())
 }
 
+type ClaudeCooldowns = { retriesAt?: number, modelCooldowns?: Record<string, number> }
+
 // Active account and model cooldowns by registration, for status reports. Never creates the store.
 export function claudeCooldowns(dir: string, now = Date.now()) {
-  const active = new Map<string, { retriesAt?: number, modelCooldowns?: Record<string, number> }>()
+  const active = new Map<string, ClaudeCooldowns>()
   if (!lstatSync(join(dir, "claude-rotation.db"), { throwIfNoEntry: false })) return active
   const store = openStore(dir)
   const entry = (profile: string) => active.get(profile) ?? active.set(profile, {}).get(profile)!
@@ -466,10 +689,22 @@ function cooldownModel(model?: string) {
   return family && /^[a-z0-9]{1,32}$/.test(family) ? family : undefined
 }
 
+export function pollCooldowns(dir: string, registration: string, now = Date.now()) {
+  if (!lstatSync(join(dir, "claude-rotation.db"), { throwIfNoEntry: false })) return
+  const { db } = openStore(dir)
+  const rows = db.prepare(`SELECT '' AS model, CAST(rowid AS TEXT) AS id FROM cooldowns
+    WHERE profile = ? AND known = 1 AND cooldown > ?
+    UNION ALL SELECT model, CAST(rowid AS TEXT) FROM model_cooldowns
+    WHERE profile = ? AND known = 1 AND cooldown > ?`).all(registration, now, registration, now)
+  return new Map(rows.map(row => [String(row.model), String(row.id)]))
+}
+
 // Clears known usage-window cooldowns once a fresh plan-usage poll shows quota is available again.
+// `before` holds the ones recorded when the poll started: a limit reached since then is newer than its reading.
 export function reconcileClaudeCooldowns(
   dir: string,
   registration: string,
+  before: ReadonlyMap<string, string>,
   available: { session: boolean, week: boolean, models: Iterable<string> },
 ) {
   const path = join(dir, "claude-rotation.db")
@@ -477,11 +712,13 @@ export function reconcileClaudeCooldowns(
   const store = openStore(dir)
   maybeMaintain(store)
   runInTransaction(store.db, () => {
-    if (available.session || available.week)
-      store.clearKnownCooldown.run(registration, available.session ? "five_hour" : null, available.week ? "seven_day" : null)
+    const account = before.get("")
+    if (account && (available.session || available.week))
+      store.clearKnownCooldown.run(registration, account, available.session ? "five_hour" : null, available.week ? "seven_day" : null)
     for (const model of available.models) {
       const family = cooldownModel(model)
-      if (family) store.clearKnownModelCooldown.run(registration, family)
+      const cooldown = family && before.get(family)
+      if (cooldown) store.clearKnownModelCooldown.run(registration, family, cooldown)
     }
   })
 }
@@ -588,7 +825,7 @@ function subagentSetting(home: string) {
     return
   }
   let cached = settingsCache.get(path)
-  if (!cached || !isFreshFile(info, cached)) {
+  if (!cached || !isFreshStat(info, cached)) {
     const scannedAtNs = wallClockNs()
     let model: string | undefined
     try {
@@ -604,10 +841,9 @@ function subagentSetting(home: string) {
   return cached.value
 }
 
-function matchingRules(dir: string, model: string, client: ClaudeSelection["client"], now: number) {
+function loadFallbackRules(dir: string, client: ClaudeSelection["client"], now: number): ClaudeFallbackRule[] {
   // Older launchers cannot apply a model change. Stop using rules when the primary stops syncing.
-  const family = modelFamily(model)
-  if (!family || (client !== "sdk" && client !== "cli")) return []
+  if (client !== "sdk" && client !== "cli") return []
   const path = join(dir, "claude-fallback.json")
   let info
   try {
@@ -622,7 +858,7 @@ function matchingRules(dir: string, model: string, client: ClaudeSelection["clie
   }
   if (now - Number(info.mtimeNs) / 1e6 >= 20 * 60_000) return []
   let cached = fallbackCache.get(path)
-  if (!cached || !isFreshFile(info, cached)) {
+  if (!cached || !isFreshStat(info, cached)) {
     const scannedAtNs = wallClockNs()
     let rules: ClaudeFallbackRule[] = []
     try {
@@ -634,7 +870,34 @@ function matchingRules(dir: string, model: string, client: ClaudeSelection["clie
     cached = { ino: info.ino, mtimeNs: info.mtimeNs, ctimeNs: info.ctimeNs, size: info.size, scannedAtNs, value: rules }
     fallbackCache.set(path, cached)
   }
-  return cached.value.filter(rule => rule.from === family && (rule.appliesTo === "all" || rule.appliesTo === client))
+  return cached.value
+}
+
+function handleEvent(dir: string, input: ClaudeSelection): ClaudeSelectionResult {
+  const { registration, key, directory, interactiveDirectory, event } = input
+  if (!registration || !hasClaudeRegistration(dir, registration)) throw new Error("Unknown Claude account")
+  const now = Date.now()
+  const store = openStore(dir)
+  if (event === "limited") {
+    maybeMaintain(store, now)
+    const reset = typeof input.reset === "number" ? input.reset * 1000 : 0
+    const known = Number.isSafeInteger(reset) && reset > now
+    const until = known ? reset : now + 15 * 60_000
+    const family = cooldownModel(input.model)
+    if (family) store.limitModel.run(registration, family, until, Number(known), now, now)
+    else {
+      const type = input.rateLimitType
+      store.limit.run(registration, until, Number(known), type === "five_hour" || type === "seven_day" ? type : null, now, now, now)
+    }
+  } else if (event === "started" && key && directory) {
+    maybeMaintain(store, now)
+    runInTransaction(store.db, () => {
+      store.bind.run(key, registration)
+      store.remember.run(directory, key)
+      if (interactiveDirectory) store.remember.run(interactiveDirectory, key)
+    })
+  } else throw new Error("Invalid Claude event")
+  return {}
 }
 
 function planSelection(
@@ -644,30 +907,7 @@ function planSelection(
   input: ClaudeSelection,
   now: number,
 ): SelectionPlan {
-  const { key, resume, probe, registration, directory, interactiveDirectory, event } = input
-  if (event) {
-    if (!registration || !profiles.some(p => p.registration === registration)) throw new Error("Unknown Claude account")
-    if (event === "limited") {
-      maybeMaintain(store, now)
-      const reset = typeof input.reset === "number" ? input.reset * 1000 : 0
-      const known = Number.isSafeInteger(reset) && reset > now
-      const until = known ? reset : now + 15 * 60_000
-      const family = cooldownModel(input.model)
-      if (family) store.limitModel.run(registration, family, until, Number(known), now)
-      else {
-        const type = input.rateLimitType
-        store.limit.run(registration, until, Number(known), type === "five_hour" || type === "seven_day" ? type : null, now)
-      }
-    } else if (event === "started" && key && directory) {
-      maybeMaintain(store, now)
-      runInTransaction(store.db, () => {
-        store.bind.run(key, registration)
-        store.remember.run(directory, key)
-        if (interactiveDirectory) store.remember.run(interactiveDirectory, key)
-      })
-    } else throw new Error("Invalid Claude event")
-    return { done: {} }
-  }
+  const { key, resume, probe } = input
   const session = key && String(store.continuation.get(key)?.session ?? key)
   const owner = session && store.owner.get(session)?.profile
   const source = profiles.find(p => p.registration === owner)
@@ -676,24 +916,38 @@ function planSelection(
   if (active && !resume) return { done: { error: "unknown_session" } }
   if (active && !input.handoff) return { done: { error: "session_limited" } }
   const stateByProfile = new Map<string, { turn: number, cooldown: number }>()
-  for (const row of store.states.all() as Array<{ profile: string, turn: number | null, cooldown: number | null }>) {
+  for (const row of store.states.all(JSON.stringify(profiles.map(p => p.registration)))) {
+    if (typeof row.profile !== "string") continue
     stateByProfile.set(row.profile, { turn: Number(row.turn ?? 0), cooldown: Number(row.cooldown ?? 0) })
+  }
+  const modelCooldownsByFamily = new Map<string, Map<string, number>>()
+  for (const row of store.activeModelCooldowns.all(now)) {
+    if (typeof row.profile !== "string" || typeof row.model !== "string") continue
+    let byProfile = modelCooldownsByFamily.get(row.model)
+    if (!byProfile) {
+      byProfile = new Map<string, number>()
+      modelCooldownsByFamily.set(row.model, byProfile)
+    }
+    byProfile.set(row.profile, Number(row.cooldown))
+  }
+  let cachedFallbackRules: ClaudeFallbackRule[] | undefined
+  function getMatchingRules(model: string) {
+    const family = modelFamily(model)
+    if (!family || (input.client !== "sdk" && input.client !== "cli")) return []
+    cachedFallbackRules ??= loadFallbackRules(store.dir, input.client, now)
+    if (!cachedFallbackRules.length) return []
+    return cachedFallbackRules.filter(rule => rule.from === family && (rule.appliesTo === "all" || rule.appliesTo === input.client))
   }
   // The launcher can probe for a handoff after its initial owner-only attempt.
   const eligible = source && !(resume && (input.handoff || input.canHandoff)) ? [source] : profiles
   function candidatesFor(model: string) {
     const family = cooldownModel(model)
-    const modelBlocked = new Map<string, number>()
-    if (family) {
-      for (const row of store.modelCooldowns.all(family, now) as Array<{ profile: string, cooldown: number }>) {
-        modelBlocked.set(row.profile, Number(row.cooldown))
-      }
-    }
+    const modelBlocked = family ? modelCooldownsByFamily.get(family) : undefined
     return eligible.map(p => {
       const state = stateByProfile.get(p.registration)
       return {
         ...p, provider: "claude" as const, id: p.name, busy: 0,
-        blockedUntil: Math.max(state?.cooldown ?? 0, modelBlocked.get(p.registration) ?? 0), lastUsed: state?.turn ?? 0,
+        blockedUntil: Math.max(state?.cooldown ?? 0, modelBlocked?.get(p.registration) ?? 0), lastUsed: state?.turn ?? 0,
       }
     })
   }
@@ -701,7 +955,7 @@ function planSelection(
   let candidates = candidatesFor(requested)
   const available = (p: typeof candidates[number], id: string) => p.blockedUntil <= now && remaining(p, now, id).left > 0
   let fallbackModel
-  for (const rule of matchingRules(store.dir, requested, input.client, now)) {
+  for (const rule of getMatchingRules(requested)) {
     // Shared weekly limits affect availability, but the threshold only applies to the source model.
     const above = candidates.filter(p => available(p, requested) && remaining({ models: p.models }, now, requested).left > rule.remainingPercent)
     if (above.length) {
@@ -720,13 +974,19 @@ function planSelection(
   function subagentFallback(selected: typeof candidates[number]) {
     const configured = subagentSetting(selected.home)
     if (!configured || !cooldownModel(configured) || (input.client !== "sdk" && input.client !== "cli")) return
-    const usable = (id: string) => candidatesFor(id).some(p => p.registration === selected.registration && available(p, id))
+    const accountCooldown = stateByProfile.get(selected.registration)?.cooldown ?? 0
+    const usable = (id: string) => {
+      const family = cooldownModel(id)
+      const modelCooldown = family ? (modelCooldownsByFamily.get(family)?.get(selected.registration) ?? 0) : 0
+      return Math.max(accountCooldown, modelCooldown) <= now && remaining(selected, now, id).left > 0
+    }
+    const configuredUsable = usable(configured)
     const left = remaining({ models: selected.models }, now, configured).left
-    for (const rule of matchingRules(store.dir, configured, input.client, now)) {
-      if (usable(configured) && left > rule.remainingPercent) continue
+    for (const rule of getMatchingRules(configured)) {
+      if (configuredUsable && left > rule.remainingPercent) continue
       if (usable(claudeModels[rule.to])) return claudeModels[rule.to]
     }
-    if (usable(configured)) return
+    if (configuredUsable) return
     return [model, ...alternativeOrder.map(alt => claudeModels[alt])].find(id => cooldownModel(id) && usable(id))
   }
   const caller = callerOf(input)
@@ -797,31 +1057,15 @@ function commitSelection(
   return writeSelection(store, router, plan, now, transcript)
 }
 
-export function selectClaude(dir: string, router: Router, input: ClaudeSelection): ClaudeSelectionResult {
+export async function selectClaude(dir: string, router: Router, input: ClaudeSelection): Promise<ClaudeSelectionResult> {
   validateInput(input)
-  const profiles = claudeProfiles(dir)
-  if (input.probe && !input.resume) return { name: profiles[0]?.name }
-  const now = Date.now()
-  const store = openStore(dir)
-  const unknown = unowned(store, input)
-  const holders = unknown ? profiles.filter(p => transcriptPathSync(p.home, unknown)) : []
-  const plan = holders.length
-    ? planSelection(store, router, holders, { ...input, resume: false }, now)
-    : planSelection(store, router, profiles, input, now)
-  if ("done" in plan) return plan.done
-  const transcript = plan.needsTranscript ? transcriptPathSync(plan.sourceHome!, plan.session!) : undefined
-  return commitSelection(store, router, plan, now, transcript)
-}
-
-export async function selectClaudeAsync(dir: string, router: Router, input: ClaudeSelection): Promise<ClaudeSelectionResult> {
-  validateInput(input)
+  if (input.event && !(input.probe && !input.resume)) return handleEvent(dir, input)
   let profiles = claudeProfiles(dir)
   if (input.probe && !input.resume) return { name: profiles[0]?.name }
   let store = openStore(dir)
   const unknown = unowned(store, input)
   if (unknown) {
-    const found = await Promise.all(profiles.map(p => transcriptPathAsync(p.home, unknown)))
-    const holders = profiles.filter((_, i) => found[i])
+    const holders = await findTranscriptHoldersAsync(profiles, unknown, input.sessionId)
     if (holders.length) {
       profiles = holders
       input = { ...input, resume: false }
@@ -832,14 +1076,15 @@ export async function selectClaudeAsync(dir: string, router: Router, input: Clau
   const initial = planSelection(store, router, profiles, input, now)
   if ("done" in initial) return initial.done
   if (!initial.needsTranscript) return commitSelection(store, router, initial, now, undefined)
-  const transcript = await transcriptPathAsync(initial.sourceHome!, initial.session!)
+  const transcript = await transcriptPathAsync(initial.sourceHome!, initial.session!, input.sessionId)
   if (!transcript) return { error: "session_limited" }
   const ephemeral = store.closed ? createStore(dir) : undefined
   const target = ephemeral ?? store
   try {
+    const freshProfiles = claudeProfiles(dir)
     const freshNow = Date.now()
     const commitFresh = (): ClaudeSelectionResult => {
-      const rechecked = planSelection(target, router, claudeProfiles(dir), input, freshNow)
+      const rechecked = planSelection(target, router, freshProfiles, input, freshNow)
       if ("done" in rechecked) return rechecked.done
       if (!rechecked.needsTranscript) return writeSelection(target, router, rechecked, freshNow, undefined)
       if (rechecked.session !== initial.session || rechecked.sourceHome !== initial.sourceHome) {
@@ -862,7 +1107,13 @@ export async function recoverClaude(
   select: (input: ClaudeSelection) => Promise<ClaudeSelectionResult>,
 ) {
   if (typeof sessionId !== "string" || !sessionId || typeof model !== "string" || !model) return false
-  const selection = { key: hash("session", sessionId), model, resume: true, probe: true }
+  const selection: ClaudeSelection = {
+    key: hash("session", sessionId),
+    ...(SESSION_UUID.test(sessionId) ? { sessionId } : {}),
+    model,
+    resume: true,
+    probe: true,
+  }
   if ((await select(selection)).error !== "session_limited") return false
   const next = await select({ ...selection, handoff: true, client: "sdk" })
   // A session that already moved always needs a handoff to resume, even while its current profile has quota.

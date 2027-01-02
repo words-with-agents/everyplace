@@ -1,14 +1,17 @@
 import assert from "node:assert/strict"
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import crypto from "node:crypto"
+import fs, { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { setTimeout as sleep } from "node:timers/promises"
 import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { apply, describe, detach, restoreAdopted, skillCounts } from "../cli/src/apply.mjs"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
-import { attachmentDigest } from "../cli/src/sidecars.mjs"
+import { attachmentDigest, importSidecars } from "../cli/src/sidecars.mjs"
 
 const item = (name: string, extra = {}) => ({ id: name, kind: "skill", name, body: name, source: "", version: 1, updatedAt: 0, ...extra })
 const temp = (t: TestContext) => {
@@ -53,6 +56,29 @@ test("adopt replaces a link into the named folder only, then unpair restores it"
   assert.ok(!existsSync(adoptedFile))
 })
 
+test("a sync that reaches the store through a linked folder keeps the skill links", (t) => {
+  const { home } = temp(t)
+  mkdirSync(join(home, "real"))
+  symlinkSync("real", join(home, "linked"))
+  const store = join(home, "real", "store")
+  const link = join(home, ".claude", "skills", "a")
+  const items = [item("a")]
+  apply({ items, store, home })
+  assert.equal(readlinkSync(link), join(store, "skills", "a"))
+
+  const report = apply({ items, store: join(home, "linked", "store"), home })
+  assert.deepEqual([report.removed, report.kept], [[], []])
+  assert.equal(readlinkSync(link), join(store, "skills", "a"))
+  assert.deepEqual(apply({ items, store, home }).linked, [])
+
+  // A link to some other folder is still not Everyplace's.
+  rmSync(link)
+  mkdirSync(join(home, "other"))
+  symlinkSync(join(home, "other"), link)
+  assert.deepEqual(apply({ items, store: join(home, "linked", "store"), home }).kept, [link])
+  assert.equal(readlinkSync(link), join(home, "other"))
+})
+
 test("a looping link leaves other skills in local and shared counts", (t) => {
   const { home, store } = temp(t)
   apply({ items: [item("synced")], store, home })
@@ -65,6 +91,18 @@ test("a looping link leaves other skills in local and shared counts", (t) => {
     assert.deepEqual(rows.find((row: { agent: string }) => row.agent === "claude"),
       { agent: "claude", dir: "~/.claude/skills", mine: 1, elsewhere: 1 })
   }
+})
+
+test("a skill folder that cannot be opened leaves the other skills in the counts", { skip: process.getuid?.() === 0 && "root reads every file" }, (t) => {
+  const { home, store } = temp(t)
+  apply({ items: [item("synced")], store, home })
+  const locked = join(home, ".claude", "skills", "locked")
+  mkdirSync(locked)
+  chmodSync(locked, 0o000)
+  const rows = skillCounts(store, home)
+  chmodSync(locked, 0o700)
+  const { mine, skipped } = rows.find((row: { agent: string }) => row.agent === "claude")
+  assert.deepEqual({ mine, skipped }, { mine: 1, skipped: 1 })
 })
 
 test("without adopt-links-from a foreign link is kept", (t) => {
@@ -92,7 +130,7 @@ test("sync imports required local files and adopts the opted-in links together",
   mkdirSync(data)
   writeFileSync(join(data, "config.json"), JSON.stringify({ server: "https://example.test", token: "token" }))
   t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
-    if (url.pathname === "/api/device/unpair") return Response.json({})
+    if (url.pathname === "/api/device/unpair") return Response.json({ ok: true })
     assert.equal(url.pathname, "/api/device/sync")
     const body = JSON.parse(String(init.body))
     return Response.json({ revision: 1, items: body.since === -1 ? items : undefined })
@@ -134,7 +172,7 @@ test("a failed adoption receipt write leaves the original link in place", (t) =>
   assert.equal(readlinkSync(link), old)
   rmSync(adoptedFile, { recursive: true })
   sync()
-  detach(store, home)
+  detach(store)
   restoreAdopted(adoptedFile, () => {})
   assert.equal(readlinkSync(link), old)
 })
@@ -171,7 +209,7 @@ test("status and unpair continue when an adopted skills directory becomes a file
   assert.deepEqual(skillCounts(store, home), [{ agent: "codex", dir: "~/.agents/skills", mine: 2, elsewhere: 0 }])
   t.mock.method(globalThis, "fetch", async (url: URL) => {
     assert.equal(url.pathname, "/api/device/unpair")
-    return Response.json({})
+    return Response.json({ ok: true })
   })
   const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: data, PATH: "" }
   assert.equal(await main(["unpair"], { env, log: () => {} }), 0)
@@ -192,7 +230,7 @@ test("unpair preserves the original instruction file's exact trailing whitespace
     sync("First")
     sync("Second")
     assert.match(readFileSync(file, "utf8"), /Second/)
-    detach(store, home)
+    detach(store)
     assert.equal(readFileSync(file, "utf8"), before)
   }
 })
@@ -204,7 +242,7 @@ test("unpair separates user instruction lines on either side of the managed bloc
   writeFileSync(file, "- first")
   apply({ items: [{ ...item("i"), kind: "instruction", body: "Managed" }], home, store })
   writeFileSync(file, readFileSync(file, "utf8") + "- second\n")
-  detach(store, home)
+  detach(store)
   assert.equal(readFileSync(file, "utf8"), "- first\n- second\n")
 })
 
@@ -248,11 +286,211 @@ test("adopting links on the real home keeps user text, leaves a symlinked global
   const rows = skillCounts(store, home)
   assert.deepEqual(rows.map((row: { agent: string, mine: number, elsewhere: number }) => [row.agent, row.mine, row.elsewhere]), [["claude", 1, 0], ["codex", 1, 0], ["antigravity", 1, 0]])
 
-  detach(store, home)
+  detach(store)
   restoreAdopted(adoptedFile, () => {})
   assert.equal(readFileSync(claude, "utf8"), "my own rules\n")
   assert.ok(lstatSync(codex).isSymbolicLink())
   assert.ok(!existsSync(gemini))
   assert.equal(readlinkSync(join(home, ".claude", "skills", "a")), join(managed, "a"))
   assert.ok(!existsSync(join(home, ".gemini", "config", "skills", "a")))
+})
+
+test("skillCounts avoids per-skill realpathSync and redundant manifest reads across agents while preserving edge cases", async (t) => {
+  const { home, store } = temp(t)
+  mkdirSync(join(home, ".claude"), { recursive: true })
+  mkdirSync(join(home, ".codex", "skills"), { recursive: true })
+  mkdirSync(join(home, ".gemini", "config"), { recursive: true })
+
+  const items = Array.from({ length: 20 }, (_, i) => item(`skill-${i}`))
+  apply({ items, store, home })
+  // Add an alias in ~/.codex/skills pointing to a managed skill (should be deduped as mine, not elsewhere).
+  symlinkSync(join(home, ".agents", "skills", "skill-0"), join(home, ".codex", "skills", "alias-0"), "dir")
+  // Add one unmanaged local skill in ~/.codex/skills and one broken link.
+  mkdirSync(join(home, ".codex", "skills", "local-only"), { recursive: true })
+  writeFileSync(join(home, ".codex", "skills", "local-only", "SKILL.md"), "local")
+  symlinkSync("missing-target", join(home, ".codex", "skills", "broken"), "dir")
+  // Replace one managed skill's SKILL.md with a symlink to a real file to verify symlinked SKILL.md fallback.
+  const realMd = join(home, "real-skill.md")
+  writeFileSync(realMd, "real")
+  rmSync(join(store, "skills", "skill-1", "SKILL.md"))
+  symlinkSync(realMd, join(store, "skills", "skill-1", "SKILL.md"))
+
+  await sleep(30)
+  const opts = { installedOnly: true, claudeHome: join(home, ".claude"), codexSkillDirs: [join(home, ".codex", "skills")] }
+  // Prime settled manifest cache.
+  const first = skillCounts(store, home, opts)
+  assert.deepEqual(first.map((r: { agent: string; mine: number; elsewhere: number }) => [r.agent, r.mine, r.elsewhere]), [
+    ["claude", 20, 0],
+    ["codex", 20, 1],
+    ["antigravity", 20, 0],
+  ])
+
+  const counts = { realpathSync: 0, readFileSync: 0, lstatSync: 0, statSync: 0 }
+  const orig = {
+    realpathSync: fs.realpathSync,
+    readFileSync: fs.readFileSync,
+    lstatSync: fs.lstatSync,
+    statSync: fs.statSync,
+  }
+  for (const op of Object.keys(counts) as Array<keyof typeof counts>) {
+    ;(fs as unknown as Record<string, unknown>)[op] = function (...args: never[]) {
+      counts[op]++
+      return (orig[op] as (...a: never[]) => unknown).apply(this, args)
+    }
+  }
+  syncBuiltinESMExports()
+  let second
+  try {
+    second = skillCounts(store, home, opts)
+  } finally {
+    for (const op of Object.keys(orig) as Array<keyof typeof orig>) (fs as unknown as Record<string, unknown>)[op] = orig[op]
+    syncBuiltinESMExports()
+  }
+
+  assert.deepEqual(second, first)
+  assert.equal(counts.readFileSync, 0, "settled manifest must be served from cache")
+  // Only store/skills + 2 codex roots + alias + local-only + broken + 1 symlinked SKILL.md (< 12, vs 40+ before).
+  assert.ok(counts.realpathSync < 12, `expected <12 realpathSync calls for 20 skills, got ${counts.realpathSync}`)
+  // SKILL.md stats are deduped across all 3 agents (20 skills, not 60!).
+  assert.ok(counts.lstatSync + counts.statSync < 35, `expected deduped SKILL.md stats (<35), got lstat=${counts.lstatSync} stat=${counts.statSync}`)
+
+  // Deleting a skill's SKILL.md in store must immediately drop it from all 3 agents' installedOnly counts.
+  rmSync(join(store, "skills", "skill-2", "SKILL.md"))
+  const afterDelete = skillCounts(store, home, opts)
+  assert.deepEqual(afterDelete.map((r: { agent: string; mine: number; elsewhere: number }) => [r.agent, r.mine, r.elsewhere]), [
+    ["claude", 19, 0],
+    ["codex", 19, 1],
+    ["antigravity", 19, 0],
+  ])
+})
+
+test("inventory follows ownership changes in a symlinked manifest", async t => {
+  const { home, store } = temp(t)
+  apply({ items: [item("demo")], store, home })
+  const manifest = join(store, ".everyplace-manifest.json")
+  const target = join(home, "manifest.json")
+  fs.renameSync(manifest, target)
+  symlinkSync(target, manifest)
+  await sleep(40)
+  const counts = () => skillCounts(store, home).map(({ mine }: { mine: number }) => mine)
+  assert.deepEqual(counts(), [1, 1])
+  writeFileSync(target, JSON.stringify({ links: {}, files: {} }))
+  assert.deepEqual(counts(), [0, 0])
+})
+
+test("500-skill mixed workspace hits fastMatchedDirs and itemBodyCache across fresh JSON copies while detecting edits and deletions", async t => {
+  const { home, store } = temp(t)
+  const from = join(home, "skillrc")
+  const sidecars = join(home, "data", "sidecars")
+
+  const items: Array<Record<string, unknown>> = []
+  for (let i = 0; i < 470; i++) {
+    items.push(item(`plain-${i}`, { body: `# Plain skill ${i}\nBody content for plain skill ${i}\n` }))
+  }
+  for (let i = 0; i < 20; i++) {
+    items.push(item(`pub-${i}`, {
+      body: `# Published skill ${i}\n`,
+      files: { "scripts/run.sh": `#!/bin/sh\necho ${i}\n`, "notes.txt": `published-${i}\n` },
+    }))
+  }
+  for (let i = 0; i < 10; i++) {
+    const name = `side-${i}`
+    const body = `# Sidecar skill ${i}\n`
+    const srcDir = join(from, name)
+    mkdirSync(join(srcDir, "assets"), { recursive: true })
+    writeFileSync(join(srcDir, "SKILL.md"), body)
+    writeFileSync(join(srcDir, "assets", "info.txt"), `sidecar-asset-${i}`)
+    items.push(item(name, { body, source: `file:skillrc-local:${attachmentDigest(["assets/info.txt"])}` }))
+  }
+  // Include a script sharing a skill's name to confirm kind+name cache key isolation.
+  items.push({ id: "script-plain-0", kind: "script", name: "plain-0", body: "echo script body\n", source: "", version: 1, updatedAt: 0 })
+
+  const imported = importSidecars({ from, dir: sidecars, home, store })
+  assert.equal(imported.imported.length, 10)
+
+  const freshItems = () => JSON.parse(JSON.stringify(items))
+  const first = apply({ items: freshItems(), store, home, sidecars })
+  assert.deepEqual(first.conflicts, [])
+  assert.equal(first.linked.length, 1000)
+
+  // Wait for directory and manifest timestamps to settle past RACY_MS, then prime caches.
+  await sleep(35)
+  const prime = apply({ items: freshItems(), store, home, sidecars })
+  assert.deepEqual([prime.written, prime.removed, prime.linked, prime.kept, prime.conflicts], [[], [], [], [], []])
+
+  const manifestPath = join(store, ".everyplace-manifest.json")
+  const manifestBefore = statSync(manifestPath, { bigint: true })
+
+  let readlinkCalls = 0
+  let renameCalls = 0
+  let hashCalls = 0
+  const origReadlink = fs.readlinkSync
+  const origRename = fs.renameSync
+  const origCreateHash = crypto.createHash
+  fs.readlinkSync = function (...args: Parameters<typeof fs.readlinkSync>) {
+    readlinkCalls++
+    return origReadlink.apply(this, args)
+  } as typeof fs.readlinkSync
+  fs.renameSync = function (...args: Parameters<typeof fs.renameSync>) {
+    renameCalls++
+    return origRename.apply(this, args)
+  } as typeof fs.renameSync
+  crypto.createHash = function (...args: Parameters<typeof crypto.createHash>) {
+    hashCalls++
+    return origCreateHash.apply(this, args)
+  } as typeof crypto.createHash
+  syncBuiltinESMExports()
+  let warm
+  try {
+    warm = apply({ items: freshItems(), store, home, sidecars })
+  } finally {
+    fs.readlinkSync = origReadlink
+    fs.renameSync = origRename
+    crypto.createHash = origCreateHash
+    syncBuiltinESMExports()
+  }
+
+  assert.deepEqual([warm.written, warm.removed, warm.linked, warm.kept, warm.conflicts], [[], [], [], [], []])
+  assert.equal(readlinkCalls, 0, "mixed workspace must take fastMatchedDirs without per-link readlinkSync")
+  assert.equal(renameCalls, 0, "unchanged mixed workspace must not rewrite the manifest")
+  const manifestAfter = statSync(manifestPath, { bigint: true })
+  assert.equal(manifestAfter.ino, manifestBefore.ino)
+  assert.equal(manifestAfter.mtimeNs, manifestBefore.mtimeNs)
+  // Only connections.json hashes on apply; all 501 fresh JSON-parsed items hit itemBodyCache.
+  assert.ok(hashCalls <= 2, `expected <=2 createHash calls across 501 fresh JSON-parsed items, got ${hashCalls}`)
+
+  // Changing item.body invalidates itemBodyCache and writes the updated file without colliding with script plain-0.
+  const updatedItems = freshItems()
+  updatedItems[0].body = "# Plain skill 0 v2\n"
+  const afterBodyEdit = apply({ items: updatedItems, store, home, sidecars })
+  assert.deepEqual(afterBodyEdit.written, [join(store, "skills", "plain-0", "SKILL.md")])
+  assert.equal(readFileSync(join(store, "skills", "plain-0", "SKILL.md"), "utf8"), "# Plain skill 0 v2\n")
+  assert.equal(readFileSync(join(store, "scripts", "plain-0"), "utf8"), "echo script body\n")
+  items[0]!.body = "# Plain skill 0 v2\n"
+
+  // Modifying a sidecar file in the store is detected as a local change conflict.
+  const sideAsset0 = join(store, "skills", "side-0", "assets", "info.txt")
+  writeFileSync(sideAsset0, "tampered-locally")
+  const afterTamper = apply({ items: freshItems(), store, home, sidecars })
+  assert.ok(afterTamper.kept.includes(sideAsset0))
+  assert.equal(afterTamper.conflicts.length, 1)
+  writeFileSync(sideAsset0, "sidecar-asset-0")
+  assert.deepEqual(apply({ items: freshItems(), store, home, sidecars }).conflicts, [])
+
+  // Deleting a sidecar file in the store is detected and repaired.
+  const sideAsset1 = join(store, "skills", "side-1", "assets", "info.txt")
+  rmSync(sideAsset1)
+  const afterDelete = apply({ items: freshItems(), store, home, sidecars })
+  assert.ok(afterDelete.written.includes(sideAsset1))
+  assert.equal(readFileSync(sideAsset1, "utf8"), "sidecar-asset-1")
+
+  // Deleting or replacing an agent skill symlink is detected immediately.
+  const claudePub0 = join(home, ".claude", "skills", "pub-0")
+  const codexSide2 = join(home, ".agents", "skills", "side-2")
+  rmSync(claudePub0)
+  rmSync(codexSide2)
+  symlinkSync(join(home, "elsewhere"), codexSide2)
+  const afterLinkTamper = apply({ items: freshItems(), store, home, sidecars })
+  assert.deepEqual(afterLinkTamper.linked, [claudePub0])
+  assert.deepEqual(afterLinkTamper.kept, [codexSide2])
 })

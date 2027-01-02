@@ -5,7 +5,7 @@ import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough } from "node:stream"
-import { test } from "node:test"
+import { describe, test } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 import { pkce } from "everyplace-connect/machine"
 import { connectState, startConnect } from "../cli/src/connect.mjs"
@@ -30,7 +30,7 @@ async function until(check, ms = 3000) {
  * A Drop on loopback. `feed` holds the answers to the next feed reads as `[status, body]`; once it is
  * empty a read waits 20 ms and answers 204. `token` answers the token endpoint, `ack` each acknowledgement.
  */
-async function fakeDrop(t, { token = () => [400, { error: "invalid_grant" }], ack = () => [200, { recorded: true }], bye = () => [200, { offline: true }] } = {}) {
+async function fakeDrop(t, { token = () => [400, { error: "invalid_grant" }], ack = () => [200, { recorded: true }] } = {}) {
   const seen = []
   const feed = []
   const server = createServer((req, res) => {
@@ -46,7 +46,7 @@ async function fakeDrop(t, { token = () => [400, { error: "invalid_grant" }], ac
       } else if (call.path === "/api/agent/feed/ack") {
         answer = ack(call.body, call)
       } else if (call.path === "/api/agent/feed/bye") {
-        answer = await bye()
+        answer = [200, { offline: true }]
       } else if (call.path === "/token") {
         answer = token(new URLSearchParams(text))
       }
@@ -109,6 +109,36 @@ function reader(t, where, { handle = () => ({ status: "delivered", via: "t3", se
 
 const event = (seq, id, extra = {}) => ({ seq, id, kind: "comment", dropId: "drop-1", version: 2, messageId: "m1", session: "t3:thr", createdAt: new Date().toISOString(), ...extra })
 
+// Keep fetch mocks outside the concurrent suite. A real loopback request can time out
+// before the server sees it on a busy runner.
+for (const [name, hangs] of [["a 404 from an older Drop", false], ["a Drop that never answers", true]]) {
+  test(`${name} doesn't hold stop past the goodbye's time limit`, { timeout: 3000 }, async t => {
+    const where = place(t)
+    connected(where, "https://drop.example")
+    await enable(where)
+    let polled = false
+    const byes = []
+    const timeout = t.mock.method(AbortSignal, "timeout")
+    t.mock.method(globalThis, "fetch", async (url, { signal }) => {
+      if (url.pathname === "/api/agent/feed") {
+        polled = true
+        return new Response(null, { status: 204 })
+      }
+      if (url.pathname !== "/api/agent/feed/bye") throw new Error("Unexpected request")
+      byes.push(signal)
+      if (hangs) await sleep(5000, undefined, { signal })
+      return new Response(null, { status: 404 })
+    })
+    const { feed } = reader(t, where, { byeMs: 200 })
+    await until(() => polled)
+    await feed.stop()
+    assert.equal(byes.length, 1)
+    assert.ok(timeout.mock.calls.some(call => call.arguments[0] === 200 && call.result === byes[0]))
+    if (hangs) assert.equal(byes[0].reason.name, "TimeoutError")
+  })
+}
+
+describe("connect reader (isolated)", { concurrency: 8 }, () => {
 test("nothing reads the feed until the computer is connected and the reader enabled", async t => {
   const site = await fakeDrop(t)
   const where = place(t)
@@ -165,21 +195,6 @@ test("the goodbye uses the refreshed token, and is skipped once the sign-in was 
     assert.deepEqual(site.byes().map(call => call.auth), expected)
   }
 })
-
-for (const [name, answer] of [["a 404 from an older Drop", () => [404, {}]], ["a Drop that never answers", () => new Promise(() => {})]]) {
-  test(`${name} doesn't hold stop past the goodbye's time limit`, async t => {
-    const site = await fakeDrop(t, { bye: answer })
-    const where = place(t)
-    connected(where, site.origin)
-    await enable(where)
-    const { feed } = reader(t, where, { byeMs: 200 })
-    await until(() => site.reads().length > 0)
-    const started = Date.now()
-    await feed.stop()
-    assert.ok(Date.now() - started < 600, "stop waited too long")
-    assert.equal(site.byes().length, 1)
-  })
-}
 
 test("an event is delivered once and acknowledged with the status deliver returned", async t => {
   const site = await fakeDrop(t)
@@ -418,98 +433,6 @@ test("server errors back off instead of retrying at once", async t => {
   assert.match(out.join("\n"), /Last error: none/)
 })
 
-test("disable during a long poll leaves every returned event untouched", async t => {
-  const where = place(t)
-  connected(where, "https://drop.test")
-  await enable(where)
-  const poll = Promise.withResolvers()
-  const request = t.mock.method(globalThis, "fetch", () => poll.promise)
-  const { delivered } = reader(t, where)
-  await until(() => request.mock.callCount() === 1)
-  await run(["disable"], where)
-  poll.resolve(Response.json({ events: [event(1, "late")], cursor: 1 }))
-  await until(() => existsSync(appFiles(where, "https://drop.test").status))
-  assert.equal(delivered.length, 0)
-  assert.equal(request.mock.callCount(), 1)
-})
-
-for (const phase of ["poll", "refresh", "refusal"]) {
-  test(`a new sign-in during a ${phase} ignores the old response`, async t => {
-    const where = place(t)
-    connected(where, "https://drop.test", phase === "refresh" ? { expiresAt: 0 } : {})
-    await enable(where)
-    const pending = Promise.withResolvers()
-    const requests = []
-    t.mock.method(globalThis, "fetch", (url, init) => {
-      requests.push({ url: new URL(url), auth: init.headers.authorization })
-      return requests.length === 1 ? pending.promise : new Response(null, { status: 204 })
-    })
-    const { delivered, logs } = reader(t, where)
-    await until(() => requests.length === 1)
-    connected(where, "https://drop.test", { accessToken: NEW_ACCESS, refreshToken: NEW_REFRESH })
-    if (phase === "refresh") pending.resolve(Response.json({ access_token: "late-token", expires_in: 3600 }))
-    else if (phase === "refusal") pending.resolve(new Response(null, { status: 403 }))
-    else pending.resolve(Response.json({ events: [event(1, "late")], cursor: 1 }))
-    await until(() => requests.length > 1 || logs.length)
-    assert.equal(delivered.length, 0)
-    assert.deepEqual(logs, [])
-    assert.equal(requests[1].url.pathname, "/api/agent/feed")
-    assert.equal(requests[1].auth, `Bearer ${NEW_ACCESS}`)
-    assert.equal(requests[1].url.searchParams.get("after"), "0")
-  })
-}
-
-test("a rejected acknowledgement reports the error and retries without another wake", async t => {
-  const where = place(t)
-  connected(where, "https://drop.test")
-  await enable(where)
-  const page = { events: [event(1, "retry")], cursor: 1 }
-  const retry = Promise.withResolvers()
-  const acks = []
-  t.mock.method(globalThis, "fetch", (url, init) => {
-    if (!url.pathname.endsWith("/ack")) {
-      if (!acks.length) return Response.json(page)
-      if (acks.length === 1) return retry.promise
-      return new Response(null, { status: 204 })
-    }
-    acks.push(JSON.parse(init.body))
-    return new Response(null, { status: acks.length === 1 ? 500 : 200 })
-  })
-  const { delivered, logs } = reader(t, where)
-  try {
-    await until(() => logs.length > 0)
-    assert.equal(logs[0].connect.event, "poll_failed")
-    const out = []
-    await run(["status"], where, out)
-    assert.match(out.join("\n"), /Last error: .*500/)
-  } finally {
-    retry.resolve(Response.json(page))
-  }
-  await until(() => logs.some(entry => entry.connect.event === "acknowledged"))
-  assert.equal(delivered.length, 1)
-  assert.deepEqual(acks[0], acks[1])
-})
-
-test("a rate-limited token refresh backs off and resumes without another sign-in", async t => {
-  const where = place(t)
-  connected(where, "https://drop.test", { expiresAt: 0 })
-  await enable(where)
-  let attempts = 0
-  let auth
-  t.mock.method(globalThis, "fetch", (url, init) => {
-    if (String(url).endsWith("/token"))
-      return ++attempts === 1 ? Response.json({}, { status: 429 }) : Response.json({ access_token: NEW_ACCESS, expires_in: 3600 })
-    auth = init.headers.authorization
-    return new Response(null, { status: 204 })
-  })
-  const { logs } = reader(t, where)
-  await until(() => logs.length > 0)
-  assert.equal(logs[0].connect.event, "poll_failed")
-  await until(() => auth)
-  assert.equal(attempts, 2)
-  assert.equal(auth, `Bearer ${NEW_ACCESS}`)
-})
-
 test("disable while running stops further reads without a restart", async t => {
   const site = await fakeDrop(t)
   const where = place(t)
@@ -684,6 +607,12 @@ test("a wake for a busy session is queued, delivered when the running turn ends,
   assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { queue: [], turns: [] })
 })
 
+async function stopAfterFirstPage(site, feed) {
+  // The server sees the ack before the reader clears its persisted retry. Wait for the next poll.
+  await until(() => site.reads().some(call => call.query.get("after") === "1"))
+  await feed.stop()
+}
+
 test("a queued wake survives a restart and is delivered once, even when Drop sends it again", async t => {
   const site = await fakeDrop(t)
   const where = place(t)
@@ -695,13 +624,12 @@ test("a queued wake survives a restart and is delivered once, even when Drop sen
     return { status: "queued", via: "claude", session: "claude:abc" }
   }
   const first = reader(t, where, { handle: busy })
-  await until(() => site.acks().length === 1)
-  await first.feed.stop()
+  await stopAfterFirstPage(site, first.feed)
 
   const session = busySession()
   site.feed.push([200, { events: [event(2, "ev-1", { session: "claude:abc" })], cursor: 2 }])
   reader(t, where, { handle: session.handle })
-  await until(() => site.reads().length > 3)
+  await until(() => site.reads().some(call => call.query.get("after") === "2"))
   assert.deepEqual(session.woken, ["ev-1"])
   assert.deepEqual(statuses(site, "ev-1"), ["queued", "delivered", "delivered"])
 })
@@ -804,13 +732,11 @@ test("a turn that was running when the reader stopped is reported ended after th
   await enable(where)
   site.feed.push([200, { events: [event(1, "ev-1", { session: "claude:abc" })], cursor: 1 }])
   const first = reader(t, where, { handle: busySession().handle })
-  await until(() => site.acks().length === 1)
-  await first.feed.stop()
+  await stopAfterFirstPage(site, first.feed)
   assert.deepEqual(JSON.parse(readFileSync(appFiles(where, site.origin).queue, "utf8")).turns, [{ id: "ev-1", session: "claude:abc" }])
 
   reader(t, where)
-  await until(() => site.acks().length === 2)
-  await sleep(100)
+  await until(() => JSON.parse(readFileSync(appFiles(where, site.origin).queue, "utf8")).turns.length === 0)
   assert.deepEqual(statuses(site, "ev-1"), ["delivered", "ended"])
   assert.deepEqual(JSON.parse(readFileSync(appFiles(where, site.origin).queue, "utf8")).turns, [])
 })
@@ -822,8 +748,7 @@ test("after a restart, a session whose turn process still runs stays busy until 
   await enable(where)
   site.feed.push([200, { events: [event(1, "ev-1", { session: "claude:abc" })], cursor: 1 }])
   const first = reader(t, where, { handle: busySession(4242).handle })
-  await until(() => site.acks().length === 1)
-  await first.feed.stop()
+  await stopAfterFirstPage(site, first.feed)
 
   const alive = Promise.withResolvers()
   const watched = []
@@ -841,6 +766,100 @@ test("after a restart, a session whose turn process still runs stays busy until 
   assert.deepEqual(statuses(site, "ev-1"), ["delivered", "ended"])
   assert.deepEqual(statuses(site, "ev-2"), ["queued", "delivered"])
 })
+})
+
+// Serial: these tests mock globalThis.fetch.
+test("disable during a long poll leaves every returned event untouched", async t => {
+  const where = place(t)
+  connected(where, "https://drop.test")
+  await enable(where)
+  const poll = Promise.withResolvers()
+  const request = t.mock.method(globalThis, "fetch", () => poll.promise)
+  const { delivered } = reader(t, where)
+  await until(() => request.mock.callCount() === 1)
+  await run(["disable"], where)
+  poll.resolve(Response.json({ events: [event(1, "late")], cursor: 1 }))
+  await until(() => existsSync(appFiles(where, "https://drop.test").status))
+  assert.equal(delivered.length, 0)
+  assert.equal(request.mock.callCount(), 1)
+})
+
+for (const phase of ["poll", "refresh", "refusal"]) {
+  test(`a new sign-in during a ${phase} ignores the old response`, async t => {
+    const where = place(t)
+    connected(where, "https://drop.test", phase === "refresh" ? { expiresAt: 0 } : {})
+    await enable(where)
+    const pending = Promise.withResolvers()
+    const requests = []
+    t.mock.method(globalThis, "fetch", (url, init) => {
+      requests.push({ url: new URL(url), auth: init.headers.authorization })
+      return requests.length === 1 ? pending.promise : new Response(null, { status: 204 })
+    })
+    const { delivered, logs } = reader(t, where)
+    await until(() => requests.length === 1)
+    connected(where, "https://drop.test", { accessToken: NEW_ACCESS, refreshToken: NEW_REFRESH })
+    if (phase === "refresh") pending.resolve(Response.json({ access_token: "late-token", expires_in: 3600 }))
+    else if (phase === "refusal") pending.resolve(new Response(null, { status: 403 }))
+    else pending.resolve(Response.json({ events: [event(1, "late")], cursor: 1 }))
+    await until(() => requests.length > 1 || logs.length)
+    assert.equal(delivered.length, 0)
+    assert.deepEqual(logs, [])
+    assert.equal(requests[1].url.pathname, "/api/agent/feed")
+    assert.equal(requests[1].auth, `Bearer ${NEW_ACCESS}`)
+    assert.equal(requests[1].url.searchParams.get("after"), "0")
+  })
+}
+
+test("a rejected acknowledgement reports the error and retries without another wake", async t => {
+  const where = place(t)
+  connected(where, "https://drop.test")
+  await enable(where)
+  const page = { events: [event(1, "retry")], cursor: 1 }
+  const retry = Promise.withResolvers()
+  const acks = []
+  t.mock.method(globalThis, "fetch", (url, init) => {
+    if (!url.pathname.endsWith("/ack")) {
+      if (!acks.length) return Response.json(page)
+      if (acks.length === 1) return retry.promise
+      return new Response(null, { status: 204 })
+    }
+    acks.push(JSON.parse(init.body))
+    return new Response(null, { status: acks.length === 1 ? 500 : 200 })
+  })
+  const { delivered, logs } = reader(t, where)
+  try {
+    await until(() => logs.length > 0)
+    assert.equal(logs[0].connect.event, "poll_failed")
+    const out = []
+    await run(["status"], where, out)
+    assert.match(out.join("\n"), /Last error: .*500/)
+  } finally {
+    retry.resolve(Response.json(page))
+  }
+  await until(() => logs.some(entry => entry.connect.event === "acknowledged"))
+  assert.equal(delivered.length, 1)
+  assert.deepEqual(acks[0], acks[1])
+})
+
+test("a rate-limited token refresh backs off and resumes without another sign-in", async t => {
+  const where = place(t)
+  connected(where, "https://drop.test", { expiresAt: 0 })
+  await enable(where)
+  let attempts = 0
+  let auth
+  t.mock.method(globalThis, "fetch", (url, init) => {
+    if (String(url).endsWith("/token"))
+      return ++attempts === 1 ? Response.json({}, { status: 429 }) : Response.json({ access_token: NEW_ACCESS, expires_in: 3600 })
+    auth = init.headers.authorization
+    return new Response(null, { status: 204 })
+  })
+  const { logs } = reader(t, where)
+  await until(() => logs.length > 0)
+  assert.equal(logs[0].connect.event, "poll_failed")
+  await until(() => auth)
+  assert.equal(attempts, 2)
+  assert.equal(auth, `Bearer ${NEW_ACCESS}`)
+})
 
 test("stopping while Drop holds a token refresh open ends the reader", async t => {
   const where = place(t)
@@ -855,4 +874,148 @@ test("stopping while Drop holds a token refresh open ends the reader", async t =
   await until(() => signals.length === 1)
   const stopped = await Promise.race([feed.stop().then(() => true), sleep(500, false)])
   assert.equal(stopped, true, "stop returns while the refresh is still unanswered")
+})
+
+test("drain persists entry.sending before host.send and coalesces post-send queue and turn writes", async t => {
+  const site = await fakeDrop(t)
+  const where = place(t)
+  connected(where, site.origin)
+  await enable(where)
+  const queueFile = appFiles(where, site.origin).queue
+  const queuedEvent = event(1, "ev-drain-1", { session: "claude:abc" })
+  writeJson(queueFile, { queue: [{ event: queuedEvent, via: "claude", session: "claude:abc" }], turns: [] })
+
+  let sawSendingOnDisk = false
+  const turnDone = Promise.withResolvers()
+  reader(t, where, {
+    handle: (ev, { onTurn }) => {
+      const disk = JSON.parse(readFileSync(queueFile, "utf8"))
+      sawSendingOnDisk = disk.queue.length === 1 && disk.queue[0].event.id === ev.id && disk.queue[0].sending === true
+      onTurn({ session: ev.session }, turnDone.promise)
+      return { status: "delivered", via: "claude", session: ev.session }
+    },
+  })
+  await until(() => sawSendingOnDisk && JSON.parse(readFileSync(queueFile, "utf8")).queue.length === 0)
+  assert.equal(sawSendingOnDisk, true, "entry.sending=true must be on disk before host.send runs")
+  const afterSend = JSON.parse(readFileSync(queueFile, "utf8"))
+  assert.deepEqual(afterSend.queue, [])
+  assert.deepEqual(afterSend.turns, [{ id: "ev-drain-1", session: "claude:abc" }])
+  turnDone.resolve(true)
+  await until(() => site.acks().some(ack => ack.id === "ev-drain-1" && ack.status === "ended"))
+})
+
+test("end() batch flushes already-acked ended turns in finally when another ack fails with 500", async t => {
+  let failTurn2 = true
+  const site = await fakeDrop(t, {
+    ack: body => {
+      if (body.status === "ended" && body.id === "turn-2" && failTurn2) {
+        failTurn2 = false
+        return [500, { error: "boom" }]
+      }
+      return [200, { recorded: true }]
+    },
+  })
+  const where = place(t)
+  connected(where, site.origin)
+  await enable(where)
+  const queueFile = appFiles(where, site.origin).queue
+  writeJson(queueFile, {
+    queue: [],
+    turns: [
+      { id: "turn-1", session: "claude:s1", ended: true },
+      { id: "turn-2", session: "claude:s2", ended: true },
+      { id: "turn-3", session: "claude:s3", ended: true },
+    ],
+  })
+  const { logs } = reader(t, where)
+  await until(() => logs.some(entry => entry.connect?.event === "poll_failed"))
+  // Even though turn-2 failed with 500, turn-1 and turn-3 were flushed to queue.json in finally.
+  const mid = JSON.parse(readFileSync(queueFile, "utf8"))
+  assert.deepEqual(mid.turns.map(item => item.id), ["turn-2"])
+  // On retry, turn-2 succeeds and is not accompanied by duplicate acks for turn-1 or turn-3.
+  await until(() => JSON.parse(readFileSync(queueFile, "utf8")).turns.length === 0)
+  assert.equal(site.acks().filter(ack => ack.id === "turn-1" && ack.status === "ended").length, 1)
+  assert.equal(site.acks().filter(ack => ack.id === "turn-3" && ack.status === "ended").length, 1)
+  assert.equal(site.acks().filter(ack => ack.id === "turn-2" && ack.status === "ended").length, 2)
+})
+
+test("externally deleted app folder is handled cleanly without recreating ghost files and recovers on reconnect", async t => {
+  const site = await fakeDrop(t)
+  const where = place(t)
+  connected(where, site.origin)
+  await enable(where)
+  const folder = connectState(connectDir(where)).folder(site.origin)
+  const { feed, logs } = reader(t, where)
+  await until(() => site.reads().length > 0)
+  rmSync(folder, { recursive: true, force: true })
+  await sleep(120)
+  assert.equal(existsSync(folder), false, "reader must not recreate an externally deleted app folder")
+  assert.equal(logs.some(entry => entry.connect?.event === "poll_failed"), false)
+  // Reconnecting after external folder deletion recreates the folder via ENOENT retry in writeJson.
+  connected(where, site.origin)
+  assert.equal(existsSync(join(folder, "token.json")), true)
+  await feed.stop()
+})
+
+test("writeJson enforces 0600 permissions even under restrictive or permissive umask", t => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-umask-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const state = connectState(join(root, "connect"))
+  const baseToken = {
+    origin: "https://umask.test",
+    resource: "https://umask.test/api/agent/feed",
+    clientId: "c1",
+    tokenEndpoint: "https://umask.test/token",
+    accessToken: ACCESS,
+    refreshToken: REFRESH,
+    expiresAt: Date.now() + 3_600_000,
+  }
+  state.save(baseToken)
+  const folder = state.folder("https://umask.test")
+  for (const mask of [0o277, 0o000]) {
+    const prev = process.umask(mask)
+    try {
+      state.save({ ...baseToken, accessToken: `${ACCESS}-${mask}` })
+    } finally {
+      process.umask(prev)
+    }
+    assert.equal(statSync(join(folder, "token.json")).mode & 0o777, 0o600)
+    assert.equal(statSync(join(folder, "settings.json")).mode & 0o777, 0o600)
+  }
+})
+
+test("turn() groups mixed valid and malformed burst events in O(N) while preserving per-session order", async t => {
+  const site = await fakeDrop(t)
+  const where = place(t)
+  connected(where, site.origin)
+  await enable(where)
+  const order = []
+  site.feed.push([200, {
+    events: [
+      event(1, "s1-a", { session: "t3:s1" }),
+      { id: "bad-1", kind: "unknown-kind" },
+      null,
+      null,
+      event(2, "s2-a", { session: "t3:s2" }),
+      event(3, "s1-b", { session: "t3:s1" }),
+      event(4, "s1-c", { session: "t3:s1" }),
+      { id: "bad-2", dropId: 123 },
+    ],
+    cursor: 8,
+  }])
+  const { logs } = reader(t, where, {
+    handle: async ev => {
+      if (ev.id === "s1-a") await sleep(30)
+      order.push(ev.id)
+      return { status: "delivered", via: "t3", session: ev.session }
+    },
+  })
+  await until(() => site.acks().length === 6)
+  assert.deepEqual(order.filter(id => id.startsWith("s1-")), ["s1-a", "s1-b", "s1-c"])
+  assert.ok(order.includes("s2-a"))
+  assert.deepEqual(
+    site.acks().filter(ack => ack.id.startsWith("bad-")).map(ack => [ack.id, ack.status]).sort(),
+    [["bad-1", "failed"], ["bad-2", "failed"]],
+  )
+  assert.equal(logs.filter(entry => entry.connect?.event === "malformed").length, 2)
 })

@@ -6,6 +6,6 @@ import { readAgentRelease, releaseResponse } from "../../../../../../utils/skill
 
 export default defineHandler(async event => {
   const { slug, name, version } = await getValidatedRouterParams(event, OrganizationReleaseParams)
-  const release = await readAgentRelease(db, useAuth(event).api, event.req.headers.get("authorization"), { slug, name }, version)
+  const release = await readAgentRelease(db, useAuth(event).api, event.req.headers.get("authorization"), { slug, name }, version, event.req.headers.get("if-none-match"))
   return releaseResponse(event, release.digest, { organization: slug, ...release })
 })

@@ -1,6 +1,6 @@
-import { apiKey } from "@better-auth/api-key"
+import { apiKey, defaultKeyHasher } from "@better-auth/api-key"
 import { HTTPError } from "h3"
-import { and, eq, sql, type SQL } from "drizzle-orm"
+import { and, eq, gte, isNull, or, sql, type SQL } from "drizzle-orm"
 import { apikey } from "../databases/default/auth.ts"
 import { everyplaceMachines } from "../databases/default/everyplace.ts"
 import { bearerToken } from "./tokens.ts"
@@ -10,7 +10,8 @@ export const EP_TOKEN = /^Bearer (ep_[A-Za-z0-9-]+)$/i
 
 /**
  * Every Everyplace token is a Better Auth API key. `vite-hub/rate-limit` limits the routes, so the plugin's own per-key
- * limit is off, and `deferUpdates` keeps its `lastRequest` write off the request path.
+ * limit is off. `deferUpdates` defers only the plugin's cleanup of expired keys: `verifyApiKey` still awaits two
+ * updates of the key row, so a computer's token is checked by `machineWhere` instead.
  *
  * - `default`: a computer, `lo_`, owned by the workspace owner, metadata `{ machineId, workspaceId }`.
  * - `cli`: `everyplace org` on a computer, owned by the user, metadata `{ workspaceId }`. It stands in for a session on
@@ -34,7 +35,6 @@ export const apiKeys = () => {
 }
 
 export type KeyConfig = "default" | "cli" | "skill" | "agent"
-export type MachineKeyMetadata = { machineId: string; workspaceId: string }
 
 /** The part of `useAuth(event).api` that Everyplace tokens use. */
 export interface MachineKeys {
@@ -52,12 +52,17 @@ export const keysInWorkspace = (configId: KeyConfig, referenceId: string, worksp
   sql`json_extract(${apikey.metadata}, '$.workspaceId') = ${workspaceId}`,
 )
 
-/** Where the computer of `Authorization: Bearer lo_...` is in `machines`, for the caller's own query. */
-export async function machineWhere(keys: MachineKeys, authorization: string | null | undefined): Promise<SQL> {
+/**
+ * Where the computer of `Authorization: Bearer lo_...` is in `machines`, for the caller's own query. It applies the
+ * checks of `verifyApiKey` for a `default` key inside that query, so a request costs no round trip of its own and
+ * writes nothing to the key. A key with a usage quota is refused: computers get none, and nothing here would count it.
+ */
+export async function machineWhere(authorization: string | null | undefined): Promise<SQL> {
   const token = bearerToken(authorization, /^Bearer\s+(lo_[A-Za-z0-9_-]+)$/)
   if (!token) throw new HTTPError({ status: 401, message: "Pair this computer first." })
-  const { valid, key } = await keys.verifyApiKey({ body: { key: token, configId: "default" } })
-  const machineId = valid ? (key?.metadata as Partial<MachineKeyMetadata> | null)?.machineId : undefined
-  if (machineId && key) return and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.keyId, key.id))!
-  return sql`0`
+  const usable = and(
+    eq(apikey.key, await defaultKeyHasher(token)), eq(apikey.configId, "default"), sql`${apikey.enabled} is not false`,
+    or(isNull(apikey.expiresAt), gte(apikey.expiresAt, new Date())), isNull(apikey.remaining),
+  )
+  return sql`(${everyplaceMachines.keyId}, ${everyplaceMachines.id}) = (select ${apikey.id}, json_extract(${apikey.metadata}, '$.machineId') from ${apikey} where ${usable})`
 }

@@ -203,7 +203,7 @@ test("the gateway serves files only with --skill-files and never runs them", asy
     output.on("data", chunk => text += chunk)
     assert.equal(await main(["gateway", "--codex-home", root, grant, "docs.read", "--skills-from", manifest, ...flags],
       { env: { PATH: root }, input, output }), 0)
-    return text.trim().split("\n").map(line => JSON.parse(line))
+    return text.trim().split("\n").map(line => JSON.parse(line)).sort((a, b) => a.id - b.id)
   }
   const call = (args: object) => ({ method: "tools/call", params: { name: "skills", arguments: args } })
   const [plain, plainRead, refused] = await run([], [{ method: "tools/list" }, call({ name: "deploy" }), call({ name: "deploy", file: "SKILL.md", revision: "a".repeat(64) })])
@@ -287,5 +287,22 @@ test("skills list caches descriptions so a follow-up query over >16 skills perfo
   const readSpy = t.mock.method(fs, "readFileSync")
   const matched = parsed(profileSkills(manifest, { query: "deploy" }))
   assert.equal(matched.length, 25)
+  assert.equal(readSpy.mock.callCount(), 0)
+})
+
+test("warm skill list and search over 600 skills perform zero file re-reads", async t => {
+  const files: Record<string, string> = {}
+  for (let i = 0; i < 600; i++) {
+    const name = `large-skill-${String(i).padStart(4, "0")}`
+    files[`skills/${name}/SKILL.md`] = `---\nname: ${name}\ndescription: Deploy workflow helper ${i}\n---\nInstructions ${i}`
+  }
+  const { manifest } = store(t, files)
+  await new Promise(resolve => setTimeout(resolve, 150))
+
+  assert.equal(parsed(profileSkills(manifest, {})).length, 600)
+
+  const readSpy = t.mock.method(fs, "readFileSync")
+  assert.equal(parsed(profileSkills(manifest, {})).length, 600)
+  assert.equal(parsed(profileSkills(manifest, { query: "workflow" })).length, 600)
   assert.equal(readSpy.mock.callCount(), 0)
 })

@@ -1,4 +1,5 @@
-import type { Row as WorkflowRow } from "@loadsheet/harnesses/workflows"
+import { MAX_ITEM_BODIES, MAX_ITEMS_BATCH, MAX_ITEMS_BATCH_BODY } from "../../shared/items-batch.ts"
+import type { Row } from "@loadsheet/harnesses/workflows"
 import { distinctLimitationRows, type LimitationRow, validLimitationRow } from "../../cli/src/usage/limitations.mjs"
 import { label as usageLabel } from "../../cli/src/usage/label.mjs"
 import { distinctWorkflowRows, maxWorkflowRows, validWorkflowRow } from "../../cli/src/usage/workflow-rows.mjs"
@@ -6,6 +7,7 @@ import { ModelDefaults, ModelReport, ModelTarget } from "../../shared/model-sett
 import { computerIcons } from "../../shared/computer-activity.ts"
 import { connectionUrlError } from "../../shared/connection-url.ts"
 import * as v from "valibot"
+import { hostedTools, serviceToolNames } from "../../shared/mcp-tools.ts"
 import { FILE_NAME, ImportProfile, MAX_BODY, SKILL_NAME } from "../../shared/item-rules.ts"
 import { agentIds } from "../../shared/agents.ts"
 import { AccountQuota, AccountSelection, accountAlias } from "../../shared/account-selection.ts"
@@ -50,6 +52,27 @@ export const ItemBody = v.pipe(
   v.check((item) => item.kind === "connection" || item.body.trim().length > 0, "Write something first."),
 )
 
+export { MAX_ITEMS_BATCH, MAX_ITEMS_BATCH_BODY, MAX_ITEMS_BATCH_REQUEST_BYTES } from "../../shared/items-batch.ts"
+
+export const ItemBodiesInput = v.strictObject({
+  ids: v.pipe(v.array(Id("it_")), v.minLength(1), v.maxLength(MAX_ITEM_BODIES), v.check(ids => new Set(ids).size === ids.length)),
+})
+
+export const saveItemsBatchInput = v.pipe(
+  v.strictObject({
+    items: v.pipe(v.array(ItemBody), v.minLength(1), v.maxLength(MAX_ITEMS_BATCH)),
+    profile: v.optional(ImportProfile),
+  }),
+  v.check((input) => {
+    let total = 0
+    for (const item of input.items) {
+      total += item.body.length
+      if (total > MAX_ITEMS_BATCH_BODY) return false
+    }
+    return true
+  }, "Batch body exceeds the 4 MB limit."),
+)
+
 function isConnectionUrl(value: string) {
   try {
     const url = new URL(value.trim())
@@ -66,10 +89,19 @@ export const AccountEdit = v.union([
   AccountSelection,
   v.strictObject({ provider: v.picklist(["claude", "codex"]), choice: v.union([accountAlias, v.literal("auto")]) }),
 ])
+export const CuaSettings = v.strictObject({
+  preference: v.picklist(["preferred", "available"]),
+  instructions: v.optional(v.pipe(v.string(), v.maxLength(1000)), ""),
+})
+export const ComputerUseInput = v.strictObject({
+  ...MachineParams.entries,
+  cua: v.nullable(CuaSettings),
+})
 export const MachineBody = v.union([
-  v.strictObject({ name: MachineName, icon: DeviceIcon }),
+  v.strictObject({ name: MachineName, icon: v.optional(DeviceIcon) }),
   SyncScope,
   v.strictObject({ accountSelection: AccountEdit }),
+  v.strictObject({ cua: v.nullable(CuaSettings) }),
 ])
 export { AccountSelection }
 /** A computer pairs with the device code Better Auth gave it. */
@@ -85,6 +117,7 @@ export const DeviceApproveBody = v.strictObject({
 })
 
 const Bytes = v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0)))
+const Percent = v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(100)))
 export const SkillTargetBody = v.strictObject({
   itemId: Id("it_"),
   agent: v.picklist(agentIds),
@@ -108,7 +141,7 @@ const SharedText = {
 /** One agent's global instruction file and memory on a computer (cli/src/agent-files.mjs). */
 const AgentFilesEntry = v.strictObject({
   agent: v.picklist(agentIds),
-  /** Why the computer couldn't read this agent's files, as an error code. */
+  /** Why the computer couldn't read this agent's files, as an error code. Beside `memory`, how many of them it skipped too. */
   error: v.optional(v.pipe(v.string(), v.maxLength(40))),
   instructions: v.optional(v.strictObject({
     path: SharedPath,
@@ -144,6 +177,7 @@ export type AgentFiles = v.InferOutput<typeof AgentFilesBody>
 const SkillCount = v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(100_000))
 const SkillFolder = v.optional(v.strictObject({ everyplace: SkillCount, elsewhere: SkillCount }))
 const Route = v.picklist(["teleproxy", "local-proxy", "remote-proxy", "default"])
+const Built = v.optional(v.nullable(v.pipe(v.number(), v.safeInteger(), v.minValue(0))))
 /** What `everyplace sync` reports about this computer's setup: counts and categories only, never paths or URLs. */
 export const MachineSetup = v.strictObject({
   cores: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1))),
@@ -158,6 +192,8 @@ export const MachineSetup = v.strictObject({
   codexAccounts: v.optional(v.pipe(v.array(v.pipe(v.string(), v.regex(/^[a-z0-9][a-z0-9_-]{0,47}$/))), v.maxLength(50))),
   // Whether the Teleproxy service answers on this computer. Automatic rotation needs it; a fixed account does not.
   teleproxyService: v.optional(v.boolean()),
+  // When each running Everyplace program was built, or null for a Teleproxy too old to say. A CLI too old to say sends no `builds`.
+  builds: v.optional(v.strictObject({ everyplace: Built, claude: Built, codex: Built, pool: Built })),
 })
 
 const Registrations = v.nullable(v.strictObject({ configured: Count, executor: Count }))
@@ -183,8 +219,11 @@ export const SyncBody = v.object({
   modelSettings: v.optional(v.boolean()),
   claudeFallback: v.optional(v.boolean()),
   accountSelection: v.optional(v.boolean()),
+  cua: v.optional(v.boolean()),
   modelReport: v.optional(ModelReport),
   skillFiles: v.optional(v.boolean()),
+  // The computer keeps the list it got at `since`: skills written before then come as `{ id, held: true }`.
+  holdsItems: v.optional(v.boolean()),
   skillTargets: v.optional(v.boolean()),
   connectionTargets: v.optional(v.boolean()),
   applied: v.pipe(v.number(), v.integer(), v.minValue(-1)),
@@ -202,6 +241,7 @@ export const SyncBody = v.object({
   })),
   doctorFiles: v.optional(v.strictObject({
     settings: v.picklist(["off", "synced", "pending", "conflict"]),
+    historyDays: v.optional(v.pipe(v.number(), v.integer(), v.minValue(30), v.maxValue(3650))),
     skills: v.nullable(v.strictObject({ required: SkillCount, protected: SkillCount, issues: SkillCount })),
   })),
   doctor: v.optional(v.strictObject({
@@ -209,8 +249,11 @@ export const SyncBody = v.object({
     changed: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(1_000_000))),
   })),
   diskFree: v.optional(Bytes),
+  load: v.optional(v.object({ cpu: Percent, cpuPeak: Percent, memoryFreeLow: Bytes })),
   memoryFree: v.optional(Bytes),
   memoryPressure: v.optional(v.picklist(["normal", "warning", "critical"])),
+  // Whether this computer takes webhook and task runs, and each agent it has, false when signed out. An older CLI sends none.
+  runs: v.optional(v.object({ on: v.boolean(), agents: v.object({ t3: v.optional(v.boolean()), claude: v.optional(v.boolean()), codex: v.optional(v.boolean()) }) })),
   jobs: v.optional(v.pipe(v.array(v.pipe(v.string(), v.maxLength(120))), v.maxLength(50))),
   agentFiles: v.optional(AgentFilesBody),
   setup: v.optional(MachineSetup),
@@ -273,6 +316,21 @@ export const UsageQuery = v.object({
   page: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(1_000_000))),
 })
 
+const UsagePluginName = v.pipe(v.string(), v.minLength(1), v.maxLength(64))
+export const UsageRouteQuery = v.pipe(
+  v.strictObject({
+    days: v.optional(v.picklist(["7", "30", "90"])),
+    format: v.optional(v.picklist(["snapshots", "agents"])),
+    summary: v.optional(v.picklist(["skills", "models", "plugin"])),
+    machineId: v.optional(MachineParams.entries.machineId),
+    kind: v.optional(v.picklist(["skill", "mcp"])),
+    name: v.optional(v.union([UsagePluginName, v.pipe(v.array(UsagePluginName), v.minLength(1), v.maxLength(50))])),
+  }),
+  v.check(q => !q.format || !q.summary, "Choose either format or summary."),
+  v.check(q => !q.machineId || q.summary === "skills", "machineId is only supported for skills summary."),
+  v.check(q => q.summary === "plugin" ? q.kind !== undefined && q.name !== undefined : q.kind === undefined && q.name === undefined, "kind and name are only valid with plugin summary."),
+)
+
 export const UsageBody = v.strictObject({
   day: v.pipe(v.string(), v.isoDate(), v.check(isCalendarDay, "Not a calendar day.")),
   updatedAt: v.pipe(v.number(), v.integer(), v.minValue(0)),
@@ -299,6 +357,9 @@ const revision = {
 function validDays({ day, emptyDays }: { day: string, emptyDays?: string[] }, rows: unknown[]) {
   return !emptyDays || (!rows.length && new Set([day, ...emptyDays]).size === emptyDays.length + 1)
 }
+
+// Everyplace reads T3 Code's own database and names that source "t3". loadsheet 0.5 calls it "host".
+export type WorkflowRow = Omit<Row, "source"> & { source: Exclude<Row["source"], "host"> | "t3" }
 
 export const WorkflowBody = v.pipe(
   v.strictObject({
@@ -339,14 +400,10 @@ export const ProductQuery = v.pick(LimitationQuery, ["days", "page"])
 export const Contribution = v.strictObject({
   ...WorkspaceParams.entries,
   tool: v.picklist([
-    "everyplace.search", "everyplace.describe", "everyplace.call", "everyplace.execute", "everyplace.skills",
-    "everyplace.get_local_usage", "everyplace.get_decisions", "everyplace.share_usage",
-    "everyplace.get_usage", "everyplace.get_workflows", "everyplace.get_tool_friction",
-    "everyplace.list_workspaces", "everyplace.list_computers", "everyplace.list_connections",
-    "everyplace.get_doctor", "everyplace.run_doctor", "everyplace.set_workspace_logo", "everyplace.set_computer_icon",
-    "everyplace.search_skills", "everyplace.get_skill", "everyplace.create_skill", "everyplace.update_skill",
-    "everyplace.propose_skill", "everyplace.get_skill_proposal_base",
-  ]),
+    // The local gateway's own tools, kept by hand, then every tool the hosted connector lists.
+    "search", "describe", "call", "execute", "skills", "write", "request_access", "get_local_usage", "get_decisions", "share_usage",
+    "get_my_actions", "get_claude_fallback", "set_claude_fallback", ...hostedTools, ...Object.values(serviceToolNames),
+  ].map(name => `everyplace.${name}` as const)),
   enabled: v.boolean(),
 })
 

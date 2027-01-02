@@ -1,9 +1,10 @@
 <script setup lang="ts">
+import type { ConnectionRequest } from "./ConnectionEditor.vue"
 import LoadError from "./LoadError.vue"
-import { connectionUrlError, isLandingfolioMcp, SUPERX_MCP } from "~~/shared/connection-url"
+import { isLandingfolioMcp } from "~~/shared/connection-url"
 import { claudeConnector } from "~~/shared/chat"
 import { connectionConfig, logoStyle, searchCatalog, type CatalogApp } from "~/utils/connection-catalog"
-import { availableConnectionApps, canRecordDirectRead, connectionHost as host, connectionSetupSource, indexCatalog, linkedConnection, matchesConnection, recordDirectRead, type ConnectionInventoryApp, type ConnectionRow } from "~/utils/connection-migration"
+import { availableConnectionApps, canRecordDirectRead, connectionRows, connectionSearchIndex, filterConnections, inventoryDisplay, connectionHost as host, indexCatalog, linkedConnection, recordDirectRead, type ConnectionInventoryApp, type ConnectionRow } from "~/utils/connection-migration"
 import AgentMatrix from "./AgentMatrix.vue"
 import PluginTargets from "./PluginTargets.vue"
 import ConnectionAccountStatus from "./ConnectionAccountStatus.vue"
@@ -12,7 +13,9 @@ import CopyPrompt from "./CopyPrompt.vue"
 import type { Item, WorkspaceDetail } from "../../../shared/workspace"
 import type { PaletteTarget } from "./CommandPalette.vue"
 
+const AddConnections = defineAsyncComponent(() => import("./AddConnections.vue"))
 const ConnectionDiagnostics = defineAsyncComponent(() => import("./ConnectionDiagnostics.vue"))
+const ConnectionEditor = defineAsyncComponent(() => import("./ConnectionEditor.vue"))
 const ExecutorImport = defineAsyncComponent(() => import("./ExecutorImport.vue"))
 const moreSetupOpen = ref(false)
 const diagnosticsOpen = ref(false)
@@ -21,24 +24,27 @@ const props = defineProps<{
   workspace: WorkspaceDetail
   itemId?: string
   linkedAppId?: string | null
-  inventory: ConnectionInventoryApp[]
-  rows: ConnectionRow<Item>[]
   catalog?: CatalogApp[]
   catalogStatus: "idle" | "pending" | "success" | "error"
   /** An app to add, or a term to find in all apps, chosen in the search. */
   request?: Exclude<PaletteTarget, { view: unknown }>
 }>()
-const emit = defineEmits<{ refresh: []; loadCatalog: []; handled: []; search: [event: MouseEvent] }>()
+const emit = defineEmits<{ refresh: []; loadCatalog: []; handled: [] }>()
 const toast = useToast()
 
 const items = computed(() => props.workspace.items)
 const connections = computed(() => items.value.filter((item) => item.kind === "connection"))
+const inventory = computed(() => inventoryDisplay(props.workspace.inventory, connections.value))
+const catalogIndex = computed(() => props.catalog ? indexCatalog(props.catalog) : undefined)
+// Made here, not in Workspace, so the server sends the list instead of "No connections yet".
+const rows = computed(() => connectionRows(connections.value, inventory.value, catalogIndex.value ?? []))
 const query = ref("")
 const term = computed(() => query.value.trim())
-const hasInventory = computed(() => !!props.inventory?.length)
+const hasInventory = computed(() => !!inventory.value.length)
 const current = computed(() => props.workspace.machines.filter((m) => m.revision >= props.workspace.revision).length)
 
-const filtered = computed(() => term.value ? props.rows.filter(row => matchesConnection(row, term.value)) : props.rows)
+const searchIndex = computed(() => connectionSearchIndex(rows.value))
+const filtered = computed(() => term.value ? filterConnections(rows.value, searchIndex.value, term.value) : rows.value)
 const rowId = (row: ConnectionRow<Item>) => row.app?.slug ?? row.items[0]!.id
 const rowName = (row: ConnectionRow<Item>) => row.app?.name ?? row.items[0]!.name
 const selectedId = ref(props.itemId)
@@ -67,7 +73,7 @@ const categories = computed(() => {
   const values = new Set(props.catalog?.map(app => app.category))
   return ["All categories", "Direct MCP", ...Array.from(values).sort()]
 })
-const available = computed(() => availableConnectionApps(props.catalog ?? [], connections.value, props.inventory))
+const available = computed(() => availableConnectionApps(props.catalog ?? [], connections.value, inventory.value))
 const matches = computed(() => term.value ? searchCatalog(available.value, term.value, category.value) : [])
 const pageSize = 48
 const page = ref(1)
@@ -82,11 +88,10 @@ function changePage(next: number) {
   browse.value?.scrollIntoView({ block: "start" })
 }
 
-const catalogIndex = computed(() => props.catalog ? indexCatalog(props.catalog) : undefined)
 const rowLogos = computed(() => {
   const index = catalogIndex.value
   const logos = new Map<ConnectionRow<Item>, ReturnType<typeof logoStyle>>()
-  for (const row of props.rows) {
+  for (const row of rows.value) {
     const item = row.items[0]
     const icon = row.icon ?? (item
       ? (index?.byHost.get(host(item.body)) ?? index?.byName.get(item.name))?.icon
@@ -97,7 +102,13 @@ const rowLogos = computed(() => {
 })
 const connectedLogo = (row: ConnectionRow<Item>) => rowLogos.value.get(row)
 
-const busy = ref<string | null>(null)
+const editor = useTemplateRef("editor")
+const request = shallowRef<ConnectionRequest>()
+const editorMounted = ref(false)
+function edit(options: ConnectionRequest = {}) {
+  editorMounted.value = true
+  request.value = options
+}
 const verifying = ref(false)
 const verification = shallowRef<{ name: string; address: string; profile: string; workspaceId: string; report: NonNullable<ReturnType<typeof recordDirectRead>> }>()
 function reviewRead(app: ConnectionInventoryApp | undefined, item: Item) {
@@ -117,98 +128,39 @@ async function confirmRead() {
   try {
     await $fetch(`/api/workspaces/${read.workspaceId}/inventory`, { method: "POST", body: { ...read.report, profile: read.profile } })
     toast.add({ title: "Direct read verified" })
-  } catch {
-    toast.add({ title: "Couldn’t record the direct read", description: "Refresh the connection and try again after checking the read.", color: "error" })
+  } catch (error) {
+    toast.add({ title: "Couldn’t record the direct read", description: problemText(error), color: "error" })
   } finally {
     verifying.value = false
     savingRead.value = false
     emit("refresh")
   }
 }
-async function save(entry: { id?: string; version?: number; name: string; url: string; source?: string }) {
-  busy.value = entry.id ?? entry.url
-  try {
-    await $fetch<Item>(`/api/workspaces/${props.workspace.id}/items`, {
-      method: "POST",
-      body: { ...(entry.id ? { id: entry.id, version: entry.version } : {}), kind: "connection", name: entry.name, body: entry.url, source: entry.source },
-    })
-    toast.add({ title: `${entry.id ? "Updated" : "Added"} ${entry.name}`, description: "Copy the configuration into your agent to use it." })
-    emit("refresh")
-    return true
-  } catch (error: unknown) {
-    const conflict = (error as { statusCode?: number }).statusCode === 409
-    toast.add({ title: conflict ? "Someone changed this connection" : `Couldn't save ${entry.name}`, description: "Try again in a moment.", color: "error" })
-    if (conflict) emit("refresh")
-    return false
-  } finally {
-    busy.value = null
-  }
-}
-async function remove(item: Item) {
-  busy.value = item.id
-  try {
-    await $fetch(`/api/workspaces/${props.workspace.id}/items/${item.id}`, { method: "DELETE" })
-    form.open = false
-    toast.add({ title: `Removed ${item.name}` })
-    emit("refresh")
-  } catch {
-    toast.add({ title: `Couldn't remove ${item.name}`, color: "error" })
-  } finally {
-    busy.value = null
-  }
-}
-
 function configCopied(items: Item[]) {
   toast.add({ title: "Configuration copied", description: items.some(item => isLandingfolioMcp(item.body))
     ? "Replace YOUR_LANDINGFOLIO_TOKEN with your dashboard token in your MCP client's settings."
     : "Paste it into your MCP client's settings." })
 }
 
-const form = reactive({ open: false, name: "", url: "", removing: false })
-const selectedItem = shallowRef<Item>()
-const selectedApp = shallowRef<CatalogApp>()
-const advanced = ref(false)
-const directApp = computed(() => selectedApp.value?.url)
-const fromInventory = computed(() => props.inventory?.some(app => app.slug === selectedApp.value?.id))
-const executorApp = computed(() => directApp.value ? "" : selectedApp.value?.name)
-const urlError = computed(() => {
-  if (!form.url) return ""
-  try {
-    const url = new URL(form.url)
-    const error = connectionUrlError(url)
-    if (error) return error
-    if (executorApp.value && (url.pathname !== "/mcp" || [...url.searchParams.keys()].some(key => key !== "connection" && key !== "elicitation_mode"))) {
-      return "Choose Copy MCP URL on your connection in Executor."
-    }
-    return ""
-  } catch {
-    return "Enter the full address, starting with https://"
-  }
-})
-function edit({ item, app, removing = false }: { item?: Item; app?: CatalogApp; removing?: boolean } = {}) {
-  advanced.value = false
-  selectedItem.value = item
-  selectedApp.value = app
-  form.name = item?.name ?? app?.name ?? ""
-  form.url = item?.body ?? app?.url ?? ""
-  if (!item && !app) {
-    if (/^https?:\/\//i.test(term.value)) form.url = term.value
-    else form.name = term.value
-  }
-  form.removing = removing
-  form.open = true
+const picker = useTemplateRef("picker")
+const pickerMounted = ref(false)
+function browseApps() {
+  pickerMounted.value = true
+  picker.value?.open()
 }
-defineExpose({ edit })
+// The first request loads the picker, which opens once it is in the page.
+watch(picker, loaded => loaded?.open())
+defineExpose({ browseApps })
 onMounted(() => {
   const item = connections.value.find(item => item.id === props.itemId)
   if (item) edit({ item })
 })
-const linkedApp = computed(() => linkedConnection(props.linkedAppId, props.rows, catalogIndex.value ?? props.catalog))
+const linkedApp = computed(() => linkedConnection(props.linkedAppId, rows.value, catalogIndex.value ?? props.catalog))
 const linkedAppReady = computed(() => !!linkedApp.value && (props.catalogStatus === "success" || !!linkedApp.value.app))
 watch([() => props.linkedAppId, linkedAppReady], ([id, ready]) => {
   if (id === undefined) return
   if (props.itemId !== undefined) return
-  form.open = false
+  request.value = undefined
   selectedId.value = undefined
   if (!ready) return
   const target = linkedApp.value
@@ -221,14 +173,6 @@ watch(() => props.request, request => {
   else query.value = request.apps
   emit("handled")
 }, { immediate: true })
-async function submit() {
-  if (!form.name.trim() || !form.url || urlError.value) return
-  const source = selectedItem.value?.source ?? connectionSetupSource(selectedApp.value, props.inventory)
-  if (await save({ id: selectedItem.value?.id, version: selectedItem.value?.version, source, name: form.name.trim(), url: form.url.trim() })) {
-    form.open = false
-    query.value = ""
-  }
-}
 function addToClaude(item: Item) {
   const address = item.body.trim()
   if (window.confirm(`Share this connection address with Claude to set up a connector?\n\n${address}`))
@@ -247,11 +191,11 @@ const actions = (item: Item) => [
   <div class="explorer">
     <aside class="explorer-list" :class="selected && 'max-lg:hidden'" aria-label="Connection list">
       <div class="explorer-bar">
-        <NuxtLink :to="'/plugins?workspace=' + encodeURIComponent(workspace.id)" class="truncate text-muted hover:underline">Plugins</NuxtLink>
+        <NuxtLink :to="'/plugins?workspace=' + encodeURIComponent(workspace.id)" class="truncate text-muted hover:underline">Library</NuxtLink>
         <span aria-hidden="true" class="text-dimmed max-lg:hidden">/</span>
         <h1 tabindex="-1" class="font-semibold">Connections</h1>
-        <UiTooltip v-slot="{ trigger }" v-if="rows.length || term" text="Add custom connection">
-          <UiButton v-bind="trigger" class="ml-auto shrink-0" icon="i-lucide-plus" size="sm" variant="outline" aria-label="Add custom connection" @click="edit()" />
+        <UiTooltip v-slot="{ trigger }" v-if="rows.length || term" text="Add connection">
+          <UiButton v-bind="trigger" class="ml-auto shrink-0" icon="i-lucide-plus" size="sm" variant="outline" aria-label="Add connection" @click="browseApps" />
         </UiTooltip>
       </div>
       <div v-if="term" class="my-2 flex items-center gap-1 text-sm text-muted lg:mx-2">
@@ -294,7 +238,7 @@ const actions = (item: Item) => [
         <UiIcon name="i-mingcute-plugin-2-line" class="text-2xl text-action" />
         <h2 class="text-lg font-semibold">No connections yet</h2>
         <div class="flex flex-wrap gap-2">
-          <UiButton icon="i-lucide-search" label="Search apps" aria-haspopup="dialog" @click="emit('search', $event)" />
+          <UiButton icon="i-lucide-search" label="Search apps" aria-haspopup="dialog" @click="browseApps" />
           <UiButton variant="ghost" label="Add custom connection" @click="edit()" />
         </div>
       </div>
@@ -340,9 +284,9 @@ const actions = (item: Item) => [
             </div>
             <UiCopyButton size="sm" variant="outline" label="Copy MCP configuration" :value="connectionConfig([item])" @copy="configCopied([item])" />
             <UiButton v-if="canRecordDirectRead(selected.app, item)" size="sm" variant="outline" label="Record verified read" @click="reviewRead(selected.app, item)" />
-            <UiDropdownMenu v-slot="{ trigger }" :items="actions(item)" :content="{ align: 'end' }">
-              <UiButton v-bind="trigger" variant="ghost" icon="i-lucide-ellipsis" :loading="busy === item.id" :aria-label="`Options for ${item.name}`" />
-            </UiDropdownMenu>
+            <UiDeferredMenu v-slot="{ trigger }" :items="actions(item)" :content="{ align: 'end' }">
+              <UiButton v-bind="trigger" variant="ghost" icon="i-lucide-ellipsis" :loading="editor?.busy === item.id" :aria-label="`Options for ${item.name}`" />
+            </UiDeferredMenu>
           </div>
         </div>
         <div v-if="!selected && !term && connections.length" class="flex flex-wrap items-center justify-between gap-2">
@@ -354,7 +298,7 @@ const actions = (item: Item) => [
         </div>
       </section>
 
-      <UiModal v-model:open="verifying" title="Record a verified direct read" description="Only confirm after a read-only task succeeds through this connection, without Executor.">
+      <LazyUiModal v-if="verifying" v-model:open="verifying" title="Record a verified direct read" description="Only confirm after a read-only task succeeds through this connection, without Executor.">
         <template #body>
           <div v-if="verification" class="space-y-2 text-sm">
             <p><strong>{{ verification.name }}</strong> · {{ verification.address }}</p>
@@ -365,7 +309,7 @@ const actions = (item: Item) => [
           <UiButton variant="ghost" label="Cancel" @click="verifying = false" />
           <UiButton label="Confirm successful read" :loading="savingRead" @click="confirmRead" />
         </template>
-      </UiModal>
+      </LazyUiModal>
 
       <section v-if="!term && !selected" class="flex flex-col gap-3 border-t border-default pt-4 text-sm">
         <details @toggle="moreSetupOpen = ($event.target as HTMLDetailsElement).open">
@@ -431,83 +375,9 @@ const actions = (item: Item) => [
       </section>
     </div>
 
-    <UiModal
-      v-model:open="form.open"
-      :fallback-focus="() => panel"
-      :title="form.removing ? `Remove ${form.name}?` : selectedItem ? `Edit ${selectedItem.name}` : selectedApp ? `Add ${selectedApp.name}` : 'Add custom connection'"
-      :description="form.removing ? `This removes the connection from ${workspace.name} and its paired computers.` : 'Each computer signs in separately. Everyplace syncs the connection address.'"
-    >
-      <template v-if="!form.removing" #body>
-        <form id="everyplace-connection" class="flex flex-col gap-4" @submit.prevent="submit">
-          <ol v-if="executorApp" class="list-decimal space-y-2 pl-5 text-sm text-muted">
-            <li>
-              Open <a href="https://app.executor.sh/login" target="_blank" rel="noreferrer" class="text-default underline">Executor</a>
-              and go to Apps → Add app → Browse app catalog. Add {{ executorApp }} and connect your account if needed.
-            </li>
-            <li>
-              Go to Connections → New connection. Select {{ executorApp }}, choose the tools to allow and create the
-              <a href="https://executor.sh/docs/mcp/scoped-connections" target="_blank" rel="noreferrer" class="text-default underline">scoped connection</a>.
-            </li>
-            <li>Choose Copy MCP URL from the connection menu and paste the HTTPS address below.</li>
-          </ol>
-          <p v-if="directApp" class="text-sm text-muted">
-            Add <strong class="text-default">{{ host(form.url) }}</strong> to {{ workspace.name }}.
-            <template v-if="fromInventory">Check that this suggested address belongs to your app. Custom apps can share a catalog name.</template>
-            <template v-if="form.url === SUPERX_MCP">
-              Set the API key in your agent. If you use Add to Claude, keep the public address and choose API key → Authorization: Bearer in Claude. Never put the key in the connection address.
-            </template>
-            <template v-else-if="!isLandingfolioMcp(form.url)">Sign in when your agent first connects.</template>
-          </p>
-          <p v-if="isLandingfolioMcp(form.url)" class="text-sm text-muted">
-            Get your token from the <a href="https://www.landingfolio.com/mcp" target="_blank" rel="noreferrer" class="text-default underline">Landingfolio dashboard</a>.
-            In your MCP client's settings, send it as <code>Authorization: Bearer &lt;token&gt;</code>.
-            Keep the token out of the server address and the synced profile.
-          </p>
-          <button v-if="directApp" type="button" class="self-start text-sm underline" :aria-expanded="advanced" :disabled="!!urlError || !form.name.trim() || !form.url" @click="advanced = !advanced">
-            {{ advanced ? "Hide settings" : "Advanced settings" }}
-          </button>
-          <template v-if="!directApp || advanced">
-            <div class="flex flex-col gap-1.5">
-              <label for="connection-name" class="text-sm font-medium">Name</label>
-              <UiInput id="connection-name" v-model="form.name" placeholder="Documentation" :autofocus="!executorApp && !directApp" />
-            </div>
-            <div class="flex flex-col gap-1.5">
-              <label for="connection-url" class="text-sm font-medium">Connection address</label>
-              <UiInput
-                id="connection-url"
-                v-model="form.url"
-                :autofocus="!!executorApp"
-                type="url"
-                inputmode="url"
-                :placeholder="executorApp ? 'Paste your Executor MCP URL' : 'https://mcp.example.com/mcp'"
-                :aria-invalid="!!urlError"
-                aria-describedby="connection-hint"
-              />
-              <p v-if="urlError" id="connection-hint" role="alert" class="flex items-center gap-1 text-xs text-error">
-                <UiIcon name="i-lucide-alert-circle" />{{ urlError }}
-              </p>
-              <p v-else id="connection-hint" class="text-xs text-muted">Every paired computer gets this URL. Leave out tokens and passwords.</p>
-            </div>
-          </template>
-        </form>
-      </template>
-      <template #footer>
-        <div class="flex w-full flex-wrap items-center justify-end gap-2">
-          <div v-if="!directApp" class="mr-auto">
-            <CopyPrompt :action="form.removing ? 'remove' : 'connection'" :workspace="workspace" :item="selectedItem" :app-id="selectedApp?.id" />
-          </div>
-          <UiButton variant="ghost" label="Cancel" @click="form.open = false" />
-          <UiButton v-if="form.removing && selectedItem" color="error" label="Remove" :loading="!!busy" @click="remove(selectedItem)" />
-          <UiButton
-            v-else
-            type="submit"
-            form="everyplace-connection"
-            :label="selectedItem ? 'Save' : 'Add connection'"
-            :disabled="!form.name.trim() || !form.url || !!urlError"
-            :loading="!!busy"
-          />
-        </div>
-      </template>
-    </UiModal>
+    <AddConnections v-if="pickerMounted" ref="picker" :term="term" :workspace="workspace" :inventory="inventory" :rows="rows" :catalog="catalog" :catalog-status="catalogStatus"
+      @load-catalog="emit('loadCatalog')" @refresh="query = ''; emit('refresh')" />
+    <ConnectionEditor v-if="editorMounted" ref="editor" :request="request" :workspace="workspace" :inventory="inventory" :term="term" :panel="panel"
+      @refresh="emit('refresh')" @saved="query = ''" />
   </div>
 </template>

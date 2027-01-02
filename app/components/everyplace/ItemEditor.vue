@@ -1,17 +1,17 @@
 <script setup lang="ts">
-import { defineAsyncComponent } from "vue"
+import { defineAsyncComponent, effectScope, type EffectScope, type Ref } from "vue"
 import CopyPrompt from "./CopyPrompt.vue"
 // Edits one skill, instruction or script and publishes it to every computer in the profile. Skills and instructions
 // open in the visual editor, with Markdown one click away; scripts are code. An item without an id is a new draft.
-import { useEventListener, useTimeAgo } from "@vueuse/core"
 import { DocumentEditor, DocumentHeaderRow } from "vite-hub/ui"
+import { formatTimeAgo, useEventListener } from "@vueuse/core"
 import InlineEdit from "../ui/InlineEdit.vue"
-import { SKILL_NAME } from "../../../shared/item-rules"
-import { FRONT } from "../../../shared/skill-fields"
-import { editorFields, withField } from "../../../shared/skill-fields-write"
+import { FILE_NAME, SKILL_NAME } from "../../../shared/item-rules"
+import { FRONT, skillFields } from "../../../shared/skill-fields"
 import type { Item, WorkspaceDetail } from "../../../shared/workspace"
 import ChatSetup from "./ChatSetup.vue"
 import BlockEditor from "./BlockEditor.vue"
+import LoadError from "./LoadError.vue"
 import MachineStatus from "./MachineStatus.vue"
 import SkillGitHub from "./SkillGitHub.vue"
 import PluginTargets from "./PluginTargets.vue"
@@ -19,7 +19,7 @@ import PluginTargets from "./PluginTargets.vue"
 const SkillSharing = defineAsyncComponent(() => import("./SkillSharing.vue"))
 const HistoryList = defineAsyncComponent(() => import("./HistoryList.vue"))
 
-const props = defineProps<{ item: Item; workspace: WorkspaceDetail; updateVersion?: number }>()
+const props = defineProps<{ item: Item; workspace: WorkspaceDetail; updateVersion?: number; loading?: boolean; error?: string | null }>()
 const historyOpen = ref(false)
 const sharing = useTemplateRef<InstanceType<typeof SkillSharing>>("sharing")
 const sharingOpen = ref(false)
@@ -28,36 +28,82 @@ function openSharing() {
   sharingMounted.value = true
   sharingOpen.value = true
 }
-const emit = defineEmits<{ saved: [item: Item]; deleted: []; refresh: []; close: [] }>()
+const emit = defineEmits<{ saved: [item: Item]; deleted: []; refresh: []; close: []; retry: [] }>()
 const setup = ref<InstanceType<typeof ChatSetup>>()
 const nameEditor = ref<InstanceType<typeof InlineEdit>>()
 const toast = useToast()
 
-const draft = ref(props.item.body)
-const name = ref(props.item.name)
-const typedName = ref<string>()
-const namePending = computed(() => typedName.value !== undefined && typedName.value !== name.value)
 const base = shallowRef(props.item)
 const isNew = computed(() => !props.item.id)
-const dirty = computed(() => isNew.value || draft.value !== base.value.body || name.value !== base.value.name)
+const bodyUnavailable = computed(() => Boolean(base.value.bodyDeferred) && !isNew.value)
+const bodyWaiting = computed(() => Boolean(bodyUnavailable.value && (props.loading || !props.error)))
+const draft = ref(props.item.bodyDeferred ? "" : props.item.body)
+const name = ref(props.item.name)
+const typedName = ref<string>()
+const pendingDescription = ref<string | null>(null)
+let descriptionEpoch = 0
+let writerPromise: Promise<typeof import("../../../shared/skill-fields-write")> | undefined
+let loadedWithField: typeof import("../../../shared/skill-fields-write").withField | undefined
+function loadSkillFieldsWrite() {
+  if (import.meta.server) return Promise.reject(new Error("Skill editing runs in the browser."))
+  writerPromise ??= import("../../../shared/skill-fields-write").then(mod => {
+    loadedWithField = mod.withField
+    return mod
+  }, (error) => {
+    writerPromise = undefined
+    throw error
+  })
+  return writerPromise
+}
+function applyPendingDescription(withField: typeof import("../../../shared/skill-fields-write").withField) {
+  if (pendingDescription.value === null) return
+  const value = pendingDescription.value
+  pendingDescription.value = null
+  draft.value = withField(draft.value, "description", value)
+}
+const namePending = computed(() => typedName.value !== undefined && typedName.value !== name.value)
+const dirty = computed(() => isNew.value || (!bodyUnavailable.value && draft.value !== base.value.body) || name.value !== base.value.name || pendingDescription.value !== null)
 const outdated = computed(() => base.value.version < props.item.version)
 watch(
   () => props.item,
   item => {
-    if (dirty.value || namePending.value || (!item.shared && item.version <= base.value.version)) return
-    draft.value = item.body
+    const hydratedSameOrNewer = Boolean(base.value.bodyDeferred) && !item.bodyDeferred && item.id === base.value.id && item.version >= base.value.version
+    if (hydratedSameOrNewer && !dirty.value && !namePending.value) {
+      base.value = item
+      draft.value = item.body
+      name.value = item.name
+      return
+    }
+    if (dirty.value || namePending.value) return
+    if (!item.bodyDeferred && base.value.files === undefined && item.files !== undefined && item.id === base.value.id && item.version === base.value.version) {
+      base.value = item
+      return
+    }
+    if (!item.shared && item.version <= base.value.version) return
+    draft.value = item.bodyDeferred ? "" : item.body
     name.value = item.name
     base.value = item
   },
 )
 
 const isSkill = computed(() => props.item.kind === "skill")
-const fields = computed(() => editorFields(draft.value))
-const missingFields = computed(() => isSkill.value && !props.item.shared && (!fields.value.name || !fields.value.description.trim()))
+const fields = computed(() => skillFields(bodyUnavailable.value ? props.item.body : draft.value))
 const description = computed({
-  get: () => fields.value.description,
-  set: (value) => (draft.value = withField(draft.value, "description", value)),
+  get: () => pendingDescription.value ?? fields.value.description,
+  set: (value) => {
+    if (loadedWithField) {
+      pendingDescription.value = null
+      draft.value = loadedWithField(draft.value, "description", value)
+      return
+    }
+    pendingDescription.value = value
+    const epoch = ++descriptionEpoch
+    void loadSkillFieldsWrite().then(({ withField }) => {
+      if (epoch === descriptionEpoch) applyPendingDescription(withField)
+    }).catch(() => {})
+  },
 })
+const missingFields = computed(() => isSkill.value && !props.item.shared && (!fields.value.name || !description.value.trim()))
 const content = computed({
   get: () => (isSkill.value ? draft.value.replace(FRONT, "").replace(/^\n+/, "") : draft.value),
   set: (value) => {
@@ -69,6 +115,7 @@ const content = computed({
 function checkName(value: string) {
   if (!value.trim()) return "Give it a name"
   if (isSkill.value && !SKILL_NAME.test(value)) return "Use lowercase words joined by dashes, like meeting-notes"
+  if (!isSkill.value && (!FILE_NAME.test(value) || value.includes(".."))) return "Use letters, digits, dots, dashes and underscores"
   const taken = props.workspace.items.some(
     (other) => other.kind === props.item.kind && other.name === value && other.id !== props.item.id,
   )
@@ -101,29 +148,52 @@ let timer: ReturnType<typeof setTimeout>
 function publish(nextName = name.value) {
   clearTimeout(timer)
   if (publishing.value) return publishing.value
-  if ((!dirty.value && nextName === base.value.name) || checkName(nextName) || outdated.value) return Promise.resolve(false)
+  if (bodyUnavailable.value || (!dirty.value && nextName === base.value.name) || checkName(nextName) || outdated.value) return Promise.resolve(false)
   publishing.value = save(nextName).finally(() => { publishing.value = undefined })
   return publishing.value
 }
 async function publishFromFooter() {
+  if (bodyUnavailable.value) return
   if (nameEditor.value && !await nameEditor.value.commit()) return
   if (!namePending.value && dirty.value) await publish()
 }
 async function save(submittedName: string) {
+  if (base.value.bodyDeferred && !isNew.value) return false
   failed.value = false
   failure.value = ""
-  const submitted = draft.value
-  const rename = submittedName !== base.value.name
-  const body = isSkill.value && !props.item.managed && (rename || !automatic.value) ? withField(submitted, "name", submittedName) : submitted
   try {
+    if (pendingDescription.value !== null) {
+      const { withField } = await loadSkillFieldsWrite()
+      applyPendingDescription(withField)
+    }
+    const submitted = draft.value
+    const rename = submittedName !== base.value.name
+    const needsWrite = isSkill.value && !props.item.managed && (rename || !automatic.value)
+    const body = needsWrite ? (await loadSkillFieldsWrite()).withField(submitted, "name", submittedName) : submitted
     if (props.item.managed) {
       const current = base.value
       const nextName = current.name
+      let files = current.files ?? (props.item.version === current.version ? props.item.files : undefined)
+      if (files === undefined && current.filePaths?.length) {
+        let fetched: Item
+        try {
+          fetched = await $fetch<Item>(`/api/workspaces/${props.workspace.id}/items/${current.id}`)
+        } catch {
+          throw { statusCode: 503, data: { message: "Couldn't load the skill's supporting files before publishing. Try again." } }
+        }
+        if (fetched.version !== current.version) {
+          throw { statusCode: 409 }
+        }
+        if (!fetched.files || current.filePaths.some(path => !Object.hasOwn(fetched.files!, path))) {
+          throw { statusCode: 503, data: { message: "Couldn't verify the skill's supporting files before publishing. Try again." } }
+        }
+        files = fetched.files
+      }
       await $fetch(`/api/workspaces/${props.workspace.id}/skills`, {
         method: "POST",
-        body: { action: "publish", itemId: current.id, version: current.version, name: nextName, body, files: current.files ?? {} },
+        body: { action: "publish", itemId: current.id, version: current.version, name: nextName, body, files: files ?? {} },
       })
-      base.value = { ...current, name: nextName, body, version: current.version + 1 }
+      base.value = { ...current, ...(files !== undefined && { files }), name: nextName, body, version: current.version + 1 }
       if (draft.value === submitted) draft.value = body
       reviewing.value = false
       toast.add({ title: `Published ${nextName} v${base.value.version}`, description: "People following this skill receive the new version." })
@@ -142,8 +212,8 @@ async function save(submittedName: string) {
     })
     base.value = saved
     if (draft.value === submitted) draft.value = saved.body
-    else if (rename && isSkill.value && fields.value.name === editorFields(submitted).name) {
-      draft.value = withField(draft.value, "name", saved.name)
+    else if (rename && isSkill.value && fields.value.name === skillFields(submitted).name) {
+      draft.value = (await loadSkillFieldsWrite()).withField(draft.value, "name", saved.name)
     }
     if (!automatic.value) toast.add({ title: `Published ${saved.name}`, description: "Computers pick it up on their next sync." })
     reviewing.value = false
@@ -151,18 +221,21 @@ async function save(submittedName: string) {
     return true
   } catch (error: unknown) {
     failed.value = true
-    const { statusCode: status, data } = error as { statusCode?: number; data?: { message?: string } }
-    failure.value = status === 409 ? "Someone published a newer version" : "Couldn't publish"
+    const { statusCode: status, data } = error as { statusCode?: number; data?: { message?: string; data?: { current?: Item } } }
+    // Every other 409, such as a name in use, says in its message what to change.
+    const outrun = status === 409 && (!data?.message || !!data.data?.current)
+    failure.value = outrun ? "Someone published a newer version" : "Couldn't publish"
     toast.add(
-      status === 409
+      outrun
         ? { title: failure.value, description: "Copy your edits before loading the new version.", color: "warning" }
-        : { title: failure.value, description: (props.item.managed && data?.message) || "Your edits are still here. Try again in a moment.", color: "error" },
+        : { title: failure.value, description: ((props.item.managed || status === 409) && data?.message) || "Your edits are still here. Try again in a moment.", color: "error" },
     )
     if (status === 409) emit("refresh")
     return false
   }
 }
 async function saveName(value: string) {
+  if (bodyUnavailable.value) throw new Error("Content is still loading")
   if (!automatic.value) return acceptName(value)
   savingName = publishName(value).finally(() => { savingName = undefined })
   if (!await savingName) throw new Error(outdated.value ? "A newer version is available" : failure.value || "Couldn't publish")
@@ -173,9 +246,9 @@ async function publishName(value: string) {
   acceptName(value)
   return true
 }
-watch([draft, publishing, automatic], () => {
+watch([draft, pendingDescription, publishing, automatic, bodyUnavailable], () => {
   clearTimeout(timer)
-  if (automatic.value && !publishing.value && dirty.value && !failed.value && !outdated.value && !nameError.value) {
+  if (automatic.value && !bodyUnavailable.value && !publishing.value && dirty.value && !failed.value && !outdated.value && !nameError.value) {
     timer = setTimeout(publish, 500)
   }
 })
@@ -199,14 +272,17 @@ onMounted(() => {
   })
 })
 onBeforeUnmount(() => {
+  descriptionEpoch++
   clearTimeout(timer)
   unregister?.()
 })
 function discard() {
+  descriptionEpoch++
+  pendingDescription.value = null
   nameEditor.value?.cancel()
   if (isNew.value) return emit("close")
   if (outdated.value) base.value = props.item
-  draft.value = base.value.body
+  draft.value = base.value.bodyDeferred ? "" : base.value.body
   name.value = base.value.name
   reviewing.value = false
   failed.value = false
@@ -221,8 +297,8 @@ async function remove() {
     confirmDelete.value = false
     toast.add({ title: `Removed ${props.item.name}`, description: "Computers remove it on their next sync." })
     emit("deleted")
-  } catch {
-    toast.add({ title: "Couldn't remove it", description: "Try again in a moment.", color: "error" })
+  } catch (error) {
+    toast.add({ title: "Couldn't remove it", description: problemText(error), color: "error" })
   } finally {
     deleting.value = false
   }
@@ -241,6 +317,11 @@ const upstream = ref<{ body: string } | null>(null)
 const upstreamState = ref<"idle" | "checking" | "same" | "changed" | "missing" | "failed">("idle")
 const upstreamError = ref("")
 async function checkSource() {
+  if (bodyUnavailable.value || props.item.bodyDeferred) {
+    upstreamError.value = "Skill content is still loading. Try again in a moment."
+    upstreamState.value = "failed"
+    return
+  }
   upstreamState.value = "checking"
   let importer: typeof import("../../utils/skill-import") | undefined
   try {
@@ -255,13 +336,37 @@ async function checkSource() {
   }
 }
 function takeUpstream(body: string) {
+  descriptionEpoch++
+  pendingDescription.value = null
   reviewing.value = true
   draft.value = body
   tab.value = "edit"
   mode.value = "source"
 }
 
-const updated = useTimeAgo(() => props.item.updatedAt)
+const sourceClock = shallowRef<{ now: Ref<Date> } | null>(null)
+let sourceClockScope: EffectScope | null = null
+function stopSourceClock() {
+  sourceClockScope?.stop()
+  sourceClockScope = null
+  sourceClock.value = null
+}
+watch(() => tab.value === "source" && !isNew.value, (active) => {
+  if (!active) {
+    stopSourceClock()
+    return
+  }
+  if (sourceClockScope || typeof useClock !== "function") return
+  sourceClockScope = effectScope()
+  const clockNow = sourceClockScope.run(() => useClock(15_000))
+  sourceClock.value = clockNow ? { now: clockNow } : null
+}, { immediate: true })
+onBeforeUnmount(stopSourceClock)
+
+const updated = computed(() => {
+  if (tab.value !== "source" || isNew.value || typeof formatTimeAgo !== "function") return ""
+  return formatTimeAgo(new Date(props.item.updatedAt), {}, sourceClock.value?.now.value ?? new Date())
+})
 const current = computed(() => props.workspace.machines.filter((m) => m.revision >= props.workspace.revision).length)
 const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions", script: "script", connection: "connection" })[props.item.kind])
 </script>
@@ -276,7 +381,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
     <DocumentEditor
       v-model="draft"
       :mode="item.kind === 'script' ? 'source' : mode"
-      :source-toggle="tab === 'edit' && item.kind !== 'script' && !item.shared"
+      :source-toggle="!bodyUnavailable && tab === 'edit' && item.kind !== 'script' && !item.shared"
       :source-label="item.kind === 'script' ? 'Script' : 'Markdown'"
       class="pt-4 [&>[data-slot=document-editor-body]]:min-h-80"
       @update:mode="mode = $event"
@@ -301,7 +406,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
               :model-value="name"
               :save="saveName"
               :validate="checkName"
-              :readonly="item.managed || item.shared || (isSkill && !fields.editable.name)"
+              :readonly="bodyUnavailable || item.managed || item.shared || (isSkill && !fields.editable.name)"
               class="text-xl font-semibold"
               :class="isSkill && 'font-mono text-lg'"
               :placeholder="isSkill ? 'skill-name' : 'Name'"
@@ -315,12 +420,12 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
       <template #actions>
         <SkillGitHub
           v-if="automatic && base.source.startsWith('github:')" :key="base.id + base.version"
-          :item="base" :workspace-id="workspace.id" :disabled="dirty || !!publishing || outdated"
+          :item="base" :workspace-id="workspace.id" :disabled="bodyUnavailable || dirty || !!publishing || outdated"
           @pull="takeUpstream"
         />
         <template v-if="isSkill && !isNew">
           <UiButton
-            size="sm" variant="outline" :disabled="dirty || !!publishing || !!sharing?.pending"
+            size="sm" variant="outline" :disabled="bodyUnavailable || dirty || !!publishing || !!sharing?.pending"
             :icon="item.shared ? 'i-lucide-history' : 'i-lucide-user-plus'" :label="item.shared ? 'Versions' : 'Share'"
             @click="openSharing"
           />
@@ -337,17 +442,18 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
             class="rounded-full"
             size="sm"
             :label="failed ? 'Retry save' : isNew ? 'Publish' : 'Publish changes'"
-            :disabled="(!dirty && !namePending) || outdated"
+            :disabled="bodyUnavailable || (!dirty && !namePending) || outdated"
             :loading="!!publishing"
             @click="publishFromFooter"
           />
         </template>
       </template>
-      <template v-if="isSkill && !item.shared && tab === 'edit' && mode === 'rich'" #properties>
+      <template v-if="!bodyUnavailable && isSkill && !item.shared && tab === 'edit' && mode === 'rich'" #properties>
         <DocumentHeaderRow label="When to use it" :control="`desc-${item.id || 'new'}`" wide>
           <UiTextarea
             :id="`desc-${item.id || 'new'}`"
             v-model="description"
+            @focus="void loadSkillFieldsWrite().catch(() => {})"
             :rows="2"
             class="w-full"
             :disabled="!fields.editable.description"
@@ -362,8 +468,10 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
           </button>
         </div>
       </template>
-      <template v-if="tab !== 'edit' || item.shared" #body>
-        <div v-if="tab === 'edit'" class="space-y-4">
+      <template v-if="bodyUnavailable || tab !== 'edit' || item.shared" #body>
+        <p v-if="tab === 'edit' && bodyWaiting" role="status" class="py-4 text-sm text-muted">Loading {{ kindLabel }}…</p>
+        <LoadError v-else-if="tab === 'edit' && bodyUnavailable" :description="props.error ?? undefined" :title="`Couldn't load ${kindLabel}`" label="Retry" @retry="emit('retry')" />
+        <div v-else-if="tab === 'edit'" class="space-y-4">
           <p class="text-sm text-muted">{{ organization ? `Shared by ${organization}.` : "Shared with you." }} Choose Computers to install this skill.</p>
           <p v-if="updateVersion" class="text-sm text-success">v{{ updateVersion }} available. Open Versions to review the files.</p>
           <pre class="rounded-lg bg-muted p-4 text-sm whitespace-pre-wrap wrap-anywhere">{{ item.body }}</pre>
@@ -393,7 +501,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
                 class="rounded-full"
                 size="sm"
                 label="Review in editor"
-                :disabled="dirty || !!publishing"
+                :disabled="bodyUnavailable || dirty || !!publishing"
                 @click="upstream && takeUpstream(upstream.body)"
               />
               <UiButton
@@ -419,7 +527,9 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
               <h2 class="text-lg font-semibold">SKILL.md</h2>
               <UiButton v-if="!item.shared" icon="i-lucide-pencil" size="sm" label="Edit" variant="outline" @click="tab = 'edit'" />
             </div>
-            <pre class="max-h-80 overflow-auto rounded-lg bg-muted p-4 text-sm whitespace-pre-wrap wrap-anywhere">{{ item.body }}</pre>
+            <p v-if="bodyWaiting" role="status" class="py-4 text-sm text-muted">Loading SKILL.md…</p>
+            <LoadError v-else-if="bodyUnavailable" :description="props.error ?? undefined" title="SKILL.md unavailable" label="Retry" @retry="emit('retry')" />
+            <pre v-else class="max-h-80 overflow-auto rounded-lg bg-muted p-4 text-sm whitespace-pre-wrap wrap-anywhere">{{ item.body }}</pre>
           </section>
         </template>
         <div v-else class="flex flex-col gap-4">
@@ -442,9 +552,9 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
           </template>
         </div>
       </template>
-      <BlockEditor v-model="content" />
+      <BlockEditor v-if="!bodyUnavailable" v-model="content" />
     </DocumentEditor>
-    <template v-if="tab === 'edit' && !item.shared">
+    <template v-if="!bodyUnavailable && tab === 'edit' && !item.shared">
       <p v-if="isSkill && (!fields.editable.name || !fields.editable.description)" class="mt-3 text-xs text-warning">
         Use Markdown to edit the YAML header.
       </p>
@@ -480,7 +590,8 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
       <HistoryList v-if="historyOpen" class="mt-3" :workspace="workspace" :filters="{ subject: `item:${item.id}` }" :limit="20" />
     </details>
 
-    <UiModal
+    <LazyUiModal
+      v-if="confirmDelete"
       v-model:open="confirmDelete"
       :title="`Remove ${item.name}?`"
       :description="item.shared
@@ -496,6 +607,6 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
           <UiButton class="rounded-full" color="error" label="Remove" :loading="deleting" @click="remove" />
         </div>
       </template>
-    </UiModal>
+    </LazyUiModal>
   </section>
 </template>

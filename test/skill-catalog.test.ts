@@ -1,12 +1,15 @@
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
+import type { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
 import { gunzipSync } from "node:zlib"
+import { eq } from "drizzle-orm"
+import { drizzle } from "drizzle-orm/node-sqlite"
 import { defineHandler } from "h3"
 import { user } from "../server/databases/default/auth.ts"
 import { publicSkills, skillReleases } from "../server/databases/default/everyplace.ts"
 import { createWorkspace } from "../server/utils/everyplace.ts"
-import { releaseMcp, serveCatalog } from "../server/utils/skill-catalog.ts"
+import { extractFrontmatterDescription, releaseMcp, serveCatalog } from "../server/utils/skill-catalog.ts"
 import { skillLibrary } from "../server/utils/skill-library.ts"
 import { testDb } from "./helpers.ts"
 
@@ -101,6 +104,72 @@ test("discovery ignores data left by an older worker that changes the public ver
   assert.equal(await digestOf(await read("agent-skills/notes.tar.gz")), first.skills[0].digest)
 })
 
+test("one file of a skill is served without reading the others", async () => {
+  const { db, library } = await setup()
+  const files: Record<string, string> = {
+    "a b.md": "Space", "ünï/x.json": "{}", "q'uote.txt": "\"", "deep/__x/y.md": "Deep", "dollar$.md": "$", "arr[0].md": "", "50%.md": "%",
+    ...Object.fromEntries(Array.from({ length: 50 }, (_, i) => [`references/n${i}.md`, `${i} ${"Read the notes. ".repeat(500)}`])),
+  }
+  const body = "---\nname: many\ndescription: Many\n---\nBody"
+  const { itemId } = await library.run({ action: "publish", name: "many", body, files })
+  await library.run({ action: "visibility", itemId, version: 1, public: true })
+
+  const sqlite = (db as typeof db & { $client: DatabaseSync }).$client
+  let bytes = 0
+  const logged = drizzle({ client: sqlite, logger: { logQuery(query, params) {
+    bytes += JSON.stringify(sqlite.prepare(query).all(...params as string[])).length
+  } } })
+  const read = async (path: string, init?: RequestInit) => {
+    bytes = 0
+    const response = (await serveCatalog(logged, new Request("https://example.test/.well-known/" + path, init)))!
+    return { status: response.status, headers: Object.fromEntries(response.headers), body: await response.text(), bytes }
+  }
+  const address = (path: string) => `many/${path.split("/").map(encodeURIComponent).join("/")}`
+  const stored = await db.select().from(publicSkills).where(eq(publicSkills.itemId, itemId))
+  const etag = `"${stored[0]!.discovery!.metadata.digest}"`
+  const served = async () => {
+    const answers: Record<string, Awaited<ReturnType<typeof read>>> = {}
+    for (const root of ["skills", "agent-skills"]) {
+      for (const [path, content] of Object.entries({ "SKILL.md": body, ...files })) {
+        const answer = answers[`${root} ${path}`] = await read(`${root}/${address(path)}`)
+        assert.deepEqual([answer.status, answer.headers.etag, answer.body], [200, etag, content], path)
+        assert.equal(answer.headers["cache-control"], "public, no-cache")
+      }
+      for (const path of ["missing.md", "references", "../many/SKILL.md", "%2e%2e%2fSKILL.md", "%E0%A4%A", "$.md"]) {
+        const answer = answers[`${root} ${path}`] = await read(`${root}/many/${path}`)
+        // An address with `..` is resolved before it arrives, so it names the file that it ends at.
+        const found = path === "../many/SKILL.md"
+        assert.deepEqual([answer.status, answer.headers.etag], found ? [200, etag] : [404, undefined], path)
+      }
+      const file = `${root}/${address("references/n7.md")}`
+      const head = answers[`${root} HEAD`] = await read(file, { method: "HEAD" })
+      assert.deepEqual([head.status, head.headers.etag, head.body], [200, etag, ""])
+      for (const [match, status] of [[etag, 304], ["*", 304], ['"other"', 200]] as const) {
+        const answer = answers[`${root} if ${match}`] = await read(file, { headers: { "if-none-match": match } })
+        assert.equal(answer.status, status, match)
+        if (match !== "*") assert.equal(answer.headers.etag, etag, match)
+      }
+    }
+    return answers
+  }
+  // Without a current record, `*` is answered with the tag of the file instead of the tag of the skill.
+  const withoutBytes = (answers: Awaited<ReturnType<typeof served>>) => Object.entries(answers)
+    .filter(([name]) => !name.endsWith("if *")).map(([name, { status, headers, body }]) => [name, status, headers, body])
+
+  const current = await served()
+  const one = current["skills references/n7.md"]!.bytes
+  assert.ok(one < 20_000, `one 8 KB file read ${one} bytes`)
+  assert.ok(current["skills SKILL.md"]!.bytes < 10_000)
+
+  // A skill that an older worker published has no current record, so its digest needs every file. The answers are the same.
+  for (const discovery of [null, { ...stored[0]!.discovery!, version: 99 }]) {
+    await db.update(publicSkills).set({ discovery }).where(eq(publicSkills.itemId, itemId))
+    const legacy = await served()
+    assert.deepEqual(withoutBytes(legacy), withoutBytes(current))
+    assert.ok(legacy["skills references/n7.md"]!.bytes > 20 * one)
+  }
+})
+
 test("a release serves its own files over MCP", async () => {
   const handler = defineHandler(releaseMcp({ ...folder, version: 3, files: { ...folder.files, "nested/a.md": "Nested" } }))
   async function rpc(method: string, params = {}) {
@@ -119,4 +188,11 @@ test("a release serves its own files over MCP", async () => {
   ])
   assert.equal((await rpc("resources/read", { uri: "skill://notes/nested/a.md" })).result.contents[0].text, "Nested")
   assert.equal((await rpc("resources/read", { uri: "skill://notes/missing.md" })).error.code, -32002)
+})
+
+test("extractFrontmatterDescription parses valid descriptions and rejects empty or non-string values", () => {
+  assert.equal(extractFrontmatterDescription(folder.body), "First")
+  assert.equal(extractFrontmatterDescription("---\nname: notes\ndescription: 123\n---\n"), null)
+  assert.equal(extractFrontmatterDescription("---\nname: notes\ndescription:   \n---\n"), null)
+  assert.equal(extractFrontmatterDescription("plain markdown"), null)
 })

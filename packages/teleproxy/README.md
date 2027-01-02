@@ -101,7 +101,7 @@ Sign-in runs the installed Codex CLI in an isolated home. Choose a unique, non-s
 
 For automatic renewal set `TELEPROXY_CODEX_CLIENT_ID` to the registered OAuth client ID that issued the grant. Without a matching client ID, sign in again when the session expires. Never run two refresh owners for the same grant.
 
-After a confirmed Codex cancellation, stop the pool and set `cancelledSubscriptionEndsAt` in the private `codex-*.json` account file to the provider’s access end time in ISO 8601 format (for example, `2030-01-15T00:00:00Z`). Restart the pool to prioritize that deadline. Remove the field if you renew. The `expired` field tracks OAuth token expiry only.
+After a confirmed Codex cancellation, stop the pool and set `cancelledSubscriptionEndsAt` in the private `codex-*.json` account file to the provider’s access end time in ISO 8601 format (for example, `2030-01-15T00:00:00Z`). Restart the pool to prioritize that deadline. At the deadline the pool stops assigning turns to that subscription. A started request can finish, but a pinned conversation needs a new session on an active subscription. Remove the field if you renew. The `expired` field tracks OAuth token expiry only.
 
 For a migration test, use `TELEPROXY_POOL_READ_ONLY=1` with an owner-only directory of existing `codex-*.json` subscription files. The process needs permission to create its control socket. It reads the current access grants once and disables refresh, logout, reset and automatic messages. Use a separate directory for new sign-ins. Before transferring ownership, stop the previous refresh owner and its weekly scheduler. After a successful refresh, only the updated records hold the current grants. Preserve them on rollback.
 
@@ -109,7 +109,7 @@ To run the installed archive as a user service, use `systemd/everyplace-teleprox
 
 ### Recover a Codex session after a usage limit
 
-The native pool recognizes `usage_limit_reached` in Responses errors, including errors inside an HTTP stream or WebSocket. The subscription waits until the provider's reset, or 15 minutes without a reset time. Other sessions pinned to a subscription that reported exhaustion or has an active zero-quota window receive the same limit signal. Teleproxy never resends a started turn. A generic 429, a permission denial or a broken connection cannot authorize a session move.
+The native pool recognizes `usage_limit_reached` in Responses errors, including errors inside an HTTP stream or WebSocket. The subscription waits until the provider's reset, or 15 minutes without a reset time. Other sessions pinned to a subscription that reported exhaustion or has an active zero-quota window receive the same limit signal. That signal carries the reset time only when no other subscription has quota, because clients such as T3 Code hold every new Codex session until then. Teleproxy never resends a started turn. A generic 429, a permission denial or a broken connection cannot authorize a session move.
 
 On the primary, a trusted runner can pipe one JSON line into `teleproxy-pilot recover-codex` with `TELEPROXY_POOL_DIR` set. Send the native Codex thread ID as `sessionId`, the terminal failure time in ISO 8601 as `failedAt`, and the requested `model`. Use a direct connection or a private tunnel to the native pool so it sees the Codex thread ID. Keep the control socket private.
 
@@ -283,13 +283,14 @@ On the computer that runs CLIProxyAPI itself, skip the tunnel: set `TELEPROXY_UP
    ```sh
    dir="$HOME/.local/share/everyplace/teleproxy/YOUR_COMMIT"
    mkdir -p "$dir" && cd "$dir" && tar xzf /path/to/teleproxy-pilot-offline.tgz
-   echo '{"private":true,"type":"module"}' > package.json
+   cp teleproxy-pilot/whoacted-*.tgz whoacted.tgz
+   echo '{"private":true,"type":"module","overrides":{"whoacted":"file:./whoacted.tgz"}}' > package.json
    npm install --offline --ignore-scripts --no-audit --no-fund \
      ./teleproxy-pilot/jose-*.tgz ./teleproxy-pilot/ai-protocols-0.0.0.tgz \
      ./teleproxy-pilot/everyplace-ai-recovery-0.0.0.tgz ./teleproxy-pilot/everyplace-teleproxy-0.0.0.tgz
    ```
 
-   Keep the `./` in front of the tarball paths. Without it, npm reads `teleproxy-pilot/...` as a GitHub repository.
+   Keep the `./` in front of the tarball paths. Without it, npm reads `teleproxy-pilot/...` as a GitHub repository. Teleproxy depends on `whoacted` by a URL, so the `overrides` line points npm at the copy in the archive. Without it the install fails with `ENOTCACHED`.
 
 2. Before starting the service, provision the CLIProxyAPI **inference key** on this computer. The SSH tunnel forwards the API port, not this file. For example, transfer a file containing only the key over a trusted channel, then install it privately:
 
@@ -414,4 +415,4 @@ scp teleproxy-pilot-offline.tgz host:/tmp/
 ssh host 'cd /tmp && tar xzf teleproxy-pilot-offline.tgz && sh teleproxy-pilot/run-smoke.sh'
 ```
 
-The archive contains tarballs for Teleproxy, `ai-protocols` and `jose`, plus `run-smoke.sh` and the systemd and launchd service templates. The smoke script installs the three tarballs offline into a temporary directory with its own npm cache, runs the tests and deletes the directory. The host needs Node.js 22.12 or newer and npm.
+The archive contains tarballs for Teleproxy, `ai-protocols`, `ai-recovery`, `jose` and `whoacted`, plus `run-smoke.sh` and the systemd and launchd service templates. The smoke script installs the tarballs offline into a temporary directory with its own npm cache, runs the tests and deletes the directory. The host needs Node.js 22.12 or newer and npm.

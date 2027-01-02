@@ -8,8 +8,7 @@ import type { ReadPreferenceSelection } from "../../../shared/read-preference.ts
 import type { TaskSchedule } from "../../../shared/schedule.ts"
 import type { McpFeedbackReport } from "@vite-hub/mcp"
 import type { LimitationRow } from "../../../cli/src/usage/limitations.mjs"
-import type { Row as WorkflowRow } from "@loadsheet/harnesses/workflows"
-import type { AgentFiles, DoctorMcp, JobReport, MachineSetup, SyncBody, UsageBody } from "../../utils/everyplace-schemas.ts"
+import type { CuaSettings, AgentFiles, DoctorMcp, JobReport, MachineSetup, SyncBody, UsageBody, WorkflowRow } from "../../utils/everyplace-schemas.ts"
 import type { InferOutput } from "valibot"
 import { agentIds, type SkillAgent } from "../../../shared/agents.ts"
 import type { SkillIndexEntry } from "vite-hub/skills"
@@ -27,6 +26,8 @@ export const everyplaceWorkspaces = sqliteTable(
     primaryMachineId: text("primary_machine_id").references((): AnySQLiteColumn => everyplaceMachines.id, { onDelete: "set null" }),
     name: text("name").notNull(),
     logo: text("logo"),
+    // One 12-char digest or dirty sentinel per profile, set eagerly on logo write and overwritten lazily on read.
+    logoTag: text("logo_tag"),
     importProfile: text("import_profile").notNull().default(""),
     revision: integer("revision").notNull().default(0),
     agentAccess: text("agent_access", { enum: ["off", "read", "publish"] }).notNull().default("off"),
@@ -39,6 +40,19 @@ export const everyplaceWorkspaces = sqliteTable(
     uniqueIndex("workspaces_user_name_idx").on(table.userId, table.name),
     uniqueIndex("workspaces_user_profile_idx").on(table.userId, table.importProfile),
     index("workspaces_primary_machine_idx").on(table.primaryMachineId),
+    // Covers user workspace listings in (created_at, name) order without touching logo/model_rules overflow pages.
+    index("workspaces_user_list_idx").on(
+      table.userId,
+      table.createdAt,
+      table.name,
+      table.id,
+      table.importProfile,
+      table.agentAccess,
+      table.agentUsageAccess,
+      table.revision,
+      table.primaryMachineId,
+      table.logoTag,
+    ),
   ],
 )
 
@@ -71,8 +85,28 @@ export const everyplaceItems = sqliteTable(
     source: text("source").notNull().default(""),
     version: integer("version").notNull().default(1),
     updatedAt: integer("updated_at").notNull(),
+    // The workspace revision at this item's last write, set by the item_revision triggers. One value per item, overwritten.
+    revision: integer("revision").notNull().default(0),
   },
-  (table) => [uniqueIndex("items_name_idx").on(table.workspaceId, table.kind, table.name)],
+  (table) => [
+    uniqueIndex("items_name_idx").on(table.workspaceId, table.kind, table.name),
+    // Seeks only items written after a client's revision on dashboard delta polls and held device syncs.
+    index("items_workspace_revision_idx").on(table.workspaceId, table.revision),
+    // Covers item target, summary, and library list metadata without touching body/files overflow pages.
+    index("items_workspace_targets_idx").on(
+      table.workspaceId,
+      table.kind,
+      table.name,
+      table.id,
+      table.optIn,
+      table.targetDefaults,
+      table.version,
+      table.updatedAt,
+      table.following,
+      table.grantId,
+      table.digest,
+    ),
+  ],
 )
 
 /** A paired computer. Only the SHA-256 of its token is stored. `revision` is -1 until it applies one. */
@@ -96,6 +130,8 @@ export const everyplaceMachines = sqliteTable(
     conflict: integer("conflict", { mode: "boolean" }).notNull().default(false),
     diskFree: integer("disk_free"),
     memoryFree: integer("memory_free"),
+    /** One reading per computer, overwritten on each sync. The computer keeps the hours behind the peaks of its last day. */
+    load: text("load", { mode: "json" }).$type<{ cpu: number | null; cpuPeak: number | null; memoryFreeLow: number | null }>(),
     doctor: text("doctor", { mode: "json" }).$type<{
       id: string
       requestedAt: number
@@ -110,6 +146,8 @@ export const everyplaceMachines = sqliteTable(
     claudeFallback: text("claude_fallback", { mode: "json" }).$type<ClaudeFallback>(),
     claudeFallbackRevision: integer("claude_fallback_revision").notNull().default(0),
     claudeFallbackDeviceEdits: integer("claude_fallback_device_edits", { mode: "boolean" }).notNull().default(false),
+    // One owner preference per machine, cleared on disable or machine removal.
+    cua: text("cua", { mode: "json" }).$type<InferOutput<typeof CuaSettings>>(),
     accountSelection: text("account_selection", { mode: "json" }).$type<AccountSelection>(),
     proxyEndpoint: text("proxy_endpoint", { mode: "json" }).$type<ProxyEndpoint>(),
     discoveryId: text("discovery_id"),
@@ -121,7 +159,9 @@ export const everyplaceMachines = sqliteTable(
     /** Each agent's global instruction file and memory, as the computer last reported them. */
     modelReport: text("model_report", { mode: "json" }).$type<ModelStatus>(),
     agentFiles: text("agent_files", { mode: "json" }).$type<AgentFiles>(),
-    setup: text("setup", { mode: "json" }).$type<InferOutput<typeof MachineSetup> & Pick<InferOutput<typeof SyncBody>, "memoryPressure">>(),
+    setup: text("setup", { mode: "json" }).$type<InferOutput<typeof MachineSetup> & Pick<InferOutput<typeof SyncBody>, "memoryPressure" | "runs">>(),
+    // One 12-char digest or dirty sentinel per computer, overwritten lazily on read.
+    blobTag: text("blob_tag"),
     createdAt: integer("created_at").notNull(),
   },
   (table) => [index("machines_workspace_idx").on(table.workspaceId)],
@@ -150,7 +190,12 @@ export const computerActions = sqliteTable(
     parentId: text("parent_id"),
     project: text("project"),
   },
-  table => [primaryKey({ columns: [table.machineId, table.id] }), index("computer_actions_machine_at_idx").on(table.machineId, table.at)],
+  table => [
+    primaryKey({ columns: [table.machineId, table.id] }),
+    index("computer_actions_machine_at_idx").on(table.machineId, table.at),
+    // Covers per-machine newest-first cursor seeks in workspaceActions without a temp B-tree for `id DESC`.
+    index("computer_actions_machine_at_id_idx").on(table.machineId, table.at, table.id),
+  ],
 )
 
 /** The workspace an approved device request joins, keyed by a hash of its user code. `usedAt` is set by the one claim. */
@@ -165,7 +210,12 @@ export const everyplacePairings = sqliteTable(
     expiresAt: integer("expires_at").notNull(),
     usedAt: integer("used_at"),
   },
-  (table) => [index("pairings_workspace_idx").on(table.workspaceId)],
+  (table) => [
+    index("pairings_workspace_idx").on(table.workspaceId),
+    // Seeks expired or claimed pairings on bindDevice sweeps without scanning pairings.
+    index("pairings_expires_at_idx").on(table.expiresAt),
+    index("pairings_used_at_idx").on(table.usedAt).where(sql`${table.usedAt} IS NOT NULL`),
+  ],
 )
 
 export const everyplaceUsage = sqliteTable(
@@ -178,7 +228,12 @@ export const everyplaceUsage = sqliteTable(
     updatedAt: integer("updated_at").notNull(),
     rows: text("rows", { mode: "json" }).notNull().$type<InferOutput<typeof UsageBody>["rows"]>(),
   },
-  (table) => [primaryKey({ columns: [table.machineId, table.day] }), index("usage_days_day_idx").on(table.day)],
+  (table) => [
+    primaryKey({ columns: [table.machineId, table.day] }),
+    index("usage_days_day_idx").on(table.day),
+    // Covers 304 ETag metadata aggregates without walking rows JSON leaf/overflow pages.
+    index("usage_days_machine_day_updated_idx").on(table.machineId, table.day, table.updatedAt),
+  ],
 )
 
 export const everyplaceWorkflows = sqliteTable(
@@ -200,7 +255,12 @@ export const everyplaceLimitations = sqliteTable(
     updatedAt: integer("updated_at").notNull(),
     rows: text("rows", { mode: "json" }).notNull().$type<LimitationRow[]>(),
   },
-  table => [primaryKey({ columns: [table.machineId, table.day] }), index("limitation_days_day_idx").on(table.day)],
+  table => [
+    primaryKey({ columns: [table.machineId, table.day] }),
+    index("limitation_days_day_idx").on(table.day),
+    // Covers 304 ETag metadata aggregates without walking rows JSON leaf/overflow pages.
+    index("limitation_days_machine_day_updated_idx").on(table.machineId, table.day, table.updatedAt),
+  ],
 )
 
 export const directLimitations = sqliteTable(
@@ -266,7 +326,11 @@ export const skillReleases = sqliteTable("skill_releases", {
   itemId: skillId(),
   digest: text("digest").notNull(),
   publisher: text("publisher").notNull(),
-}, t => [primaryKey({ columns: [t.itemId, t.version] })])
+}, t => [
+  primaryKey({ columns: [t.itemId, t.version] }),
+  // Covers skill release history metadata without walking body/files overflow pages.
+  index("skill_releases_meta_idx").on(t.itemId, t.version, t.createdAt, t.digest, t.publisher),
+])
 
 export const skillGrants = sqliteTable("skill_grants", {
   memberId: text("member_id").references(() => member.id, { onDelete: "cascade" }),
@@ -298,7 +362,10 @@ export const publicSkills = sqliteTable("public_skills", {
   discovery: text("discovery", { mode: "json" }).$type<{ version: number; metadata: Omit<SkillIndexEntry, "name"> }>(),
   archive: blob("archive", { mode: "buffer" }).$type<Uint8Array<ArrayBuffer>>(),
   version: integer("version").notNull(),
-})
+}, t => [
+  // Covers publicIndex without reading archive BLOB overflow pages.
+  index("public_skills_discovery_idx").on(t.name, t.itemId, t.version, t.discovery),
+])
 
 // Keep both empty tables until the preceding Worker stops listing and revoking tokens.
 export const skillTokens = sqliteTable("skill_tokens", {
@@ -373,6 +440,7 @@ export const webhooks = sqliteTable("webhooks", {
   signature: text("signature", { mode: "json" }).$type<WebhookSignature>(),
   prompt: text("prompt").notNull(),
   fields: text("fields", { mode: "json" }).$type<Record<string, string>>(),
+  /** An empty provider, model or project is left to the computer that takes the run. */
   provider: text("provider").notNull(),
   model: text("model").notNull(),
   options: text("options", { mode: "json" }).$type<Record<string, string>>().notNull(),
@@ -389,10 +457,31 @@ export const webhooks = sqliteTable("webhooks", {
   schedule: text("schedule", { mode: "json" }).$type<TaskSchedule>(),
   /** The next slot of a task that is not paused. The slot's time is also the replay key of its run. */
   nextRunAt: integer("next_run_at"),
+  /** Monotonic integer incremented on public field edits for zero-blob ETag checks; one value per webhook or task, overwritten in place. */
+  rowVersion: integer("row_version").notNull().default(1),
 }, t => [
   index("webhooks_workspace_idx").on(t.workspaceId),
   index("webhooks_machine_idx").on(t.machineId),
   index("webhooks_next_run_idx").on(t.nextRunAt).where(sql`${t.nextRunAt} IS NOT NULL`),
+  // Covers scheduled task ETag checks without touching prompt/options/schedule blobs.
+  index("webhooks_workspace_tasks_meta_idx").on(t.workspaceId, t.createdAt, t.id, t.rowVersion, t.machineId, t.enabled, t.nextRunAt).where(sql`${t.schedule} IS NOT NULL`),
+  // Covers webhook ETag checks without touching prompt/filters/signature blobs.
+  index("webhooks_workspace_hooks_meta_idx").on(t.workspaceId, t.createdAt, t.id, t.rowVersion, t.machineId, t.enabled).where(sql`${t.schedule} IS NULL`),
+  // Covers enabled webhook/task dispatch checks and claim scans without touching prompt/filters overflow pages.
+  index("webhooks_workspace_dispatch_idx").on(
+    t.workspaceId,
+    t.enabled,
+    t.machineId,
+    t.anyComputer,
+    t.nextRunAt,
+    t.id,
+    t.provider,
+    t.schedule,
+    t.rowVersion,
+    t.project,
+    t.worktreeBase,
+    t.options,
+  ).where(sql`${t.enabled} = 1`),
 ])
 
 /** One row per request. `state` follows an accepted delivery from queued to the session the computer started. */
@@ -414,5 +503,36 @@ export const webhookDeliveries = sqliteTable("webhook_deliveries", {
 }, t => [
   index("webhook_deliveries_webhook_at_idx").on(t.webhookId, t.at),
   uniqueIndex("webhook_deliveries_replay_idx").on(t.webhookId, t.replayKey).where(sql`${t.outcome} = 'accepted' AND ${t.replayKey} IS NOT NULL`),
-  index("webhook_deliveries_pending_idx").on(t.state, t.at).where(sql`${t.state} IN ('queued', 'claimed')`),
+  // Covers waiting-delivery lease checks and keeps queued claim scans ordered by `at` without touching payload overflow pages.
+  index("webhook_deliveries_webhook_pending_idx").on(t.webhookId, t.state, t.at, t.claimedAt).where(sql`${t.state} IN ('queued', 'claimed')`),
+  // Supports ON DELETE SET NULL on machines without scanning webhook_deliveries.
+  index("webhook_deliveries_machine_idx").on(t.machineId).where(sql`${t.machineId} IS NOT NULL`),
 ])
+
+/** One tool of a connected service. `hash` stands for everything its service said about it. */
+export interface ServiceTool {
+  name: string
+  description: string
+  /** The service says that it only reads. */
+  reads: boolean
+  hash: string
+  /** Set on a refreshed definition until the person decides. Replaced with the service catalog. */
+  pendingReview?: boolean
+  /** The person lets their assistants use it without asking. Only for a tool that reads. */
+  allowed?: boolean
+}
+
+/**
+ * An online service that one person connected. It says where the service is and never holds a key: keys stay sealed in
+ * the connections store, under the same person and `id`. A row stays until the person disconnects the service or their
+ * account is deleted, and a person has at most 50. `tools` is what the service offered when they connected it, at most
+ * 300 tools with 200 characters of description each, and is empty until they finish signing in.
+ */
+export const services = sqliteTable("services", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  url: text("url").notNull(),
+  tools: text("tools", { mode: "json" }).$type<ServiceTool[]>(),
+  createdAt: integer("created_at").notNull(),
+}, t => [index("services_user_idx").on(t.userId, t.createdAt)])

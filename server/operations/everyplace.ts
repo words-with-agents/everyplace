@@ -6,7 +6,7 @@ import { fallbackReport } from "../../shared/teleproxy.ts"
 import { doctorReport } from "../../shared/doctor.ts"
 import { connectionCatalog, searchCatalog } from "../../app/utils/connection-catalog.ts"
 import { deleteItem, getDoctorWorkspace, getItem, getWorkspaceSummary, listConnections, listWorkspaces, removeMachine, requestDoctor, saveItem, setDiscovery, setPrimary, updateMachine } from "../utils/everyplace.ts"
-import { ActionLogQuery, Contribution, DiscoveryBody, FeedbackBody, ItemBody, ItemParams, LimitationQuery, MachineParams, PrimaryBody, SyncScope, UsageQuery, WorkspaceParams } from "../utils/everyplace-schemas.ts"
+import { ActionLogQuery, ComputerUseInput, Contribution, DiscoveryBody, FeedbackBody, ItemBody, ItemParams, LimitationQuery, MachineParams, PrimaryBody, SyncScope, UsageQuery, WorkspaceParams } from "../utils/everyplace-schemas.ts"
 import { OrganizationBody } from "../utils/organization-actions.ts"
 import { createOrganization } from "../utils/organizations.ts"
 import { workspaceActions } from "../utils/actions.ts"
@@ -41,7 +41,7 @@ const taskByPerson = "A task starts agent sessions on a computer, so a person cr
 
 let catalogPromise: Promise<ReturnType<typeof connectionCatalog>> | undefined
 function cachedCatalog() {
-  return catalogPromise ??= import("../../public/executor-catalog.json", { with: { type: "json" } })
+  return catalogPromise ??= import("../../public/executor-catalog.v2.json", { with: { type: "json" } })
     .then(({ default: snapshot }) => connectionCatalog(snapshot))
 }
 
@@ -171,6 +171,16 @@ export default [
     report: (_, { itemId }) => `Removed the entry ${itemId}.`,
   }),
   defineOperation({
+    name: "everyplace.set-computer-use", section, mcp, kind: "destructive",
+    description: "Replace a full computer's preference and optional instructions. Use ids from everyplace.show. Pass cua as null to disable. This grants no access.",
+    input: ComputerUseInput, cli: { positional: ["id", "machineId"] },
+    async run({ id, machineId, cua }, { app }) {
+      const { db, user, by } = await session(app)
+      return updateMachine(db, user.id, id, machineId, { cua }, false, by)
+    },
+    report: (_, { machineId, cua }) => `Set computer use to ${cua?.preference ?? "disabled"} for ${machineId}.`,
+  }),
+  defineOperation({
     name: "everyplace.sync-scope", section, mcp, kind: "destructive",
     description: "Set skillsOnly for one computer. True removes unchanged managed non-skill files at next sync. False resumes profile sync, including connection URLs.",
     input: v.strictObject({ ...MachineParams.entries, ...SyncScope.entries }), cli: { positional: ["id", "machineId"] },
@@ -293,7 +303,8 @@ export default [
     input: WorkspaceParams, cli: workspace,
     async run({ id }, { app }) {
       const { db, user } = await session(app)
-      return doctorReport(await getDoctorWorkspace(db, user.id, id))
+      const { useRuntimeConfig } = await import("nuxt/server")
+      return doctorReport(await getDoctorWorkspace(db, user.id, id), useRuntimeConfig().public.everyplaceBuilt)
     },
   }),
   defineOperation({
@@ -307,7 +318,7 @@ export default [
   }),
   defineOperation({
     name: "everyplace.create-webhook", section, kind: "write", exclude: { mcp: "The returned URL holds the only credential." },
-    description: "Create a webhook. Pass name, prompt, provider, model, project and optionally machineId (omit for any computer with quota), worktreeBase, options, fields, filters, replayKey, signature, maxPerHour and maxAgeSeconds. The returned URL holds the only credential and is shown once.",
+    description: "Create a webhook. Pass name and prompt. Optionally pass provider and model together (omit both for the computer's default agent), project (omit to work in a folder Everyplace keeps for this), machineId (omit for any computer with quota), worktreeBase, options, fields, filters, replayKey, signature, maxPerHour and maxAgeSeconds. The returned URL holds the only credential and is shown once.",
     input: WebhookBody, cli: workspace,
     async run(input, { app }) {
       const { db, user, by } = await session(app)
@@ -356,7 +367,7 @@ export default [
   }),
   defineOperation({
     name: "everyplace.create-task", section, kind: "write", exclude: { mcp: taskByPerson },
-    description: "Create a scheduled task. Pass name, prompt, provider, model, project, schedule ({ every: hour, 6h, day or week, at: HH:MM, days: 0-6 with 0 for Sunday, timeZone }) and optionally machineId (omit for any computer with quota), worktreeBase and options.",
+    description: "Create a scheduled task. Pass name, prompt and schedule ({ every: hour, 6h, day or week, at: HH:MM, days: 0-6 with 0 for Sunday, timeZone }). Optionally pass provider and model together (omit both for the computer's default agent), project (omit to work in a folder Everyplace keeps for this), machineId (omit for any computer with quota), worktreeBase and options.",
     input: TaskBody, cli: workspace,
     async run(input, { app }) {
       const { db, user, by } = await session(app)
@@ -366,7 +377,7 @@ export default [
   }),
   defineOperation({
     name: "everyplace.update-task", section, kind: "write", exclude: { mcp: taskByPerson },
-    description: "Change a scheduled task. Pass only what changes: name, prompt, provider, model, options, project, worktreeBase, machineId (null for any computer), schedule or enabled.",
+    description: "Change a scheduled task. Pass only what changes: name, prompt, provider, model, options, project, worktreeBase, machineId (null for any computer), schedule or enabled. An empty provider, model or project leaves it to the computer.",
     input: TaskUpdate, cli: { positional: ["id", "taskId"] },
     async run(input, { app }) {
       const { db, user, by } = await session(app)

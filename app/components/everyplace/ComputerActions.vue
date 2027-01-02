@@ -15,7 +15,7 @@ const OUTCOMES: Record<string, string> = { pending: "Running", ok: "Done", faile
 </script>
 
 <script setup lang="ts">
-import { actionsOf, mergeActions, type ActionsAnswer, type ComputerAction } from "../../utils/link-sessions"
+import { actionsOf, mergeActions, sameAction, sameActions, type ActionsAnswer, type ComputerAction } from "../../utils/link-sessions"
 import type { WorkspaceDetail } from "../Workspace.vue"
 import ActionChart from "./ActionChart.vue"
 import ComputerLinkNote from "./ComputerLinkNote.vue"
@@ -24,27 +24,53 @@ const props = defineProps<{ workspace: WorkspaceDetail; machineId?: string }>()
 const PAGE = 50
 const limit = ref(PAGE)
 const ids = () => props.machineId ? [props.machineId] : props.workspace.machines.map(m => m.id)
-const { live, links, loaded, refresh } = useLinkRead<ActionsAnswer>("actions.list", ids, { every: 30_000, params: () => ({ limit: limit.value }) })
+const { live, links, loaded, status, refresh } = useLinkRead<ActionsAnswer>("actions.list", ids, { every: 30_000, params: () => ({ limit: limit.value }), same: sameActions })
 const scope = computed(() => new Set(ids()))
-const rows = computed(() => {
-  return mergeActions(live.value.map(({ answer }) => actionsOf(answer, scope.value)))
+
+const rows = computed<ComputerAction[]>((previous) => {
+  const next = mergeActions(live.value.map(({ answer }) => actionsOf(answer, scope.value)))
+  if (previous && previous.length === next.length && next.every((row, i) => row.machineId === previous[i]!.machineId && sameAction(row, previous[i]!))) {
+    return previous
+  }
+  return next
 })
 const more = computed(() => limit.value < 200 && live.value.some(({ answer }) => answer.more && answer.computers.some(id => scope.value.has(id))))
 const notLive = computed(() => props.workspace.machines.filter(m => ids().includes(m.id) && links.value.get(m.id) !== "live"))
 const names = computed(() => new Map(props.workspace.machines.map(m => [m.id, m.name])))
 
-const now = useClock(30_000)
 const outcome = ref("")
 const kind = ref("")
-const kinds = computed(() => [...new Set(rows.value.map(row => row.kind))])
-const cards = computed(() => kinds.value.map(id => {
-  const actions = rows.value.filter(row => row.kind === id)
-  return { id, count: actions.length, failed: actions.filter(row => row.outcome === "failed").length }
-}))
+const cards = computed(() => {
+  const byKind = new Map<string, { id: string; count: number; failed: number }>()
+  for (const row of rows.value) {
+    let card = byKind.get(row.kind)
+    if (!card) {
+      card = { id: row.kind, count: 0, failed: 0 }
+      byKind.set(row.kind, card)
+    }
+    card.count++
+    if (row.outcome === "failed") card.failed++
+  }
+  return [...byKind.values()]
+})
+const kinds = computed(() => cards.value.map(card => card.id))
 const matches = computed(() => rows.value.filter(row => (!kind.value || row.kind === kind.value) && (!outcome.value || row.outcome === outcome.value)))
-watch(kinds, values => { if (!values.includes(kind.value)) kind.value = "" })
+watch([kinds, status], ([values, state]) => {
+  if (state !== "pending" && !values.includes(kind.value)) kind.value = ""
+})
+const showAll = ref(false)
+watch([kind, outcome, () => props.machineId, () => props.workspace.id, () => JSON.stringify(ids().sort())], () => { showAll.value = false })
+const visible = computed(() => showAll.value ? matches.value : matches.value.slice(0, PAGE))
+const list = useTemplateRef("list")
+async function showMore() {
+  showAll.value = true
+  await nextTick()
+  // The button that had the focus is gone, so continue at the first new row.
+  list.value?.querySelectorAll<HTMLElement>("[tabindex]")[PAGE]?.focus()
+}
 
 function showOlder() {
+  showAll.value = true
   limit.value += PAGE
   void refresh()
 }
@@ -81,20 +107,23 @@ const detail = (row: ComputerAction) => [
           <option v-for="(label, id) in OUTCOMES" :key="id" :value="id">{{ label }}</option>
         </select>
       </div>
-      <ActionChart :rows="matches" :now="now.getTime()" :partial="notLive.length > 0 || live.some(({ answer }) => answer.more)" class="mb-6" />
+      <ActionChart :rows="matches" :partial="notLive.length > 0 || live.some(({ answer }) => answer.more)" class="mb-6" />
       <h2 class="mb-2 text-base font-semibold">Activity <span class="text-xs font-normal text-muted">{{ matches.length }} of {{ rows.length }} loaded · Last 30 days</span></h2>
       <p v-if="!matches.length" class="text-muted">No loaded actions match these filters.</p>
-      <div v-for="row in matches" :key="`${row.machineId}:${row.id}`" class="flex flex-wrap justify-between gap-2 border-b border-default py-2.5">
-        <div class="min-w-0">
-          <p class="truncate font-medium">{{ title(row) }}</p>
-          <p class="text-xs wrap-anywhere text-muted">{{ detail(row) }}</p>
-        </div>
-        <div class="shrink-0 text-right">
-          <p :class="row.outcome === 'failed' && 'font-medium'">{{ OUTCOMES[row.outcome] ?? row.outcome }}</p>
-          <p class="text-xs text-muted">{{ TIMESTAMP_FORMAT.format(row.at) }}</p>
+      <div ref="list">
+        <div v-for="row in visible" :key="`${row.machineId}:${row.id}`" tabindex="-1" class="flex flex-wrap justify-between gap-2 border-b border-default py-2.5">
+          <div class="min-w-0">
+            <p class="truncate font-medium">{{ title(row) }}</p>
+            <p class="text-xs wrap-anywhere text-muted">{{ detail(row) }}</p>
+          </div>
+          <div class="shrink-0 text-right">
+            <p :class="row.outcome === 'failed' && 'font-medium'">{{ OUTCOMES[row.outcome] ?? row.outcome }}</p>
+            <p class="text-xs text-muted">{{ TIMESTAMP_FORMAT.format(row.at) }}</p>
+          </div>
         </div>
       </div>
-      <UiButton v-if="more" class="mt-3" variant="outline" label="Show older" @click="showOlder()" />
+      <UiButton v-if="visible.length < matches.length" class="mt-2" variant="ghost" icon="i-lucide-chevron-down" :label="`Show ${matches.length - PAGE} more`" @click="showMore" />
+      <UiButton v-else-if="more" class="mt-3" variant="outline" label="Show older" @click="showOlder()" />
     </section>
   </div>
 </template>

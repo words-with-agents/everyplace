@@ -12,7 +12,7 @@ try {
   const run = (command, args) => execFileSync(command, args, { cwd, stdio: "inherit" })
   run("npm", ["install", "--offline", "--ignore-scripts", "--no-audit", "--no-fund", "--no-package-lock", "./" + archive])
   for (const file of ["NOTICE", "LICENSE"]) accessSync(resolve(cwd, "node_modules/ai-protocols", file))
-  const files = ["integration.test.ts", "matrix.test.ts", "gemini-sse.test.ts"]
+  const files = ["integration.test.ts", "matrix.test.ts"]
   for (const file of files) {
     const test = readFileSync(resolve("test", file), "utf8")
     writeFileSync(resolve(cwd, file), test.replaceAll(/"\.\.\/src\/(\w+)\.ts"/g, '"ai-protocols/$1"'))

@@ -6,8 +6,6 @@ To share skills with a team, choose **Personal → New organization**. Name it, 
 
 Suppose you turn meeting transcripts into action lists. Open [Skills → Add skill](/skills/new), enter “Meeting notes” as the task and “When I paste a transcript” as the trigger. In **Steps**, ask for decisions first, an owner and deadline for each action, and a flag for missing dates. Choose **Create skill**. You’ll see `meeting-notes` in your library. You can try it in a web chat without pairing a computer.
 
-![Home with options for Claude, ChatGPT and paired computers](/guide/home.png){width="880" height="589"}
-
 ### Choose how changes travel
 
 - **One conversation.** Copy the selected text. Changes you make later stay in Everyplace until you copy again.
@@ -27,12 +25,12 @@ Both options require write access. GitHub branch rules still apply. If the branc
 
 ## Web chats
 
-1. On [Home](/dashboard), under **Use your library**, choose **Claude** or **ChatGPT**. You can also start from a published skill or instruction.
+1. In [Library](/plugins), choose **Use in a chat**, then **Claude** or **ChatGPT**. You can also start from a published skill or instruction.
 2. Select the entries you need. Check the preview for confidential text. Skills and instructions include their full published contents. Apps include only their names. Scripts stay out.
 3. Choose **Copy & open**, paste into the new chat, review and send. If the browser blocks the tab, choose **Open chat**. Use **Copy prompt** for another client.
 4. Paste a transcript and ask “Turn this into meeting notes.” Check that the answer includes owners and deadlines.
 
-![The user selects a skill, a writing instruction and an app name before copying](/guide/prompt.png){width="512" height="608"}
+![The user selects a skill, a writing instruction and an app name before copying](/guide/prompt.webp){width="512" height="608" loading="lazy" decoding="async"}
 
 The message goes through the provider’s regular chat and counts toward its limits. Everyplace leaves the message out of the web address. Anyone who can access your clipboard or the conversation may see the text.
 
@@ -44,7 +42,7 @@ If your provider supports custom skills, select a single skill, paste the prompt
 
 ## Connect an agent
 
-When you authorize an agent, the consent page lists your profiles with an **Agent access** choice for each. On your first visit, choose **Set up Personal** if prompted. Your choices save when you click **Allow access**, and **Deny** saves no access changes. If every profile is Off, the agent sees nothing until you enable one. To change this later, open **Library settings → Agent access**. The same choice is under **Connect for live access** in either chat option on Home. The setting applies to every agent you authorize on your account, including agents you connect later. These permissions apply to the Everyplace connector. The separate **Copy prompt** action beside a page title uses ViteHub Console operations. Those require project access and either a matching verified email in both services or an approved link under **Account → ViteHub Console**.
+When you authorize an agent, the consent page lists your profiles with an **Agent access** choice for each. On your first visit, choose **Set up Personal** if prompted. Your choices save when you click **Allow access**, and **Deny** saves no access changes. If every profile is Off, the agent sees nothing until you enable one. To change this later, open **Library settings → Agent access**. The same choice is under **Connect for live access** in either chat option in Library. The setting applies to every agent you authorize on your account, including agents you connect later. These permissions apply to the Everyplace connector. The separate **Copy prompt** action beside a page title uses ViteHub Console operations. Those require project access and either a matching verified email in both services or an approved link under **Account → ViteHub Console**.
 
 - **Off** is the default. The connector cannot see this profile. Copying a prompt and syncing computers still work.
 - **Read only** lets agents read published skills, instructions, connection names and paired computer details. Computer details include names, online and last-seen status, which computer is primary, skill counts and model routing categories. This also applies to existing read grants. To give your authorized connectors access to shared daily totals, opt in separately on the **Usage** page.
@@ -68,15 +66,15 @@ To reuse a workflow, ask “Show me the skill you would save from this chat. Wai
 
 ## Computers
 
-Open [Computers](/computers) → **Add computer**. Install Node.js 22.20 or newer. Choose how to pair. For a personal laptop, select **Skills only** to keep profile MCP connections, instructions, scripts and model settings off the computer. Copy both commands. The first prints a page to approve the computer in your browser. They use the Everyplace server shown in your profile.
+Open [Computers](/computers) → **Add computer**. Install Node.js 22.20 or newer. Choose how to pair. For a personal laptop, select **Skills only** to keep profile MCP connections, instructions, scripts and model settings off the computer. Copy the first command. It prints a page to approve the computer in your browser, and it uses the Everyplace server shown in your profile.
 
-- **Tailscale** opens by default on the hosted app. Run the first command on a computer that already has SSH access to the one you want to add. Choose the trusted computer by number, then approve it on the page the command prints. Both need Node.js and Tailscale.
-- **Manual** lets you run the first command directly on the computer you want to add. Self-hosted profiles show this command automatically.
+- **Tailscale** is on the hosted app, and opens first once a paired computer reports Tailscale peers. Run the first command on a computer that already has SSH access to the one you want to add. Choose the trusted computer by number, then approve it on the page the command prints. Both need Node.js and Tailscale.
+- **Manual** shows one command to run directly on the computer you want to add. It pairs the computer and keeps it in sync while it runs. Self-hosted profiles show this command automatically.
 
-Approve the computer yourself in your browser, never through an agent. The request expires in ten minutes. On the newly paired computer, leave the second command (`sync --watch`) running. It checks for changes every 30 seconds and catches up after a disconnection. For example, on the hosted service:
+Approve the computer yourself in your browser, never through an agent. The request expires in ten minutes. Leave the **Manual** command running on the newly paired computer. It checks for changes every 30 seconds and catches up after a disconnection. Run it again to start watching again later. After pairing over Tailscale, run `sync --watch` there. For example, on the hosted service:
 
 ```sh
-npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace sync --watch
+npx --yes --allow-remote=root --package=https://everyplace.dev/everyplace.tgz everyplace sync --watch
 ```
 
 Change **Skills only** in the computer’s **Settings**. The next sync removes unchanged files and links that Everyplace managed for excluded items. Local edits and backups remain. Review the skills you assign, including their supporting files. A skill can contain work information.
@@ -87,11 +85,11 @@ Select a computer and open **Sync** to check its revision and skill assignments.
 
 ### Agent activity
 
-Agent sessions are never uploaded to Everyplace. `everyplace sync --watch` serves each computer's sessions to browsers and computers you paired over `everyplace link`, which read them live while the computer is online. It is on by default and shows agent names, times, status and available Git project names for the last 30 days across all projects in your computer account. Chat transcripts and prompts stay local. The fleetjobs queue and automatic actions are read the same way. Run `everyplace link off` on any paired computer, or use Library settings, to stop serving them on every computer on your account, and `everyplace link on` to resume. If you previously switched sharing off locally, run `everyplace link on` on that computer to resume.
+Agent sessions are never uploaded to Everyplace. `everyplace sync --watch` serves each computer's sessions to browsers and computers you paired over `everyplace link`, which read them live while the computer is online. It is on by default and shows agent names, times, status and available Git project names for the last 30 days across all projects in your computer account. Chat transcripts and prompts stay local. The fleetjobs queue and automatic actions are read the same way. Run `everyplace link off` on any paired computer that syncs more than skills, or use Library settings, to stop serving them on every computer on your account, and `everyplace link on` to resume. If you previously switched sharing off locally, run `everyplace link on` on that computer to resume.
 
 Run `everyplace link pair` and open the link in this browser. To answer questions, use `everyplace link pair --send` only on a trusted device because it can also send messages to agents.
 
-Choose **All computers → Overview** for the last 24 hours or **Capacity** to compare free memory and disk space. Select one computer to see the last 7 or 30 days of activity. Choose a day to open **Sessions**. When an agent runs `everyplace ask`, open **Needs input** and choose an answer. Only explicit questions and their choices appear there.
+Choose **All computers → Overview** for the last 24 hours or **Capacity** to compare CPU, free memory and disk space. Select one computer to see the last 7 or 30 days of activity. Choose a day to open **Sessions**. When an agent runs `everyplace ask`, open **Needs input** and choose an answer. Only explicit questions and their choices appear there.
 
 ### Project configuration
 
@@ -108,7 +106,7 @@ Everyplace writes between `<!-- everyplace:begin … -->` and `<!-- everyplace:e
 **Instructions → On your computers** lists each agent's instruction file and memory folder for each computer, with their sizes. Everyplace never changes an agent's memory. Text stays on the computer until you share it from there:
 
 ```sh
-npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace sync --watch --share-agent-files
+npx --yes --allow-remote=root --package=https://everyplace.dev/everyplace.tgz everyplace sync --watch --share-agent-files
 ```
 
 With the flag, each sync sends the instruction files and each memory folder's index file, such as Claude Code's `MEMORY.md`, up to 25 KB each and 100 KB in all. A file that looks like it holds a token or private key stays on the computer. Memory folders are named after project paths, so project names are sent only with the flag. Run sync without the flag to clear the shared text.
@@ -116,7 +114,7 @@ With the flag, each sync sends the instruction files and each memory folder's in
 To apply instructions and MCP settings to one trusted project, run the watcher there with the optional flag below, in place of the ordinary watcher.
 
 ```sh
-npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace sync --watch --project .
+npx --yes --allow-remote=root --package=https://everyplace.dev/everyplace.tgz everyplace sync --watch --project .
 ```
 
 Everyplace links combined instructions as `AGENTS.md` and `CLAUDE.md`. It links HTTP server definitions as `.codex/config.toml` and `.mcp.json`. Review the links and keep personal configuration out of Git. Existing project settings take precedence. The terminal lists the files it kept. New servers use `everyplace_<connection-id>` as their key. Existing servers keep their keys so your saved sign-ins still work. Running sync without the flag removes the project links it owns. Agents may require project trust, a restart and separate sign-in to each service.
@@ -147,13 +145,19 @@ Everyplace leaves an existing `model_catalog_json`, links and local edits alone.
 
 To pick which Claude Code or Codex account new sessions use on one computer without running the Teleproxy service, open that computer's **Settings → Accounts** or run `everyplace accounts use <claude|codex> <alias>`. Choose **Auto** to return to automatic rotation or your default `config.toml` routing. The selector also shows each Claude account's latest status-line quota when available.
 
-For read-only access to one GitHub repository, sign in with GitHub CLI on this computer. Register `everyplace github --login <your-login> --repo <owner/name>` as a local stdio MCP server in your agent. Run `github_identity` to check the account. The tools `github_repo` and `github_last_commit` check the login before each read. They accept no arguments and stop returning data if the repository moves.
+For read-only access to GitHub repositories you choose, sign in with GitHub CLI on this computer. Register `everyplace github --login <your-login> --repo <owner/name>` as a local stdio MCP server in your agent, and repeat `--repo` for each repository. Run `github_identity` to check the account. Every other tool checks the login before each read and stops returning data if the repository moves.
 
-Use `github_open_pulls` to list up to 20 open pull requests, newest first. Pass `page` starting at 1 for more. Use `github_pull` with a pull request `number` to see its state, head SHA and check counts. Both verify the login and read only the configured repository, including for pull requests from forks. They omit descriptions and logs. The breakdown by conclusion covers up to 100 latest check runs. If `checks.truncated` is true, only the total covers all runs. Check counts exclude legacy commit statuses and do not determine merge readiness.
+Except for `github_identity` and `github_read_file`, the tools accept `repo`, which must be one of those repositories and defaults to the first. They refuse any other repository, even if your account can read it. To allow another one, add it with `--repo` and restart the server. A read that your account or its token has no permission for returns an error that says so.
 
-Use `github_search_pulls` with `title` to find open, closed and merged pull requests in the configured repository. Enter up to 100 characters using letters, numbers, spaces and punctuation from `._()-:!,?'`. For example, `feat(cli): read one github repository over local mcp` is accepted. The tool sends the title as a quoted phrase, not as search syntax. It returns 20 results per `page` starting at 1. GitHub can return at most 50 pages. The result marks `incomplete` when GitHub reports a partial search or more than 1,000 matches.
+`github_repo` and `github_last_commit` describe the repository. Use `github_open_pulls` to list up to 20 open pull requests, newest first. Pass `page` starting at 1 for more. Use `github_pull` with a pull request `number` to see its state, head SHA and check counts, including for pull requests from forks. `failed` explains up to 10 checks that did not pass, with the summary and up to 20 annotations of each. These tools omit pull request descriptions and logs. The breakdown by conclusion covers up to 100 latest check runs. If `checks.truncated` is true, only the total covers all runs. Check counts exclude legacy commit statuses and do not determine merge readiness.
 
-Add `--file <relative/path>` (repeatable) to also expose `github_read_file`. It reads regular files only at those exact paths in the latest commit on the default branch, as UTF-8 text up to 64 KiB. It refuses symlinks, submodules, directories, binaries and larger files, and stops returning data if the repository moves.
+Use `github_open_issues` to list open issues, newest first. Use `github_issue` with a `number` to read one issue with its description, comments and the pull requests that mention it. Each `page` covers 30 timeline events. Continue while `more` is true. `hiddenReferences` counts mentions from repositories you did not configure. A pull request linked only from the issue's sidebar does not appear. Text longer than 4,000 characters is cut and marked.
+
+Use `github_runs` to list GitHub Actions workflow runs, newest first, 50 per `page`. Pass `event`, such as `pull_request`, to keep one trigger. Use `github_run_jobs` with a `run` id to see how many seconds each job and step of its latest attempt took.
+
+Use `github_search_pulls` with `title` to find open, closed and merged pull requests by title. Enter up to 100 characters using letters, numbers, spaces and punctuation from `._()-:!,?'`. For example, `feat(cli): read one github repository over local mcp` is accepted. The tool sends the title as a quoted phrase, not as search syntax. It returns 20 results per `page` starting at 1. GitHub can return at most 50 pages. The result marks `incomplete` when GitHub reports a partial search or more than 1,000 matches.
+
+Add `--file <relative/path>` (repeatable) to also expose `github_read_file`. It reads regular files only at those exact paths in the first repository, from the latest commit on its default branch, as UTF-8 text up to 64 KiB. It refuses symlinks, submodules, directories, binaries and larger files, and stops returning data if the repository moves.
 
 The agent uses the local `gh` login. Its permissions outside these tools stay the same. Use separate operating system accounts if the agent also has shell access and you need to isolate Everyplace profiles.
 

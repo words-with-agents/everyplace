@@ -1,9 +1,9 @@
 import { createHmac, randomUUID } from "node:crypto"
-import { existsSync, lstatSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import timers from "node:timers/promises"
 import { is } from "valibot"
-import { ClaudeFallback } from "./shared.mjs"
+import { ClaudeFallback, hasQuota } from "./teleproxy-shared.mjs"
 import { writeFile } from "./files.mjs"
 import { claudeResets } from "./claude-resets.mjs"
 import { localProxy, nativePool } from "./pool.mjs"
@@ -144,10 +144,16 @@ export async function quotaReport(proxy, key, allowResets, cache = new Map()) {
     }
     if (file.disabled || api) return row
     if (provider === "claude" && file.localQuota) {
-      const { checked, session, week, plan, models: limits = [] } = file.localQuota
+      const { checked, session, week, plan, retriesAt, models: limits = [] } = file.localQuota
       const models = limits.filter(m => label.test(m.name)).slice(0, 16).map(({ name, left, renews }) => ({ name, left, renews }))
-      return { ...row, checkedAt: checked ?? row.checkedAt, state: session || week || models.length ? "ready" : "untracked",
-        session: session ?? null, week: week ?? null, plan: plan ?? null, models }
+      Object.assign(row, { checkedAt: checked ?? row.checkedAt, state: session || week || models.length ? "ready" : "untracked",
+        session: session ?? null, week: week ?? null, plan: plan ?? null, models })
+      // Keep the spent-window status only if it blocks dispatch through the last millisecond of the cooldown.
+      if (retriesAt > Date.now() && hasQuota(row, retriesAt - 1)) {
+        row.state = "unavailable"
+        row.retriesAt = retriesAt
+      }
+      return row
     }
     if (!file.auth_index || (provider === "codex" && !file.id_token?.chatgpt_account_id))
       return { ...row, state: "signin" }
@@ -186,7 +192,7 @@ export async function quotaReport(proxy, key, allowResets, cache = new Map()) {
   return { report: { snapshot: randomUUID(), accounts }, resets }
 }
 
-export async function applyReset(proxy, preview, requestId, pending) {
+export async function applyReset(proxy, preview, requestId, pending, onDispatch = () => {}) {
   const { files, resetsEnabled } = await proxy("auth-files")
   const file = files.find(f => f.id === preview.id && f.auth_index === preview.index)
   if (resetsEnabled === false || !file || file.disabled || file.account_type === "api_key" || file.provider !== "codex"
@@ -194,21 +200,41 @@ export async function applyReset(proxy, preview, requestId, pending) {
     throw new Error("Account or limits changed. Review a new report.")
   // An interrupted response may already have spent the credit. Never retry it.
   writeFileSync(pending, requestId, { flag: "wx", mode: 0o600 })
+  onDispatch()
   const { outcome } = await providerQuota(proxy, file, "rate-limit-reset-credits/consume", requestId) ?? {}
   if (outcome !== "reset" && outcome !== "nothing_to_reset" && outcome !== "no_credit")
     throw new Error("Unrecognized reset outcome.")
-  unlinkSync(pending)
+  rmSync(pending, { force: true })
   if (outcome !== "reset") return "not_applied"
   // The account can still serve some models even if others are cooling down.
   await proxy("reset-quota", { auth_index: file.auth_index }).catch(() => null)
   return "applied"
 }
 
+const FALLBACK_REFRESH_MS = 5 * 60_000
+
 /** Renews the rule the Claude launcher reads. It ignores a file older than 20 minutes. Older servers send nothing. */
 export function saveFallback(poolDir, rule) {
   const file = join(poolDir, "claude-fallback.json")
-  if (is(ClaudeFallback, rule)) writeFile(file, JSON.stringify(rule))
-  else if (rule === null) rmSync(file, { force: true })
+  if (is(ClaudeFallback, rule)) {
+    const serialized = JSON.stringify(rule)
+    const stat = lstatSync(file, { throwIfNoEntry: false })
+    if (
+      stat?.isFile()
+      && (stat.mode & 0o777) === 0o600
+      && stat.size === Buffer.byteLength(serialized)
+      && Date.now() - stat.mtimeMs < FALLBACK_REFRESH_MS
+    ) {
+      try {
+        if (readFileSync(file, "utf8") === serialized) return
+      } catch {
+        // Rewrite below if the file vanished or changed mid-read.
+      }
+    }
+    writeFile(file, serialized)
+  } else if (rule === null) {
+    rmSync(file, { force: true })
+  }
 }
 
 const transient = error => error instanceof TypeError || error.status === 408 || error.status === 429 || error.status >= 500
@@ -302,9 +328,14 @@ export async function shareQuotas({ poolDir, keyFile, data, config, watch, allow
       const preview = resets.get(reset.account)
       if (!preview) throw new Error("Reset unavailable. Review a new report.")
       let outcome
+      let dispatched = false
       try {
-        outcome = await applyReset(proxy, preview, reset.id, pending)
+        outcome = await applyReset(proxy, preview, reset.id, pending, () => { dispatched = true })
       } catch {
+        if (!dispatched) {
+          await finish(reset.id, { report: null, outcome: "not_applied" })
+          throw new Error("Reset not sent. The account or its limits changed, or could not be read. Review a new report before trying again.")
+        }
         await finish(reset.id, { report: null })
         throw new Error("Reset unconfirmed. Check the account on the primary before continuing.")
       }

@@ -1,18 +1,21 @@
+import { actionsAccess } from "./actions-access.mjs"
 import { cloudflareAccess } from "./cloudflare-access.mjs"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { isAbsolute, join, resolve } from "node:path"
 import { isDeepStrictEqual } from "node:util"
-import { isRecord } from "skillrc/io"
-import { configuredMcpServers, createCodexMcpSession, fileStamp, isExecutorUrl, REQUEST_TIMEOUT_MS } from "./connections.mjs"
+import { isRecord } from "./files.mjs"
+import { configStamp, configuredMcpServers, CONNECTION_WAIT_MS, createCodexMcpSession, fileStamp, isExecutorUrl, REQUEST_TIMEOUT_MS } from "./connections.mjs"
 import { codexHome, codexServers } from "./connection-commands.mjs"
-import { liveFault, setupStep } from "./connection-state.mjs"
+import { liveFault, missingStep, registrationKeys, setupCommand } from "./connection-state.mjs"
 import { recordRequest, requestsFile } from "./access-requests.mjs"
 import { checkWriteGrant, gatewayGrants, isToolPath } from "./gateway-grants.mjs"
 import { preparedSearch } from "./gateway-search.mjs"
-import { MAX_READS, MAX_SOURCE, runScript } from "./gateway-code.mjs"
+import { MAX_READS, MAX_SOURCE, prewarmWorker, runScript } from "./gateway-code.mjs"
 import { serveTools } from "./mcp-stdio.mjs"
 import { containsSecret } from "./redaction.mjs"
-import { rejection, rejectionMessage } from "./rejection.mjs"
+import { quotaRefusal, rejection, rejectionMessage, safeReason } from "./rejection.mjs"
+import { computerUseInstructions } from "./computer-use.mjs"
+import { toolFailure as answerFailure } from "./usage/failure.mjs"
 import { rankEntries, skillsTool } from "./gateway-data.mjs"
 
 const path = { type: "string", description: "An exact server.tool path returned by search." }
@@ -37,7 +40,7 @@ const script = tool("execute", "Read with a script", "Run a short JavaScript scr
     },
   }, required: ["code"], additionalProperties: false,
 })
-const SHORTENED = "Every match is listed, but only the first ones are complete. Search for an exact path to get its full description and schemas."
+const SHORTENED = "Word searches list every match, with complete details for the first few. An exact granted path looks up just that tool and its schemas. Schemas may be cached."
 export const gatewayTools = writable => [
   tool("search", "Find tools", writable
     ? `Find tools by words in the path and description. ${SHORTENED} Use write only for paths marked with method write.`
@@ -51,6 +54,12 @@ const invalid = { error: { code: -32602, message: "Invalid gateway arguments." }
 const failure = message => ({ result: { isError: true, content: [{ type: "text", text: message }] } })
 const endpointMismatch = failure("Could not verify the expected endpoint for the selected tool. No calls were made.")
 const unconfirmed = failure("Could not confirm the change. Verify the result before retrying.")
+// One request has a single deadline for starting Codex, listing the connections and every call. A call that had less than
+// half of it to itself was cut off by the request, not by a slow tool.
+const cutShort = ms => ms < REQUEST_TIMEOUT_MS / 2
+const unanswered = ms => failure(cutShort(ms)
+  ? `Could not confirm the change, because listing the connections used most of the request's ${REQUEST_TIMEOUT_MS / 1000} s and the tool did not answer in what was left. Verify the result before retrying.`
+  : `Could not confirm the change, because the tool did not answer within ${REQUEST_TIMEOUT_MS / 1000} s. Verify the result before retrying.`)
 const sensitive = failure("Stopped before returning potentially sensitive data.")
 const DROP_BODY_WITHHELD = "Withheld: this drop's content looks like it holds a secret. The rest of the read is complete."
 const watchAlone = failure("Read the Drop watch prompt in a script of its own. No reads were made.")
@@ -125,24 +134,25 @@ function d1PreviewStep(step) {
 function toolResult(target, input, content, structuredContent) {
   const d1 = d1Document(target, input, structuredContent)
   if (d1) {
-    if (containsSecret(JSON.stringify(d1)) || d1StepContainsSecret(d1) || d1StepContainsSecret(d1.answer)) return null
+    const d1Json = JSON.stringify(d1)
+    if (containsSecret(d1Json) || d1StepContainsSecret(d1) || d1StepContainsSecret(d1.answer)) return null
     const preview = d1PreviewStep(d1)
     if (isRecord(d1.answer)) preview.answer = d1PreviewStep(d1.answer)
     if (Array.isArray(d1.tables)) preview.tables = d1.tables.slice(0, 20)
     const text = JSON.stringify(preview)
     if (containsSecret(text)) return null
-    return { result: { content: [{ type: "text", text }], structuredContent: d1 }, screened: true }
+    return { result: { content: [{ type: "text", text }], structuredContent: d1 }, screened: true, structuredJson: d1Json }
   }
   const dropBody = target.name === "read_drop" && isRecord(structuredContent) && typeof structuredContent.content === "string" && containsSecret(structuredContent.content)
-  if (dropBody || (["read_drop", "publish", "reply"].includes(target.name) && isRecord(structuredContent) && Object.hasOwn(structuredContent, "watch"))) {
+  if (dropBody || (["read_drop", "list_drops", "publish", "reply"].includes(target.name) && isRecord(structuredContent) && Object.hasOwn(structuredContent, "watch"))) {
     // Drop duplicates watch credentials in the text representation. Rebuild it from the document.
     const document = { ...structuredContent }
     delete document.watch
     // A drop's own page can look like a secret, such as a script bundle. Its comments and page errors are still needed.
     if (dropBody) document.content = DROP_BODY_WITHHELD
     const text = JSON.stringify(document)
-    if (containsSecret(text)) return null
-    return { result: { content: [{ type: "text", text }], structuredContent: document }, screened: true }
+    if (valueContainsSecret(text, document)) return null
+    return { result: { content: [{ type: "text", text }], structuredContent: document }, screened: true, structuredJson: text }
   }
   return { result: { content, structuredContent }, screened: false }
 }
@@ -151,20 +161,69 @@ function isPlainTextBlock(block) {
   return isRecord(block) && block.type === "text" && typeof block.text === "string" && Object.keys(block).length === 2
 }
 
+// Shortest matchable pattern in shared/redaction.ts is `[?&]key=......` (11 chars).
+const MIN_SECRET_LENGTH = 11
+
 // JSON escapes quotes and line breaks, which can hide a secret inside a string, so each string is screened as written too.
-function valueContainsSecret(text) {
+export function valueContainsSecret(text, parsed) {
   if (containsSecret(text)) return true
-  const pending = [JSON.parse(text)]
+  if (!text.includes("\\")) return false
+  const pending = [parsed !== undefined ? parsed : JSON.parse(text)]
   while (pending.length) {
     const value = pending.pop()
-    if (typeof value === "string" && containsSecret(value)) return true
-    if (isRecord(value)) pending.push(...Object.keys(value), ...Object.values(value))
-    else if (Array.isArray(value)) pending.push(...value)
+    if (typeof value === "string") {
+      if (value.length >= MIN_SECRET_LENGTH && containsSecret(value)) return true
+    } else if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i++) {
+        const item = value[i]
+        if (typeof item === "string") {
+          if (item.length >= MIN_SECRET_LENGTH && containsSecret(item)) return true
+        } else if (item !== null && typeof item === "object") {
+          pending.push(item)
+        }
+      }
+    } else if (isRecord(value)) {
+      for (const key in value) {
+        if (!Object.hasOwn(value, key)) continue
+        if (key.length >= MIN_SECRET_LENGTH && containsSecret(key)) return true
+        const item = value[key]
+        if (typeof item === "string") {
+          if (item.length >= MIN_SECRET_LENGTH && containsSecret(item)) return true
+        } else if (item !== null && typeof item === "object") {
+          pending.push(item)
+        }
+      }
+    }
   }
   return false
 }
 
-function resultContainsSecret({ content, structuredContent }) {
+// Where a write's input looks like a secret: the smallest field that still does and, in a text, its lines.
+// The text itself is never repeated, and a field name that could be one is left out.
+function secretPlace(input) {
+  let value = input
+  let place = "input"
+  while (typeof value === "object" && value !== null) {
+    const fields = Array.isArray(value) ? value.map((item, index) => [`[${index}]`, item, item]) : Object.keys(value).map(key => [`.${key}`, value[key], { [key]: value[key] }])
+    const found = fields.find(([, , part]) => containsSecret(JSON.stringify(part)))
+    if (!found || !/^(?:\.[\w-]{1,40}|\[\d+\])$/.test(found[0]) || containsSecret(place + found[0])) break
+    place += found[0]
+    value = found[1]
+  }
+  if (typeof value !== "string" || !value.includes("\n")) return place
+  // Each line is screened as it is sent, with its quotes escaped.
+  const lines = value.split("\n").flatMap((line, index) => containsSecret(JSON.stringify(line)) ? [index + 1] : [])
+  if (!lines.length) return place
+  const shown = lines.slice(0, 5).join(", ")
+  return `${place}, line${lines.length === 1 ? "" : "s"} ${shown}${lines.length > 5 ? ` and ${lines.length - 5} more` : ""}`
+}
+
+function resultContainsSecret({ content, structuredContent }, structuredJson = structuredContent !== undefined ? JSON.stringify(structuredContent) : undefined) {
+  if (structuredJson !== undefined && containsSecret(structuredJson)) return true
+  if (structuredJson !== undefined && Array.isArray(content) && content.length === 1
+      && isPlainTextBlock(content[0]) && content[0].text === structuredJson) {
+    return false
+  }
   if (Array.isArray(content)) {
     for (const block of content) {
       if (isPlainTextBlock(block)) {
@@ -178,7 +237,7 @@ function resultContainsSecret({ content, structuredContent }) {
   } else if (content !== undefined && containsSecret(JSON.stringify(content))) {
     return true
   }
-  return structuredContent !== undefined && containsSecret(JSON.stringify(structuredContent))
+  return false
 }
 
 function watchResult(origin, content) {
@@ -259,7 +318,9 @@ function serversByName(servers) {
 const FAULTS = {
   disabled: { why: "is not enabled in the selected Codex home", next: "Enable it there, then retry." },
   "sign-in": { why: "is not signed in", next: "Sign in to that server in the selected Codex home, then retry." },
+  loading: { why: "is still loading its tools", next: "Retry once." },
   starting: { why: "was still starting when the startup wait ended", next: "Retry once." },
+  slow: { why: `did not answer within ${CONNECTION_WAIT_MS / 1000} s`, next: "Retry once. If it repeats, check that server's connection in the selected Codex home." },
   failed: { why: "did not start", next: "Check that the server starts in the selected Codex home, then retry." },
   tools: { why: "answered an error when asked for its tools", next: "Retry once. If it repeats, check that server's connection in the selected Codex home." },
 }
@@ -278,7 +339,20 @@ function connectorFaults(servers, aliases) {
   return faults
 }
 
-function catalog(servers, paths, writes) {
+const screenedTools = new WeakMap()
+
+// Why a granted write on a loaded server is not served, in words its owner can act on. Undefined when it is served.
+function writeRefusal(server, name, tool, grant) {
+  if (server.httpUrl !== grant.endpoint) return "the server's address is not the one the grant names"
+  if (server.pluginId != null) return "the server comes from a plugin"
+  if (!["oAuth", "bearerToken"].includes(server.authStatus)) return "Codex cannot confirm the server's sign-in, which must be OAuth or a fixed Authorization header"
+  if (tool?.name !== name) return "the server does not list this tool"
+  if (tool.annotations?.readOnlyHint !== false) return "the tool does not declare readOnlyHint: false"
+  if (tool.annotations.destructiveHint !== false && !grant.destructive) return 'the tool may be destructive and the grant lacks "destructive": true'
+}
+
+// `refused` collects the writes writeRefusal stops, by path.
+function catalog(servers, paths, writes, refused) {
   const available = new Map()
   if (!paths.length) return available
   const byName = serversByName(servers)
@@ -298,18 +372,38 @@ function catalog(servers, paths, writes) {
       }
     }
     const tool = server.tools?.[name]
-    if (tool?.name !== name) continue
     const grant = writes?.get(path)
     if (grant) {
-      if (server.httpUrl !== grant.endpoint || server.pluginId != null || !["oAuth", "bearerToken"].includes(server.authStatus)
-          || tool.annotations?.readOnlyHint !== false || (tool.annotations.destructiveHint !== false && !grant.destructive)) continue
-    } else if (tool.annotations?.readOnlyHint !== true || tool.annotations.destructiveHint) continue
-    const { description = "", inputSchema, outputSchema } = tool
-    if (containsSecret(JSON.stringify({ description, inputSchema }))) continue
-    const watch = name === "get_watch_prompt" && server.serverInfo?.name === "drop"
-    if (watch && (!server.httpOrigin?.startsWith("https://") || !["oAuth", "bearerToken"].includes(server.authStatus))) continue
-    const output = outputSchema !== undefined && !containsSecret(JSON.stringify(outputSchema)) && { outputSchema }
-    available.set(path, { server, name, description, inputSchema, ...output, watch, grant })
+      const why = writeRefusal(server, name, tool, grant)
+      if (why) {
+        refused?.set(path, why)
+        continue
+      }
+    } else if (tool?.name !== name || tool.annotations?.readOnlyHint !== true || tool.annotations.destructiveHint) continue
+    let serverCache = screenedTools.get(server)
+    if (!serverCache) {
+      serverCache = new Map()
+      screenedTools.set(server, serverCache)
+    }
+    let screened = serverCache.get(name)
+    if (screened === undefined) {
+      const { inputSchema, outputSchema } = tool
+      const description = typeof tool.description === "string" ? tool.description : ""
+      const watch = name === "get_watch_prompt" && server.serverInfo?.name === "drop"
+      if (containsSecret(JSON.stringify({ description, inputSchema }))
+          || (watch && (!server.httpOrigin?.startsWith("https://") || !["oAuth", "bearerToken"].includes(server.authStatus)))) {
+        screened = null
+      } else {
+        const output = outputSchema !== undefined && !containsSecret(JSON.stringify(outputSchema)) && { outputSchema }
+        screened = { description, inputSchema, ...output, watch }
+      }
+      serverCache.set(name, screened)
+    }
+    if (!screened) {
+      if (grant) refused?.set(path, "the tool metadata failed the gateway's safety checks")
+      continue
+    }
+    available.set(path, { server, name, ...screened, grant })
   }
   return available
 }
@@ -361,6 +455,19 @@ function emptySearch(entries, writes) {
   return `No tool here has every word of the query. This gateway offers only: ${held.join(", ")}. Search with fewer words to list them. Any other server or tool, such as a change with no write grant, is not available through this gateway.`
 }
 
+// One entry per server and cause, so a server with many refused writes stays one phrase.
+function refusedWrites(refused) {
+  const groups = new Map()
+  for (const [path, why] of refused) {
+    const key = `${path.slice(0, path.indexOf("."))}\n${why}`
+    groups.set(key, [...groups.get(key) ?? [], path])
+  }
+  return Array.from(groups, ([key, paths]) => {
+    const [alias, why] = key.split("\n")
+    return `${paths.length === 1 ? paths[0] : `${paths.length} writes of ${alias}`} (${why})`
+  }).join(", ")
+}
+
 const waitTarget = aliases => aliases.size === 1 ? { waitFor: [...aliases][0] } : { waitForSet: aliases }
 
 // Netlify groups lists with operations that expose environment variables and forms.
@@ -379,17 +486,30 @@ function netlifyLists(scope) {
 const planned = target => ({ server: target?.server.name ?? "unknown", tool: target?.name ?? "unknown", status: "skipped" })
 
 // Name the cause class from Codex's own error codes. Codex and upstream text can hold account details, so it is never echoed.
-export function codexFailure(error, subject, stopped = false) {
+// `read` is how long the failed read of a script ran and how many reads finished before it.
+export function codexFailure(error, subject, stopped = false, read) {
   const after = stopped ? " Nothing after it ran." : ""
   switch (error?.code) {
     case "CODEX_TIMEOUT":
+      // A long script is not a slow server, so the advice is fewer reads and not a connection check.
+      if (read && cutShort(read.ms)) {
+        const done = read.before ? ` The ${read.before} read${read.before === 1 ? "" : "s"} before it finished.` : ""
+        return `${subject} ran out of time, because one request has ${REQUEST_TIMEOUT_MS / 1000} s for listing the connections and all of its reads, and most of it was used before this read.${done} `
+          + `Nothing after it ran. ${read.before ? "Retry with fewer reads in one script." : "Retry once."}`
+      }
       return `${subject} timed out after ${REQUEST_TIMEOUT_MS / 1000} s.${after} Retry once. If it repeats, check that server's connection in the selected Codex home.`
     case "CODEX_TRANSPORT":
       return `${subject} lost the Codex app-server.${after} Retry once. If it repeats, check that codex starts in the selected Codex home.`
     case "CODEX_SCOPE":
       return `${subject} was refused because the connection's sign-in lacks a scope the tool needs.${after} Sign in again listing every scope the connection needs, since it replaces the old list: everyplace connections login <key> --scopes <a,b>.`
+    case "CODEX_INVALID": {
+      const reason = typeof error.said === "string" ? safeReason(error.said).replace(/[.\s]+$/, "") : ""
+      return `${subject} was refused because its input is invalid${reason ? `: ${reason}` : ""}. A server answers this before it runs the tool.${after} Fix the input with the tool's schema from search, then retry.`
+    }
     case "CODEX_RPC":
-      return `${subject} was refused by Codex, for example when the connector is offline or signed out.${after} Check that server's sign-in in the selected Codex home, then retry.`
+      // Codex gives the same error for a connector that failed once and for one that needs attention, and a write never
+      // gets this text after it was sent, so one retry comes first.
+      return `${subject} was refused by Codex.${after} Retry once. If it repeats, check that server's connection and sign-in in the selected Codex home.`
     case "ENOENT":
       return `${subject} could not start codex: it is not on PATH or the Codex home is missing.${after} Install Codex or fix the gateway's PATH and --codex-home.`
     default:
@@ -397,8 +517,18 @@ export function codexFailure(error, subject, stopped = false) {
   }
 }
 
-const toolFailure = (subject, stopped) =>
-  `${subject} returned an error.${stopped ? " Nothing after it ran." : ""} The tool's own message is withheld. Check its input, then retry. If it repeats, check that server's sign-in in the selected Codex home.`
+// A 4xx the tool answers is about the input, so its reason is shown once it is screened. Any other error text stays withheld.
+function toolFailure(subject, stopped, refused, limited) {
+  const after = stopped ? " Nothing after it ran." : ""
+  if (limited) {
+    const said = limited.reason.replace(/[.\s]+$/, "")
+    return `${subject} was refused because the tool's quota is used up (429)${said ? `: ${said}` : ""}.${after} Wait before retrying. Signing in again does not help.`
+  }
+  const reason = refused?.reason.replace(/[.\s]+$/, "")
+  if (reason && refused.code) return `${subject} was refused by the tool (${refused.code}): ${reason}.${after} Follow what the tool says before retrying.`
+  if (reason) return `${subject} was rejected by the tool (${refused.status}): ${reason}.${after} Fix the input with the tool's schema from search, then retry.`
+  return `${subject} returned an error.${after} The tool's own message is withheld. Check its input, then retry. If it repeats, check that server's sign-in in the selected Codex home.`
+}
 
 // Drop shows its OAuth client, Codex, as the route an agent came through. It names Everyplace instead once its
 // tool schema lists agent.through; an older Drop gets the input unchanged.
@@ -430,11 +560,37 @@ async function dispatch(invoke, target, input, step) {
 // One read as the script may see it: `{ result }`, or `{ reply }` when the script has to stop.
 async function readOne(invoke, target, input, step, subject) {
   const { content, structuredContent, isError } = await dispatch(invoke, target, input, step)
-  if (isError) return { reply: failure(toolFailure(subject, true)) }
+  if (isError) {
+    const error = { content, structuredContent, isError }
+    return { reply: failure(toolFailure(subject, true, rejection(error), quotaRefusal(error))) }
+  }
   if (target.watch) return { reply: watchResult(target.server.httpOrigin, content) }
   const read = toolResult(target, input, content, structuredContent)
-  if (!read || (!read.screened && resultContainsSecret(read.result))) return { reply: sensitive }
-  return { result: read.result }
+  if (!read) return { reply: sensitive }
+  const structuredJson = read.structuredJson
+    ?? (read.result.structuredContent !== undefined ? JSON.stringify(read.result.structuredContent) : undefined)
+  if (!read.screened && resultContainsSecret(read.result, structuredJson)) return { reply: sensitive }
+  return structuredJson !== undefined ? { result: read.result, structuredJson } : { result: read.result }
+}
+
+const SETUP_DESCRIPTIONS = {
+  registration: "Saved connection. Not registered on this computer.",
+  "sign-in": "Saved connection. Not signed in on this computer.",
+  grant: "Saved connection. Not granted to this gateway.",
+  connection: "Saved connection. Cannot connect on this computer.",
+}
+
+const QUOTED_PATH = /(["'`])([a-z0-9_-]+\.[a-z0-9_-]+)(?=\1)/gi
+
+// Quoted, so naming my-docs.get-page does not also name docs.get-page.
+function quoted(source, allowedMapOrSet) {
+  if (!allowedMapOrSet.size) return []
+  const found = new Set()
+  QUOTED_PATH.lastIndex = 0
+  for (let match; (match = QUOTED_PATH.exec(source));) {
+    if (allowedMapOrSet.has(match[2])) found.add(match[2])
+  }
+  return [...found]
 }
 
 // The profile's saved connections, or none before the first sync. Executor is never served, so it is left out.
@@ -443,15 +599,17 @@ function savedConnections(store) {
   try {
     rows = JSON.parse(readFileSync(join(store, "connections.json"), "utf8"))
   } catch {
-    return []
+    return { names: [], rows: [] }
   }
-  return Array.isArray(rows) ? rows.filter(row => typeof row?.name === "string" && URL.canParse(row.url) && !isExecutorUrl(new URL(row.url))) : []
+  const usable = Array.isArray(rows) ? rows.filter(row => typeof row?.name === "string" && URL.canParse(row.url)) : []
+  // `connections add` matches a name against every saved row, so the names keep Executor's.
+  return { names: usable.map(row => row.name), rows: usable.filter(row => !isExecutorUrl(new URL(row.url))) }
 }
 
 const usage = "Run gateway --codex-home <absolute Codex home> --allow <server.tool> or --prompt <server.tool> for direct tools only."
 const grantsUnusable = failure("The gateway grants file cannot be used, so this gateway serves nothing. Fix it with everyplace connections grants. No calls were made.")
 
-export async function serveGateway({ env, workflows, operations, prepare, data, store, home, netlifyTeam, allowed: allowFlags = [], writesFrom, grantsFrom, promptGrants: promptFlags = [], accessRequests = false, manifest, skillFiles = false, input, output }) {
+export async function serveGateway({ env, cua, workflows, operations, prepare, data, store, home, netlifyTeam, allowed: allowFlags = [], writesFrom, grantsFrom, promptGrants: promptFlags = [], accessRequests = false, manifest, skillFiles = false, connectionWaitMs, runMs, input, output }) {
   if (grantsFrom !== undefined && !isAbsolute(grantsFrom)) throw new Error("--grants-from requires an absolute path.")
   if (accessRequests && grantsFrom === undefined) throw new Error("--access-requests needs --grants-from <file>, so a grant can reach this gateway.")
   const flagWrites = writeGrants(writesFrom)
@@ -491,13 +649,20 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
   }
   let grantsStamp = stampGrants()
   let grants = resolveGrants()
-  if (!grants.allowed.length && !grants.promptGrants.length && grantsFrom === undefined) throw new Error(usage)
+  if (cua === undefined && !grants.allowed.length && !grants.promptGrants.length && grantsFrom === undefined) throw new Error(usage)
   let grantsBroken = false
-  const { EVERYPLACE_CF_ACCESS_TOKEN, EVERYPLACE_CF_ACCOUNT, ...childEnv } = env
-  const access = cloudflareAccess(EVERYPLACE_CF_ACCOUNT, EVERYPLACE_CF_ACCESS_TOKEN, data)
+  const { EVERYPLACE_CF_ACCESS_TOKEN, EVERYPLACE_CF_ACCOUNT, EVERYPLACE_ACTIONS_HELPER, ...childEnv } = env
+  const local = [cloudflareAccess(EVERYPLACE_CF_ACCOUNT, EVERYPLACE_CF_ACCESS_TOKEN, data), actionsAccess(EVERYPLACE_ACTIONS_HELPER)].filter(Boolean)
+  const localServers = local.map(item => item.server)
+  const localPaths = new Set(localServers.flatMap(server => Object.keys(server.tools).map(name => server.name + "." + name)))
+  const remotePaths = paths => paths.filter(path => !localPaths.has(path))
+  // Codex opens its databases before it answers, and on a busy disk that alone can outlast a request.
+  // The gateway keeps nothing in them, so they go to the user's in-memory folder. Codex starts the gateway without XDG_RUNTIME_DIR.
+  const runtime = env.XDG_RUNTIME_DIR || (process.platform === "linux" ? "/run/user/" + process.getuid() : undefined)
   const profile = { ...childEnv, CODEX_HOME: home, EVERYPLACE_GATEWAY: "1" }
-  let writes, allowed, promptGrants, allowedSet, watchAllowed, watchAllowedSet, promptGrantSet, readable
-  let promptListPaths, allowedAliases, promptAliases, docsAliases, session
+  if (runtime && existsSync(runtime)) profile.CODEX_SQLITE_HOME = join(runtime, "everyplace", "codex")
+  let writes, allowed, promptGrants, allowedSet, watchAllowed, watchAllowedSet, promptGrantSet, readable, readableSet
+  let promptListPaths, allowedAliases, promptAliases, grantedAliases, docsAliases, session
   const retired = []
   function useGrants() {
     ;({ writes, allowed, promptGrants } = grants)
@@ -507,12 +672,14 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
     promptGrantSet = new Set(promptGrants)
     // A script may read only granted tools whose path it spells out, so each is checked before it starts.
     readable = allowed.filter(path => !writes.has(path))
+    readableSet = new Set(readable)
     promptListPaths = [...new Set([...watchAllowed, ...promptGrants])]
-    allowedAliases = new Set(allowed.map(path => path.slice(0, path.indexOf("."))))
+    allowedAliases = new Set(remotePaths(allowed).map(path => path.slice(0, path.indexOf("."))))
     promptAliases = new Set(promptListPaths.map(path => path.slice(0, path.indexOf("."))))
+    grantedAliases = new Set([...allowed, ...promptGrants].map(path => path.slice(0, path.indexOf("."))))
     docsAliases = allowed.some(path => /\.(get-page|list-pages)$/.test(path)) ? allowedAliases : undefined
     if (session) retired.push(session.close())
-    session = createCodexMcpSession(profile, home, { docsAliases })
+    session = createCodexMcpSession(profile, home, { docsAliases, connectionWaitMs })
   }
   useGrants()
   // `connections grant` and `revoke` replace the file, so a changed stamp applies them before the next request.
@@ -532,12 +699,11 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
     prepared = undefined
     firstRequest = true
   }
-  // Quoted, so naming my-docs.get-page does not also name docs.get-page.
-  const quoted = (source, paths) => paths.filter(path => [`"`, "'", "`"].some(quote => source.includes(quote + path + quote)))
   const scriptCalls = ({ code: source, endpoints = {} }) => {
     if (typeof source !== "string" || !source.trim() || source.length > MAX_SOURCE || !isRecord(endpoints)) return
-    const named = quoted(source, [...new Set(readable)])
-    if (Object.entries(endpoints).some(([path, endpoint]) => !named.includes(path) || !validEndpoint(endpoint))) return
+    const named = quoted(source, readableSet)
+    const namedSet = new Set(named)
+    if (Object.entries(endpoints).some(([path, endpoint]) => !namedSet.has(path) || !validEndpoint(endpoint))) return
     return named.map(path => ({ path, expectedEndpoint: endpoints[path] }))
   }
   const openIndex = () => data && docsAliases && !writes.size && !promptListPaths.length
@@ -555,7 +721,7 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
       const saved = prepared && await session.use((servers, _, publicSearch) => {
         const available = catalog(servers, allowed)
         return saveSearch(available, publicSearch, searchEntries(available))
-      }, { ...waitTarget(allowedAliases), search: true })
+      }, { ...waitTarget(allowedAliases), search: true, publicOnly: true })
       if (!saved) throw new Error("Cannot prepare search. Check all grants and use public docs with optional local Node servers.")
       return 0
     } finally {
@@ -569,7 +735,7 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
       : watchAllowedSet.has(path) || promptGrantSet.has(path) ? [path] : []
     if (!paths.length) return await read(new Map())
     const wait = path === undefined
-      ? waitTarget(promptAliases)
+      ? { ...waitTarget(promptAliases), fresh: true }
       : { waitFor: path.slice(0, path.indexOf(".")) }
     try {
       return await session.use(async (servers, invoke) => {
@@ -623,34 +789,144 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
       }, name)
     }),
   } : undefined
-  const index = (entries, live = []) => ({ entries, live, expires: Date.now() + 30_000 })
+  const index = (entries, stamp, { live = [], faults = new Map(), refused, exact, publicSearch } = {}) => {
+    const liveByName = new Map()
+    for (const row of live) {
+      const bucket = liveByName.get(row.name)
+      if (bucket) bucket.push(row)
+      else liveByName.set(row.name, [row])
+    }
+    return {
+      entries, stamp, live, liveByName, faults, refused, publicSearch, setup: undefined,
+      // Exact lookups and transient failures can supply an exact hit, never a word search.
+      partial: Boolean(exact || [...faults.values()].some(fault => fault !== FAULTS.disabled && fault !== FAULTS["sign-in"])),
+      // A keyring sign-in has no file stamp.
+      expires: Date.now() + (faults.size ? 5_000 : 30_000),
+    }
+  }
   let searchIndex
   let firstRequest = true
   let listing
+  let savedCache
+  let codexConfigCache
   // The store's saved connections belong to the Codex home this data folder syncs, not to other profiles' homes.
   const ownHome = store !== undefined && resolve(codexHome(env)) === resolve(home)
-  // Saved connections that still need a step on this computer. `codex mcp list` covers keys with no live status.
-  async function setupEntries(live) {
-    const saved = ownHome ? savedConnections(store) : []
-    if (!saved.length) return []
-    let servers
+  const connectionsFile = ownHome ? join(store, "connections.json") : ""
+  const configFile = join(home, "config.toml")
+  function cachedSavedConnections() {
+    if (!ownHome) return { stamp: "", names: [], rows: [] }
+    const stamp = fileStamp(connectionsFile)
+    if (savedCache && savedCache.stamp === stamp) return savedCache
+    const { names, rows } = savedConnections(store)
+    savedCache = { stamp, names, rows: rows.map(row => ({ ...row, address: URL.parse(row.url)?.href })) }
+    return savedCache
+  }
+  function cachedCodexServers() {
+    const stamp = fileStamp(configFile)
+    if (codexConfigCache && codexConfigCache.stamp === stamp) return codexConfigCache
     try {
-      servers = codexServers(home)
+      const servers = codexServers(home)
+      const byUrl = new Map()
+      const enabledKeys = []
+      for (const [key, server] of Object.entries(servers)) {
+        const enabled = server?.enabled !== false
+        if (enabled) enabledKeys.push(key)
+        const address = URL.parse(server?.url)?.href
+        if (address === undefined) continue
+        let bucket = byUrl.get(address)
+        if (!bucket) {
+          bucket = { keys: [], enabled: [] }
+          byUrl.set(address, bucket)
+        }
+        bucket.keys.push(key)
+        if (enabled) bucket.enabled.push(key)
+      }
+      codexConfigCache = { stamp, ok: true, servers, byUrl, enabledKeys }
     } catch {
+      codexConfigCache = { stamp, ok: false, servers: null, byUrl: null, enabledKeys: [] }
+    }
+    return codexConfigCache
+  }
+  // Codex cannot start from a config.toml it cannot parse, so the known list stays until the file reads again.
+  function readableConfig() {
+    return cachedCodexServers().ok
+  }
+  function ensureListing(stamp) {
+    if (!(listing?.expires > Date.now()) || listing.stamp !== stamp)
+      listing = { rows: configuredMcpServers(profile, home).catch(() => []), stamp, expires: Date.now() + 30_000 }
+    return listing
+  }
+  // Saved connections that still need a step on this computer. `codex mcp list` covers keys with no live status.
+  async function setupEntries(live, stamp, targetIndex) {
+    if (!ownHome) return []
+    const saved = cachedSavedConnections()
+    if (targetIndex?.setup && targetIndex.setup.savedStamp === saved.stamp && targetIndex.setup.configStamp === stamp
+        && (!targetIndex.setup.listingRef || targetIndex.setup.listingRef.expires > Date.now())) {
+      return targetIndex.setup.entries
+    }
+    if (!saved.rows.length) {
+      if (targetIndex) targetIndex.setup = { savedStamp: saved.stamp, configStamp: stamp, listingRef: null, entries: [] }
+      return []
+    }
+    const cfg = cachedCodexServers()
+    if (!cfg.ok) {
       // Codex reports a broken config.toml itself. Setup hints must not end the gateway.
       return []
     }
-    if (!(listing?.expires > Date.now()))
-      listing = { rows: configuredMcpServers(profile, home).catch(() => []), expires: Date.now() + 30_000 }
-    const sources = { servers, listed: await listing.rows, live, granted: [...allowed, ...promptGrants] }
-    const steps = new Map()
-    for (const row of saved) {
-      const step = setupStep(row, sources)
-      if (step) steps.set(step.path, step)
+    const liveByName = new Map()
+    for (const row of live) if (!liveByName.has(row.name)) liveByName.set(row.name, row)
+    let listed = []
+    let listingRef = null
+    if (cfg.enabledKeys.some(key => !liveByName.has(key))) {
+      listingRef = ensureListing(stamp)
+      listed = await listingRef.rows
     }
-    return [...steps.values()]
+    const listedByName = new Map()
+    for (const row of listed) if (!listedByName.has(row.name)) listedByName.set(row.name, row)
+    const steps = new Map()
+    let liveAddresses
+    const addKey = registrationKeys(saved.names, new Set(Object.keys(cfg.servers)))
+    for (const row of saved.rows) {
+      const bucket = cfg.byUrl.get(row.address)
+      const keys = bucket?.keys ?? []
+      const enabled = bucket?.enabled.filter(key => !lists || grantedAliases.has(key)) ?? []
+      if (keys.length && !enabled.length) continue
+      let missing
+      if (keys.length) {
+        let firstStep
+        let allMissing = true
+        for (let i = 0; i < enabled.length; i++) {
+          const key = enabled[i]
+          const step = missingStep({
+            key,
+            live: liveByName.get(key),
+            authStatus: listedByName.get(key)?.auth_status === "not_logged_in" ? "notLoggedIn" : undefined,
+            granted: grantedAliases.has(key),
+          })
+          if (!step) {
+            allMissing = false
+            break
+          }
+          if (i === 0) firstStep = step
+        }
+        missing = allMissing && firstStep
+      } else {
+        // Codex can also load a server that config.toml doesn't name, and a gateway limited to one team's
+        // Netlify lists serves no other connection.
+        if (lists) continue
+        liveAddresses ??= new Set(live.map(server => URL.parse(server.httpUrl)?.href))
+        if (liveAddresses.has(row.address)) continue
+        missing = "registration"
+      }
+      const path = enabled[0] ?? addKey(row.name)
+      const command = missing && setupCommand(missing, path)
+      if (command) steps.set(path, { path, description: SETUP_DESCRIPTIONS[missing], setup: { missing, command } })
+    }
+    const entries = [...steps.values()]
+    if (targetIndex) targetIndex.setup = { savedStamp: saved.stamp, configStamp: stamp, listingRef, entries }
+    return entries
   }
-  function search(entries, query, steps, faults = new Map(), setup = []) {
+  function search(entries, query, steps, faults = new Map(), setup = [], cached = false, refused) {
     const ranked = rankEntries(entries, query ?? "")
     const schemas = query?.trim() ? SCHEMAS : ranked.length <= SCHEMAS ? ranked.length : 0
     const matches = shorten(ranked, schemas).map(({ path: label, ...entry }) => ({
@@ -660,14 +936,21 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
     steps.push({ server: "everyplace", tool: "search", status: matches.length ? "success" : "empty" })
     // Setup entries follow the tools, and a connector one of them names leaves the note below.
     const missing = rankEntries(setup.map(entry => ({ label: entry.path, keywords: entry.description, entry })), query ?? "").map(({ entry }) => entry)
+    if (missing.length) faults = new Map(faults)
     for (const { path } of missing) faults.delete(path)
     const reply = json([...matches, ...missing])
     const note = text => reply.result.content.push({ type: "text", text })
     // With nothing loaded, the connector note below is the whole answer, and a setup entry already names the next step.
-    if (!matches.length && !missing.length && (entries.length || !faults.size)) note(emptySearch(entries, writes))
-    if (!faults.size) return reply
-    const names = Array.from(faults, ([alias, { why }]) => `${alias} (${why})`).join(", ")
-    note(`Not loaded, so their tools are missing from this list although they may exist: ${names}. Retry once. If it repeats, sign in to or check that server in the selected Codex home.`)
+    if (!matches.length && !missing.length && (entries.length || !faults.size)) {
+      note(allowedSet.has(query?.trim()) ? "Tool unavailable. Search by server name to check the connection." : emptySearch(entries, writes))
+    }
+    if (faults.size) {
+      const names = Array.from(faults, ([alias, { why }]) => `${alias} (${why})`).join(", ")
+      note(`Not loaded, so their tools are missing from this list although they may exist: ${names}. Retry once. If it repeats, sign in to or check that server in the selected Codex home.`)
+    }
+    if (refused?.size)
+      note(`Granted but not served, so missing from this list: ${refusedWrites(refused)}. The owner fixes the grant with everyplace connections grant or the server in the selected Codex home.`)
+    if (cached && matches.length) note("Cached tool list. Schemas may have changed since discovery.")
     return reply
   }
   const refuse = observe((steps, name) => {
@@ -677,6 +960,9 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
   // Grants from a file can gain a write without a restart, so such a gateway always offers write.
   const writable = writes.size > 0 || grantsFrom !== undefined
   const offered = gatewayTools(writable)
+  if (cua) offered.push(tool("list_computers", "Find computers for computer use",
+    "List computers enabled for computer use (CUA) in this profile. Respect a named target. Otherwise try online preferred computers before available ones. Follow the computer's instructions using existing skills or tools. Online means recent sync only. Verify access and permissions separately.",
+    { type: "object", properties: {}, additionalProperties: false }))
   if (manifest !== undefined) offered.push(skills(skillFiles))
   if (writable) {
     offered.push({
@@ -724,40 +1010,84 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
       }
       reloadGrants()
       if (grantsBroken) return grantsUnusable
+      if (name === "list_computers") {
+        try {
+          return json(await cua())
+        } catch (error) {
+          return failure(error?.unanswered
+            ? "Could not read computer preferences, because Everyplace did not answer twice. This says nothing about the pairing. Retry once."
+            : [401, 403].includes(error?.status)
+              ? "Could not read computer preferences. Check the pairing and connection before choosing a computer."
+              : answerFailure("Reading computer preferences", error))
+        }
+      }
       const writing = name === "write"
-      let calls
+      const initialGrants = grantsStamp
+      let calls, query, exact, stamp
+      const changed = () => initialGrants !== grantsStamp || initialGrants !== stampGrants() || stamp !== configStamp(home)
+      const retrySearch = () => failure("The gateway grants or Codex home changed during search. Search again.")
       if (name === "search") {
         if (args.query !== undefined && typeof args.query !== "string") return invalid
-        if (!allowed.length) return search([], args.query, steps, undefined, await setupEntries([]))
+        stamp = configStamp(home)
+        if (!allowed.length) return search([], args.query, steps, undefined, await setupEntries([], stamp))
         if (firstRequest) {
           firstRequest = false
           prepared = openIndex()
-          if (prepared?.entries) searchIndex = index(prepared.entries)
+          if (prepared?.entries) searchIndex = index(prepared.entries, stamp)
         }
-        if (searchIndex?.expires > Date.now()) return search(searchIndex.entries, args.query, steps, undefined, await setupEntries(searchIndex.live))
+        query = args.query?.trim()
+        if (allowedSet.has(query)) exact = query
+        if (searchIndex?.expires > Date.now() && (searchIndex.stamp === stamp || !readableConfig())) {
+          const currentIndex = searchIndex
+          const { entries, live, partial, faults, refused } = currentIndex
+          if (exact) {
+            currentIndex.byPath ??= new Map(entries.map(entry => [entry.label, entry]))
+            const hit = currentIndex.byPath.get(exact)
+            if (hit) return search([hit], exact, steps)
+          } else if (!partial) {
+            const setup = await setupEntries(live, stamp, currentIndex)
+            return changed() ? retrySearch() : search(entries, args.query, steps, faults, setup, true, refused)
+          }
+        }
       } else if (writing) {
         if (!validCall(args)) return invalid
         calls = [args]
       } else {
         calls = scriptCalls(args)
         if (!calls) return invalid
-        if (!calls.length && quoted(args.code, [...writes.keys()]).length) return wrongTool
+        if (!calls.length && quoted(args.code, writes).length) return wrongTool
         if (!calls.length) return failure("No allowed read path is written as a quoted string in the script. Find paths with search. No reads were made.")
         if (calls.length > 1 && calls.some(call => watchAllowedSet.has(call.path))) return watchAlone
       }
 
       firstRequest = false
-      searchIndex = undefined
+      const previous = searchIndex
+      const invalidateSearch = () => { if (searchIndex === previous) searchIndex = undefined }
+      const fresh = writing || Boolean(calls?.some(call => call.expectedEndpoint !== undefined))
+      if (!calls || fresh || !previous?.live.length) searchIndex = undefined
       if (writing && !writes.has(args.path)) return wrongTool
-      const paths = calls ? calls.map(call => call.path) : allowed
+      const paths = calls ? calls.map(call => call.path) : exact ? [exact] : allowed
+      const remote = remotePaths(paths)
+      const aliases = calls || exact ? new Set(remote.map(path => path.slice(0, path.indexOf(".")))) : allowedAliases
+      if (!calls && !exact && ownHome) {
+        const saved = cachedSavedConnections()
+        if (saved.rows.length) {
+          const cfg = cachedCodexServers()
+          if (cfg.ok && cfg.enabledKeys.some(key => !aliases.has(key))) ensureListing(stamp)
+        }
+      }
       const wait = calls
-        ? waitTarget(new Set(paths.map(callPath => callPath.slice(0, callPath.indexOf(".")))))
-        : { ...waitTarget(allowedAliases), search: true, publicOnly: Boolean(prepared) }
+        ? { ...waitTarget(aliases), fresh }
+        : { ...waitTarget(aliases), search: true, broad: !exact, publicOnly: Boolean(prepared) }
       let subject = name === "execute" ? "Listing the connections" : `The ${name} request`
       let stopped = false
+      let reading
+      let dispatching = false
       try {
-        const handle = async (servers, invoke, publicSearch) => {
-          const available = catalog(servers, paths, writes)
+        const availableTools = (servers, refused) => {
+          const available = catalog(servers, remote, writes, refused)
+          const owned = paths.filter(path => localPaths.has(path))
+          for (const [path, target] of catalog(localServers, owned, writes, refused)) available.set(path, target)
           if (lists) {
             for (const [path, target] of available) {
               const { httpOrigin, httpUrl, authStatus, pluginId } = target.server
@@ -766,23 +1096,41 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
               else target.inputSchema = { type: "object", const: lists.get(path) }
             }
           }
+          return available
+        }
+        if (query && !exact && !prepared && (aliases.size > 1 || remote.length < paths.length))
+          wait.hasMatch = servers => rankEntries(searchEntries(availableTools(servers)), query, 1).length > 0
+        const handle = async (servers, invoke, publicSearch, invalidateStatus) => {
+          const refused = new Map()
+          const available = availableTools(servers, refused)
           if (!calls) {
             const entries = searchEntries(available)
-            if (entries.length === allowedSet.size) searchIndex = index(entries, servers)
-            if (prepared) {
+            const faults = connectorFaults(servers, aliases)
+            const nextIndex = index(entries, stamp, { live: servers, faults, refused, exact, publicSearch })
+            const setup = exact ? [] : await setupEntries(servers, stamp, nextIndex)
+            if (changed()) return retrySearch()
+            searchIndex = nextIndex
+            if (exact) return search(entries, exact, steps, faults, undefined, false, refused)
+            if (prepared && publicSearch) {
               try {
                 if (!saveSearch(available, publicSearch, entries)) prepared = undefined
               } catch {
                 process.stderr.write("Could not refresh the local gateway search index. Run gateway prepare again.\n")
               }
             }
-            return search(entries, args.query, steps, connectorFaults(servers, allowedAliases), await setupEntries(servers))
+            return search(entries, args.query, steps, faults, setup, false, refused)
           }
           if (writing) steps.push(planned(available.get(args.path)))
           if (!calls.every(call => available.has(call.path))) {
-            const faults = connectorFaults(servers, new Set(paths.map(callPath => callPath.slice(0, callPath.indexOf(".")))))
+            for (const path of remote) {
+              if (!available.has(path)) invalidateStatus(path.slice(0, path.indexOf(".")))
+            }
+            invalidateSearch()
+            const faults = connectorFaults(servers, aliases)
             const named = Array.from(faults, ([alias, { why, next }]) => `Connector ${alias} ${why}. ${next}`)
-            return failure(named.length ? `${named.join(" ")} No calls were made.` : "Tool unavailable. Search this gateway for allowed tools.")
+            if (named.length) return failure(`${named.join(" ")} No calls were made.`)
+            if (refused.size) return failure(`Granted but not served: ${refusedWrites(refused)}. The owner fixes the grant with everyplace connections grant or the server in the selected Codex home. No calls were made.`)
+            return failure("Tool unavailable. Search this gateway for allowed tools.")
           }
           if (calls.some(call => call.expectedEndpoint !== undefined && call.expectedEndpoint !== available.get(call.path).server.httpUrl))
             return endpointMismatch
@@ -791,7 +1139,9 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
             const input = args.input ?? {}
             if (target.grant.match !== "any" && !Object.entries(target.grant.match).every(([key, value]) => Object.hasOwn(input, key) && isDeepStrictEqual(input[key], value)))
               return failure("The input does not match the write grant. No change was attempted.")
-            if (containsSecret(JSON.stringify(input))) return failure("Stopped before sending potentially sensitive data.")
+            if (containsSecret(JSON.stringify(input)))
+              return failure(`Stopped before sending potentially sensitive data. It is in ${secretPlace(input)}. Remove or reword that part, then retry. No change was sent.`)
+            dispatching = true
             const { content, structuredContent, isError } = await dispatch(invoke, target, input, steps[0])
             if (isError) {
               const refused = rejection({ content, structuredContent, isError })
@@ -809,31 +1159,57 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
             subject = `Read ${position} (${path})`
             stopped = true
             steps.push(planned(target))
-            return readOne(invoke, target, input, steps.at(-1), subject)
-          })
-          if (run.reply) return run.reply
+            reading = { step: steps.at(-1), before: position - 1 }
+            return readOne(invoke, target, input, reading.step, subject)
+          }, runMs === undefined ? undefined : { runMs })
+          if (run.reply) {
+            if (run.reply.result?.isError) invalidateSearch()
+            return run.reply
+          }
           // A script can join screened pieces into a secret, so its own words are screened again.
-          if (run.stopped ? containsSecret(run.stopped) : valueContainsSecret(run.text)) return sensitive
-          if (run.stopped) return failure(run.stopped)
+          if (run.stopped ? containsSecret(run.stopped) : valueContainsSecret(run.text)) {
+            invalidateSearch()
+            return sensitive
+          }
+          if (run.stopped) {
+            invalidateSearch()
+            return failure(run.stopped)
+          }
+          if (previous && !servers.every(server => {
+            const rows = previous.liveByName.get(server.name)
+            return rows !== undefined && rows.some(row => row === server || isDeepStrictEqual(row, server))
+          })) invalidateSearch()
           return { result: { content: [{ type: "text", text: run.text }] } }
         }
-        if (!access || !paths.some(path => path.startsWith("cloudflare_access."))) return await session.use(handle, wait)
-        const withAccess = (servers, invoke, publicSearch) => handle([...servers, access.server],
-          (server, name, input) => server === access.server ? access.invoke(name, input) : invoke(server, name, input), publicSearch)
-        if (paths.every(path => path.startsWith("cloudflare_access."))) return await withAccess([])
-        return await session.use(withAccess, wait)
+        if (name === "execute" && remote.length > 0) prewarmWorker()
+        if (remote.length === paths.length) return await session.use(handle, wait)
+        const withLocal = (servers, invoke, publicSearch, invalidateStatus) => handle(servers, (server, name, input) => {
+          const item = local.find(item => item.server === server)
+          return item ? item.invoke(name, input) : invoke(server, name, input)
+        }, publicSearch, invalidateStatus)
+        if (!remote.length) return await withLocal([])
+        return await session.use(withLocal, wait)
       } catch (error) {
-        if (writing) return error?.code === "CODEX_SCOPE" ? failure(codexFailure(error, "The write")) : unconfirmed
-        return failure(codexFailure(error, subject, stopped))
+        invalidateSearch()
+        if (writing && (!dispatching || error?.unsent)) {
+          const stage = dispatching ? "The write" : "Listing the connections"
+          return failure(`${codexFailure(error, stage)} The change was not sent.`)
+        }
+        if (writing && error?.code === "CODEX_TIMEOUT") return unanswered(steps[0].durationMs)
+        if (writing) return ["CODEX_SCOPE", "CODEX_INVALID"].includes(error?.code) ? failure(codexFailure(error, "The write")) : unconfirmed
+        if (error?.alias) subject = `Connector ${error.alias}`
+        return failure(codexFailure(error, subject, stopped, reading && { ms: reading.step.durationMs, before: reading.before }))
       }
     }), {
-      prompts, instructions: operations?.instructions, operations: operations?.operations,
+      prompts, operations: operations?.operations,
+      instructions: cua ? [computerUseInstructions, operations?.instructions].filter(Boolean).join(" ") : operations?.instructions,
       refuse: (name, args) => name === "describe" || name === "call" || (name === "execute" && isRecord(args) && Object.hasOwn(args, "calls"))
         ? refuse(name) : undefined,
     })
   } finally {
     process.off("SIGINT", onSignal)
     process.off("SIGTERM", onSignal)
+    workflows?.close?.()
     await Promise.all([session.close(), ...retired])
   }
   return 0

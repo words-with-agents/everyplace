@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { HOSTED_ORIGIN } from "../../../shared/origin"
 import { signInTarget } from "../../../shared/workspace-routes"
+import { keepDraft } from "~/utils/service-draft"
 
 const { providers } = defineProps<{ providers?: AuthProviders | null }>()
 const emit = defineEmits<{ signedIn: []; passkeyIntent: [] }>()
@@ -33,7 +34,7 @@ async function run(kind: Pending, action: () => Promise<{ error?: { code?: strin
     if (failure) error.value = failure
     else if (!result?.error && kind !== "github" && kind !== "google") emit("signedIn")
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : fallback
+    error.value = problemText(cause)
   } finally {
     // An OAuth sign-in leaves the page; keep its button busy until it does.
     if (kind === "passkey" || kind === "signup" || error.value) pending.value = null
@@ -41,7 +42,10 @@ async function run(kind: Pending, action: () => Promise<{ error?: { code?: strin
 }
 
 const withProvider = (provider: "github" | "google") =>
-  run(provider, () => $auth.signIn.social({ provider, callbackURL: signInTarget(url), errorCallbackURL: signInTarget(url, true) }), `Couldn't start ${provider === "github" ? "GitHub" : "Google"} sign-in.`)
+  run(provider, () => {
+    keepDraft()
+    return $auth.signIn.social({ provider, callbackURL: signInTarget(url), errorCallbackURL: signInTarget(url, true) })
+  }, `Couldn't start ${provider === "github" ? "GitHub" : "Google"} sign-in.`)
 
 const withPasskey = () => run("passkey", () => $auth.signIn.passkey(), "That passkey didn't work. Try another one.")
 

@@ -272,6 +272,8 @@ export function parseLimits(provider: Provider, usage: Usage, now: number): Limi
   function window(used: number | undefined | null, at?: number | string | null) {
     if (used == null || !Number.isFinite(used) || used < 0 || used > 100) return
     const ms = typeof at === "number" ? at * 1000 : Date.parse(at ?? "")
+    // Only an explicit null confirms that Claude has no current reset.
+    if (provider === "claude" && at !== null && !Number.isFinite(ms)) return
     return { left: 100 - used, renews: Number.isFinite(ms) ? ms : null }
   }
   if (provider === "claude") {

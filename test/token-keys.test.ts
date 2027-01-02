@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { test } from "node:test"
 import { defaultKeyHasher } from "@better-auth/api-key"
 import type { OrganizationList, OrganizationMembers } from "../shared/organizations.ts"
@@ -91,7 +92,10 @@ test("the serving worker can revoke a CLI token created before the organization 
 })
 
 test("tokens the old release minted after the first migration move into the api-key plugin while the serving Worker keeps its SQL access", async () => {
-  const { db, migrate } = seededDb("20261220110000_drop_old_token_stores")
+  // The migration only moves rows, so it runs here on today's schema, which the app's own writes below need.
+  const { db, migrate: createSchema } = seededDb()
+  createSchema()
+  const migrate = () => db.$client.exec(readFileSync(new URL("../server/databases/default/migrations/20261220110000_drop_old_token_stores/migration.sql", import.meta.url), "utf8"))
   const keys = testKeys(db)
   const { run, profile, orgItem, personalItem, orgId } = await owner(db)
   const [cli, agent, skill, machine] = [legacy(), legacy(), legacy(), "lo_" + crypto.randomUUID().replaceAll("-", "")]
@@ -109,7 +113,7 @@ test("tokens the old release minted after the first migration move into the api-
   assert.equal((await organizationCliUser(db, keys, "Bearer " + cli, profile, list)).userId, "owner")
   assert.equal((await readAgentRelease(db, keys, "Bearer " + agent, orgItem, 1)).itemId, orgItem)
   assert.equal((await skillToken(db, keys, "Bearer " + skill)).itemId, personalItem)
-  assert.equal((await machineFromToken(db, keys, "Bearer " + machine)).id, "mc_late")
+  assert.equal((await machineFromToken(db, "Bearer " + machine)).id, "mc_late")
   assert.deepEqual((await run(list) as OrganizationList).cliTokens, [{ id: "ot_cli", createdAt: 1 }])
   assert.deepEqual((await run({ action: "members", slug }) as OrganizationMembers).tokens, [{ id: "ot_agent", name: "Bot", itemIds: [orgItem] }])
   await run({ action: "revoke-cli", tokenId: "ot_cli" })

@@ -1,4 +1,4 @@
-export const workspaceViews = ["home", "plugins", "guide", "skills", "add-skill", "connections", "models", "teleproxy", "webhooks", "tasks", "scripts", "instructions", "computers", "usage", "history", "doctor", "feedback", "link"] as const
+export const workspaceViews = ["home", "workflows", "plugins", "guide", "skills", "add-skill", "connections", "models", "teleproxy", "webhooks", "tasks", "scripts", "instructions", "computers", "usage", "history", "doctor", "feedback", "link"] as const
 export type View = typeof workspaceViews[number]
 
 export function viewPath(view: View) {
@@ -18,7 +18,7 @@ export function workspaceView(path: string, allowed: readonly View[]) {
 }
 
 export function signInTarget(url: URL, failed = false) {
-  const path = url.pathname === "/oauth" ? "/oauth" : viewPath(section(url.pathname))
+  const path = ["/oauth", "/services"].includes(url.pathname) ? url.pathname : viewPath(section(url.pathname))
   const query = url.search.slice(1).split("&").filter(Boolean)
   const params = url.searchParams.has("auth_error")
     ? query.filter(part => ![...new URLSearchParams(part).keys()].some(key => ["auth_error", "error", "error_description"].includes(key)))

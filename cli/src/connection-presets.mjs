@@ -1,5 +1,6 @@
 // OAuth scopes for services whose MCP servers need them named, from Google's MCP server guides
-// (developers.google.com/workspace/{calendar,gmail}/api/guides/configure-mcp-server).
+// (developers.google.com/workspace/{calendar,gmail}/api/guides/configure-mcp-server) and, for Search Console,
+// from the scopes its server lists at /.well-known/oauth-protected-resource/mcp.
 const scope = name => `https://www.googleapis.com/auth/${name}`
 
 const CALENDAR_EVENTS = [scope("calendar.events")]
@@ -25,13 +26,18 @@ const PRESETS = {
       create_filter: [scope("gmail.settings.basic")],
     },
   },
+  // Both of its tools, sites_list and query, only read.
+  "searchconsole.googleapis.com": { metadata: [scope("webmasters.readonly")], read: [scope("webmasters.readonly")], writes: {} },
 }
 
 /** Google's hosted MCP servers have no dynamic client registration, so they need an OAuth client. */
 export const needsClient = url => URL.parse(url)?.hostname.endsWith(".googleapis.com") ?? false
 
-/** A hosted MCP server such as gmailmcp.googleapis.com. Other googleapis.com hosts, such as Cloud Storage, serve anyone's files. */
-export const hostedByGoogle = url => /^https:\/\/[a-z]+mcp\.googleapis\.com$/.test(URL.parse(url)?.origin)
+/**
+ * A hosted MCP server such as gmailmcp.googleapis.com, or Search Console's, which has no `mcp` in its host.
+ * Other googleapis.com hosts, such as Cloud Storage, serve anyone's files.
+ */
+export const hostedByGoogle = url => /^https:\/\/(?:[a-z]+mcp|searchconsole)\.googleapis\.com$/.test(URL.parse(url)?.origin)
 
 /**
  * The scopes for `access` (`metadata` or `read`) plus each write tool, or undefined for a service

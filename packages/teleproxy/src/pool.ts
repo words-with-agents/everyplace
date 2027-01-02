@@ -2,15 +2,19 @@ import { existsSync, readFileSync } from "node:fs"
 import { Agent as HttpAgent, request as httpRequest, type IncomingMessage } from "node:http"
 import { Agent as HttpsAgent, request as httpsRequest } from "node:https"
 import { join } from "node:path"
-import { pipeline, Readable } from "node:stream"
+import { pipeline } from "node:stream"
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib"
 import { pollClaude } from "./claude-usage.ts"
 import { replaceFile } from "./claude-launch.mjs"
 import { chatRequest, chatReply } from "./chat.ts"
 import { applySubscriptionEnds } from "./subscriptions.ts"
-import { accountExpiresAt, fresh, readAccounts, type Account } from "./accounts.ts"
-import { discardLimitResponse, trackResponseIds, turnStateHeader } from "./continuations.ts"
+import { accountExpiresAt, fresh, readAccounts, rejected, subscriptionEnded, type Account } from "./accounts.ts"
+import { attachCloseHook, createNodeStreamResponse, discardLimitResponse, pinnedRejection, trackResponseIds, turnStateHeader } from "./continuations.ts"
 import { affinityKey, affinityTtl, backAt, parseLimits, remaining, Router, type Caller, type Window } from "./routing.ts"
+
+function canRoute(account: Account, now: number) {
+  return !account.needsLogin && !subscriptionEnded(account, now)
+}
 
 const codexApi = "https://chatgpt.com/backend-api/codex"
 const quotaBase = "https://chatgpt.com/backend-api/wham/"
@@ -26,18 +30,22 @@ type ModelBody = { model?: string, prompt_cache_key?: string, previous_response_
 export type RequestBody = Buffer | ReadableStream<Uint8Array> | undefined
 export type ParsedBody = { value: unknown, valid: boolean }
 
+// A reply can hold its socket for minutes, so a socket cap would queue new requests while their timeout runs.
+// `timeout` closes idle sockets before the upstream does. Node never applies it to a socket with a request on it.
 const keepAliveHttpAgent = new HttpAgent({
   keepAlive: true,
   keepAliveMsecs: 30_000,
-  maxSockets: 64,
+  maxSockets: Infinity,
   maxFreeSockets: 16,
+  timeout: 60_000,
   scheduling: "lifo",
 })
 const keepAliveHttpsAgent = new HttpsAgent({
   keepAlive: true,
   keepAliveMsecs: 30_000,
-  maxSockets: 64,
+  maxSockets: Infinity,
   maxFreeSockets: 16,
+  timeout: 60_000,
   maxCachedSessions: 100,
   scheduling: "lifo",
 })
@@ -105,7 +113,7 @@ export const keepAliveFetch: typeof fetch = async (input, init) => {
     }
     const onAbort = () => {
       const reason = signal?.reason instanceof Error ? signal.reason : new DOMException("The operation was aborted.", "AbortError")
-      // A queued request may not emit error until the agent assigns a socket.
+      // A request without a socket yet does not emit its error until the agent assigns one.
       if (!settled) {
         settled = true
         reject(reason)
@@ -158,8 +166,7 @@ export const keepAliveFetch: typeof fetch = async (input, init) => {
         // Pipeline propagates errors and downstream cancellation in both directions.
         pipeline(res, decoder, () => {})
       }
-      const webBody = Readable.toWeb(decoder ?? res) as ReadableStream<Uint8Array>
-      resolve(new Response(webBody, { status, statusText: res.statusMessage, headers: resHeaders }))
+      resolve(createNodeStreamResponse(decoder ?? res, { status, statusText: res.statusMessage, headers: resHeaders }))
     })
 
     if (bodyBuf !== undefined) {
@@ -215,34 +222,95 @@ function skipWs(buf: Buffer, i: number, len: number): number {
   return i
 }
 
-// Subtraction sets a high bit for a byte below the threshold. Mask out
-// bytes whose high bit was already set (UTF-8 continuation and lead bytes).
-function hasByteBelow(word: number, threshold: number) {
-  return (word - threshold) & ~word & 0x80808080
-}
+const emptyU32 = new Uint32Array(0)
+const validEscape = new Uint8Array(256)
+for (const ch of '"\\/bfnrt') validEscape[ch.charCodeAt(0)] = 1
+const validHex = new Uint8Array(256)
+for (let c = 0x30; c <= 0x39; c++) validHex[c] = 1
+for (let c = 0x41; c <= 0x46; c++) validHex[c] = 1
+for (let c = 0x61; c <= 0x66; c++) validHex[c] = 1
 
-function skipString(buf: Buffer, pos: number): number {
-  const len = buf.length
-  for (let i = pos + 1; i < len; i++) {
-    // Skip four bytes unless one is a control, quote, or backslash.
-    while (i + 4 <= len) {
-      const word = buf.readUInt32LE(i)
-      if (hasByteBelow(word, 0x20202020) || hasByteBelow(word ^ 0x22222222, 0x01010101)
-        || hasByteBelow(word ^ 0x5c5c5c5c, 0x01010101)) break
-      i += 4
-    }
-    if (i === len) return -1
-    const ch = buf[i]
-    if (ch === 0x22) return i + 1
-    if (ch < 0x20) return -1
-    if (ch !== 0x5c) continue
-    const escape = buf[++i]
-    if (escape === 0x75) {
-      for (let n = 0; n < 4; n++) {
-        const digit = buf[++i]
-        if (!(digit >= 48 && digit <= 57) && !((digit | 32) >= 97 && (digit | 32) <= 102)) return -1
+function skipString(buf: Buffer, pos: number, len: number, u32: Uint32Array, align: number, wordCount: number): number {
+  let i = pos + 1
+  while (i < len) {
+    // Drain 0..3 prefix bytes until (i - align) is 4-byte aligned.
+    while (i < len && ((i - align) & 3) !== 0) {
+      const ch = buf[i]
+      if (ch === 0x22) return i + 1
+      if (ch < 0x20) return -1
+      if (ch === 0x5c) {
+        if (++i >= len) return -1
+        const escape = buf[i]
+        if (escape === 0x75) {
+          if (i + 4 >= len) return -1
+          if (!(validHex[buf[i + 1]] & validHex[buf[i + 2]] & validHex[buf[i + 3]] & validHex[buf[i + 4]])) return -1
+          i += 4
+        } else if (!validEscape[escape]) {
+          return -1
+        }
       }
-    } else if (!'"\\/bfnrt'.includes(String.fromCharCode(escape))) return -1
+      i++
+    }
+    if (i >= len) return -1
+    let w = (i - align) >>> 2
+    // Check one word first so short keys finish without reading 3 extra words.
+    if (w < wordCount) {
+      const word = u32[w]
+      const q = word ^ 0x22222222
+      const s = word ^ 0x5c5c5c5c
+      if (!((((word - 0x20202020) & ~word) | ((q - 0x01010101) & ~q) | ((s - 0x01010101) & ~s)) & 0x80808080)) {
+        w++
+        // 4x unrolled SWAR word loop (16 bytes per iteration).
+        while (w + 4 <= wordCount) {
+          const w0 = u32[w]
+          const w1 = u32[w + 1]
+          const w2 = u32[w + 2]
+          const w3 = u32[w + 3]
+          const q0 = w0 ^ 0x22222222, s0 = w0 ^ 0x5c5c5c5c
+          const q1 = w1 ^ 0x22222222, s1 = w1 ^ 0x5c5c5c5c
+          const q2 = w2 ^ 0x22222222, s2 = w2 ^ 0x5c5c5c5c
+          const q3 = w3 ^ 0x22222222, s3 = w3 ^ 0x5c5c5c5c
+          if (
+            (
+              ((w0 - 0x20202020) & ~w0) | ((q0 - 0x01010101) & ~q0) | ((s0 - 0x01010101) & ~s0)
+              | ((w1 - 0x20202020) & ~w1) | ((q1 - 0x01010101) & ~q1) | ((s1 - 0x01010101) & ~s1)
+              | ((w2 - 0x20202020) & ~w2) | ((q2 - 0x01010101) & ~q2) | ((s2 - 0x01010101) & ~s2)
+              | ((w3 - 0x20202020) & ~w3) | ((q3 - 0x01010101) & ~q3) | ((s3 - 0x01010101) & ~s3)
+            ) & 0x80808080
+          ) break
+          w += 4
+        }
+        while (w < wordCount) {
+          const nw = u32[w]
+          const nq = nw ^ 0x22222222
+          const ns = nw ^ 0x5c5c5c5c
+          if ((((nw - 0x20202020) & ~nw) | ((nq - 0x01010101) & ~nq) | ((ns - 0x01010101) & ~ns)) & 0x80808080) break
+          w++
+        }
+      }
+    }
+    i = align + (w << 2)
+    // Single-pass drain for the flagged word or final 0..3 trailing bytes.
+    const stop = w < wordCount ? i + 4 : len
+    while (i < stop) {
+      const ch = buf[i]
+      if (ch === 0x22) return i + 1
+      if (ch < 0x20) return -1
+      if (ch === 0x5c) {
+        if (++i >= len) return -1
+        const escape = buf[i]
+        if (escape === 0x75) {
+          if (i + 4 >= len) return -1
+          if (!(validHex[buf[i + 1]] & validHex[buf[i + 2]] & validHex[buf[i + 3]] & validHex[buf[i + 4]])) return -1
+          i += 4
+        } else if (!validEscape[escape]) {
+          return -1
+        }
+        i++
+        break
+      }
+      i++
+    }
   }
   return -1
 }
@@ -273,10 +341,10 @@ function skipNumber(buf: Buffer, pos: number, len: number): number {
   return i
 }
 
-function skipValue(buf: Buffer, pos: number, len: number, depth = 0): number {
+function skipValue(buf: Buffer, pos: number, len: number, u32: Uint32Array, align: number, wordCount: number, depth = 0): number {
   if (pos >= len) return -1
   const b = buf[pos]
-  if (b === 0x22) return skipString(buf, pos)
+  if (b === 0x22) return skipString(buf, pos, len, u32, align, wordCount)
   if (b === 0x7b || b === 0x5b) {
     // Bound recursion and let JSON.parse handle unusually deep payloads.
     if (depth >= 128) return -1
@@ -287,13 +355,13 @@ function skipValue(buf: Buffer, pos: number, len: number, depth = 0): number {
     for (;;) {
       if (object) {
         if (buf[i] !== 0x22) return -1
-        i = skipString(buf, i)
+        i = skipString(buf, i, len, u32, align, wordCount)
         if (i < 0) return -1
         i = skipWs(buf, i, len)
         if (buf[i] !== 0x3a) return -1
         i = skipWs(buf, i + 1, len)
       }
-      i = skipValue(buf, i, len, depth + 1)
+      i = skipValue(buf, i, len, u32, align, wordCount, depth + 1)
       if (i < 0) return -1
       i = skipWs(buf, i, len)
       if (buf[i] === close) return i + 1
@@ -347,6 +415,10 @@ function scanResponsesBody(buf: Buffer): ModelBody | undefined {
   i = skipWs(buf, i + 1, len)
   if (i >= len || buf[i] === 0x7d) return undefined
 
+  const align = (4 - (buf.byteOffset & 3)) & 3
+  const wordCount = len > align ? (len - align) >>> 2 : 0
+  const u32 = wordCount > 0 ? new Uint32Array(buf.buffer, buf.byteOffset + align, wordCount) : emptyU32
+
   let model: string | undefined
   let promptCacheKey: string | undefined
   let previousResponseId: string | undefined
@@ -355,7 +427,7 @@ function scanResponsesBody(buf: Buffer): ModelBody | undefined {
   for (;;) {
     if (i >= len || buf[i] !== 0x22) return undefined
     const keyStart = i
-    const keyEnd = skipString(buf, i)
+    const keyEnd = skipString(buf, i, len, u32, align, wordCount)
     if (keyEnd < 0) return undefined
     const field = matchTopLevelKey(buf, keyStart, keyEnd)
     if (field < 0) return undefined
@@ -364,7 +436,7 @@ function scanResponsesBody(buf: Buffer): ModelBody | undefined {
     i = skipWs(buf, i + 1, len)
     if (i >= len) return undefined
     const valStart = i
-    const valEnd = skipValue(buf, valStart, len)
+    const valEnd = skipValue(buf, valStart, len, u32, align, wordCount)
     if (valEnd < 0) return undefined
     if (field === 1) {
       if (buf[valStart] === 0x22) {
@@ -435,7 +507,7 @@ export function parseRequestBody(body: Buffer | undefined, chat: boolean, pullfr
     streaming = data.stream === true
     includeUsage = data.stream_options?.include_usage === true
     data = chatRequest(data, pullfrogModel)
-    if (!data) return Response.json({ error: { message: "Unsupported chat request: Chat Completions accepts only text messages, function tools and tool results. It rejects unknown options, non-text content and a model Teleproxy cannot resolve (the pullfrog alias needs TELEPROXY_PULLFROG_MODEL)." } }, { status: 400 })
+    if (typeof data === "string") return Response.json({ error: { message: `Unsupported chat request: ${data}. Chat Completions accepts only text messages, function tools and tool results.` } }, { status: 400 })
     rewritten = Buffer.from(JSON.stringify(data))
   }
   const payload: ModelBody = {
@@ -460,6 +532,7 @@ function holdBusy(response: Response, release: () => void, signal: AbortSignal):
     return response
   }
   signal.addEventListener("abort", release, { once: true })
+  if (attachCloseHook(response, release)) return response
   const reader = response.body.getReader()
   const body = new ReadableStream<Uint8Array>({
     async pull(controller) {
@@ -492,12 +565,13 @@ export const anthropicDisabled = "Anthropic API access is disabled. This endpoin
 
 // Without `pinned`, every subscription is out of quota and `until` is when the first one is back.
 // With it, only the subscription the conversation is pinned to is, and `others` says whether a new conversation would get another now.
+// Clients such as T3 Code hold every new Codex session until `resets_at`, so it is left out while another subscription can answer.
 export function usageError(until: number, pinned?: { others: boolean }) {
   const back = backAt(until, Date.now())
   const message = !pinned ? `Every Codex subscription is out of quota. The first one is back ${back}.`
     : `This conversation is pinned to a Codex subscription that is out of quota. It is back ${back}. `
       + (pinned.others ? "A new conversation can use another subscription." : "No other Codex subscription has quota right now either.")
-  return { error: { type: "usage_limit_reached", message, resets_at: Math.floor(until / 1000) } }
+  return { error: { type: "usage_limit_reached", message, ...(!pinned?.others && { resets_at: Math.floor(until / 1000) }) } }
 }
 
 export function usageResponse(until: number, body = usageError(until)) {
@@ -520,6 +594,16 @@ export function retryAt(header: string | null, now: number) {
   return time > now ? time : now + 60_000
 }
 
+function shareRead<K>(inFlight: Map<K, Promise<unknown>>, key: K, read: () => Promise<unknown>) {
+  const existing = inFlight.get(key)
+  if (existing) return existing
+  const pending = read().finally(() => {
+    if (inFlight.get(key) === pending) inFlight.delete(key)
+  })
+  inFlight.set(key, pending)
+  return pending
+}
+
 export class Pool {
   readonly accounts: Account[]
   readonly router: Router
@@ -532,6 +616,8 @@ export class Pool {
   readonly #claudeChecks = new Map<string, number>()
   readonly #creditRetryAt = new WeakMap<Account, number>()
   readonly #quotaInFlight = new Map<Account, Promise<unknown>>()
+  // Keyed by the credentials object, which a new sign-in or renewal replaces, so a read never answers for an older session.
+  readonly #creditsInFlight = new Map<Account["credentials"], Promise<unknown>>()
   readonly warmHours?: Set<number>
   readonly history: Record<string, Tick>
   readonly stateFile: string
@@ -568,16 +654,9 @@ export class Pool {
   }
 
   async quota(account: Account, operation = "usage", requestId?: string) {
-    if (operation === "usage") {
-      const existing = this.#quotaInFlight.get(account)
-      if (existing) return existing
-      const pending = this.#fetchQuota(account, operation, requestId).finally(() => {
-        this.#quotaInFlight.delete(account)
-      })
-      this.#quotaInFlight.set(account, pending)
-      return pending
-    }
-    return this.#fetchQuota(account, operation, requestId)
+    const read = () => this.#fetchQuota(account, operation, requestId)
+    if (operation === "usage") return shareRead(this.#quotaInFlight, account, read)
+    return read()
   }
 
   async #fetchQuota(account: Account, operation: string, requestId?: string) {
@@ -585,30 +664,59 @@ export class Pool {
     const reset = operation === "rate-limit-reset-credits/consume"
     if (reset && (!requestId || !this.resetsEnabled)) throw new Error("Reset disabled")
     const now = Date.now()
+    if (subscriptionEnded(account, now)) throw new Error("Codex subscription has ended")
     if (operation === "usage" && (account.checkAfter ?? 0) > now) throw new Error("Quota check cooling down")
     if (credits && (this.#creditRetryAt.get(account) ?? 0) > now) throw new Error("Credit check cooling down")
+    const limit = account.usageBlockedUntil
     await fresh(account, this.env, this.http)
-    const headers = auth(account)
-    headers.set("content-type", "application/json")
-    const response = await this.http(quotaBase + operation, {
-      method: reset ? "POST" : "GET", headers, redirect: "error", signal: AbortSignal.timeout(10000),
-      body: reset ? JSON.stringify({ redeem_request_id: requestId }) : undefined,
-    })
-    if (response.status === 401 && !credits) account.needsLogin = true
+    const send = () => this.#requestQuota(account, operation, requestId, now, limit)
+    return credits ? shareRead(this.#creditsInFlight, account.credentials, send) : send()
+  }
+
+  async #requestQuota(account: Account, operation: string, requestId: string | undefined, now: number, limit: number | undefined) {
+    const credits = operation === "rate-limit-reset-credits"
+    const reset = operation === "rate-limit-reset-credits/consume"
+    const send = async () => {
+      const credentials = account.credentials
+      const headers = auth(account)
+      headers.set("content-type", "application/json")
+      const response = await this.http(quotaBase + operation, {
+        method: reset ? "POST" : "GET", headers, redirect: "error", signal: AbortSignal.timeout(10000),
+        body: reset ? JSON.stringify({ redeem_request_id: requestId }) : undefined,
+      })
+      return { response, renew: response.status === 401 && !credits && rejected(account, credentials, this.env) }
+    }
+    let { response, renew } = await send()
+    if (renew) {
+      await response.body?.cancel()
+      await fresh(account, this.env, this.http)
+      ;({ response } = await send())
+    }
     if (response.status === 429) {
       const retry = retryAt(response.headers.get("retry-after"), now)
       if (credits) this.#creditRetryAt.set(account, retry)
       else account.checkAfter = retry
     }
-    if (!response.ok) throw new Error("Quota unavailable")
+    if (!response.ok) {
+      // An unread body keeps its socket open until the provider closes it or the request times out.
+      await response.body?.cancel().catch(() => {})
+      throw new Error("Quota unavailable")
+    }
     const value = await response.json()
     if (operation === "usage") {
       account.checkAfter = undefined
       const limits = parseLimits("codex", value, now)
+      const spent = (["session", "week"] as const).filter(window => account[window]?.left === 0)
       account.session = limits.session
       account.week = limits.week
       account.models = limits.models
       account.checked = now
+      // The provider can give quota back before the reset it announced. Only a spent window that has quota again shows it,
+      // since a usage page that never showed the limit can disagree with it. A limit reached during this read still counts.
+      if (limit && account.usageBlockedUntil === limit && spent.length && spent.every(window => (limits[window]?.left ?? 0) > 0)) {
+        if (account.blockedUntil === limit) account.blockedUntil = 0
+        account.usageBlockedUntil = undefined
+      }
       const typed = account as Account & { plan?: "pro" | "promax" | "plus", resetCredits?: { available: number, applicable: number } }
       typed.plan = value.plan_type === "pro" || value.plan_type === "promax" || value.plan_type === "plus" ? value.plan_type : undefined
       const rc = value.rate_limit_reset_credits
@@ -621,6 +729,7 @@ export class Pool {
       }
     }
     if (reset && value.outcome === "reset") {
+      this.#creditsInFlight.delete(account.credentials)
       account.blockedUntil = 0
       account.usageBlockedUntil = undefined
       account.week = account.session = account.checked = undefined
@@ -672,8 +781,8 @@ export class Pool {
   // Another thread on the same depleted account can hit its pin before it sees a provider error.
   pinnedLimit(payload: ModelBody, headers: Headers) {
     const owner = this.#continuation(payload, headers)
-    if (!owner || owner.needsLogin) return
     const now = Date.now()
+    if (!owner || !canRoute(owner, now)) return
     if (owner.usageBlockedUntil && owner.usageBlockedUntil > now)
       return this.usageLimit(headers, owner, owner.usageBlockedUntil)
     // With both windows spent, the subscription is back only when the later one renews.
@@ -684,7 +793,7 @@ export class Pool {
   // For a conversation pinned to a depleted subscription. The pinned one is already blocked, so it never counts as another.
   pinnedUsageError(until: number, model?: string) {
     const now = Date.now()
-    const others = this.accounts.some(a => !a.needsLogin && a.blockedUntil <= now && remaining(a, now, model).left > 0)
+    const others = this.accounts.some(a => canRoute(a, now) && a.blockedUntil <= now && remaining(a, now, model).left > 0)
     return usageError(until, { others })
   }
 
@@ -699,7 +808,7 @@ export class Pool {
     if (owner && owner !== limit.account) return false
     applySubscriptionEnds(this.dir, this.accounts, now)
     const candidates = this.accounts.filter(a => a.credentials.account_id !== limit.account.credentials.account_id &&
-      !a.needsLogin && accountExpiresAt(a) > now + 60_000 &&
+      canRoute(a, now) && accountExpiresAt(a) > now + 60_000 &&
       a.checked && now - a.checked <= quotaInterval + 60_000 &&
       [a.session, a.week].some(w => w && (!w.renews || w.renews > now)))
     const next = this.router.choose(candidates, "codex", model, undefined, now)
@@ -724,7 +833,7 @@ export class Pool {
     if (session) return this.#owner("websocket-session", session)
   }
 
-  #continuation(payload: ModelBody, headers: Headers, session = codexSession(headers)) {
+  #continuation(payload: ModelBody, headers: Headers, session = codexSession(headers), wsOwner?: Account | null) {
     const turnState = headers.get(turnStateHeader)
     const turnOwner = turnState ? this.#owner("turn-state", turnState) : undefined
     if (turnState && !turnOwner) return null
@@ -732,28 +841,30 @@ export class Pool {
     const responseOwner = previous ? this.#owner("response", previous) : undefined
     if (previous && !responseOwner) return null
     if (turnOwner && responseOwner && turnOwner !== responseOwner) return null
-    return turnOwner || responseOwner || this.#webSocketOwner(headers, session)
+    return turnOwner || responseOwner || (wsOwner !== undefined ? (wsOwner ?? undefined) : this.#webSocketOwner(headers, session))
   }
 
-  async select(payload: ModelBody, headers: Headers, exclude = new Set<string>(), caller?: Caller) {
-    const session = codexSession(headers)
-    const owner = this.#continuation(payload, headers, session)
+  select(payload: ModelBody, headers: Headers, exclude = new Set<string>(), caller?: Caller) {
+    return this.#select(payload, headers, exclude, caller)
+  }
+
+  async #select(payload: ModelBody, headers: Headers, exclude = new Set<string>(), caller?: Caller, wsOwner?: Account | null, session = codexSession(headers)) {
+    const owner = this.#continuation(payload, headers, session, wsOwner)
     if (owner === null) return
     const model = payload.model || ""
     const key = affinityKey("codex", model, payload.prompt_cache_key || session)
     for (;;) {
       const now = Date.now()
-      applySubscriptionEnds(this.dir, this.accounts, now)
-      const candidates = owner
-        ? (!owner.needsLogin && !exclude.has(owner.id) ? [owner] : [])
-        : this.accounts.filter(account => !account.needsLogin && !exclude.has(account.id))
+      if (!owner && this.accounts.length > 1) applySubscriptionEnds(this.dir, this.accounts, now)
+      const candidates = (owner ? [owner] : this.accounts).filter(a =>
+        canRoute(a, now) && !exclude.has(a.id))
       const account = this.router.choose(candidates, "codex", model, key, now, { caller, fresh: !owner, place: !owner })
       if (!account) return
       try {
         await fresh(account, this.env, this.http)
         return account
       } catch {
-        account.blockedUntil = Date.now() + 60_000
+        account.blockedUntil = Math.max(account.blockedUntil, Date.now() + 60_000)
       }
     }
   }
@@ -762,9 +873,10 @@ export class Pool {
   // A cooldown alone (a failed refresh, a rate limit) is not a usage limit, and an account that needs a sign-in can return at any time.
   depletedUntil(payload: ModelBody, headers: Headers) {
     const now = Date.now()
-    if (this.#continuation(payload, headers) !== undefined || !this.accounts.length) return
-    if (!this.accounts.every(a => !a.needsLogin && ((a.usageBlockedUntil ?? 0) > now || remaining(a, now, payload.model).refill > now))) return
-    const back = this.#back(this.accounts, now, payload.model)
+    if (this.#continuation(payload, headers) !== undefined) return
+    const accounts = this.accounts.filter(a => !subscriptionEnded(a, now))
+    if (!accounts.length || !accounts.every(a => !a.needsLogin && ((a.usageBlockedUntil ?? 0) > now || remaining(a, now, payload.model).refill > now))) return
+    const back = this.#back(accounts, now, payload.model)
     return Number.isFinite(back) ? back : undefined
   }
 
@@ -776,9 +888,11 @@ export class Pool {
   unavailable(payload: ModelBody, headers: Headers) {
     const owner = this.#continuation(payload, headers)
     if (owner === null) return "Teleproxy no longer knows which Codex subscription started this conversation, so it cannot continue it. Start a new conversation."
-    const accounts = owner ? [owner] : this.accounts
-    if (!accounts.length) return "No Codex subscription is connected. Run `everyplace teleproxy login codex <name>` to add one."
     const now = Date.now()
+    if (owner && subscriptionEnded(owner, now)) return "This conversation’s Codex subscription has ended. Start a new conversation with an active subscription."
+    const accounts = owner ? [owner] : this.accounts.filter(a => !subscriptionEnded(a, now))
+    if (!accounts.length && this.accounts.length) return "All Codex subscriptions have ended. Connect an active subscription."
+    if (!accounts.length) return "No Codex subscription is connected. Run `everyplace teleproxy login codex <name>` to add one."
     const signedIn = accounts.filter(a => !a.needsLogin)
     const signin = accounts.length - signedIn.length
     const back = this.#back(signedIn, now, payload.model)
@@ -832,10 +946,29 @@ export class Pool {
     }
     const excluded = new Set<string>()
     const drains: Promise<unknown>[] = []
-    const continuation = payload.previous_response_id || input.has(turnStateHeader) || this.#webSocketOwner(input)
+    // A limit body can stall. A streamed reply goes out without it, and the end of that reply drops what is left.
+    const stopDrains = new AbortController()
+    let streamed = false
+    // A subscription whose token the provider refused: it is renewed and sent again once, before any other is chosen.
+    const renewed = new Set<Account>()
+    let again: Account | undefined
+    const session = codexSession(input)
+    const hasExplicitContinuation = Boolean(payload.previous_response_id || input.has(turnStateHeader))
+    const wsOwner = hasExplicitContinuation ? undefined : (this.#webSocketOwner(input, session) ?? null)
+    const continuation = hasExplicitContinuation || Boolean(wsOwner)
     try {
       for (;;) {
-        const account = await this.select(payload, input, excluded, caller)
+        let account = again
+        again = undefined
+        if (account) {
+          try {
+            await fresh(account, this.env, this.http)
+          } catch {
+            account.blockedUntil = Math.max(account.blockedUntil, Date.now() + 60_000)
+            account = undefined
+          }
+        }
+        account ??= await this.#select(payload, input, excluded, caller, wsOwner, session)
         if (!account) {
           if (drains.length) await Promise.allSettled(drains)
           const pinned = this.pinnedLimit(payload, input)
@@ -844,6 +977,7 @@ export class Pool {
           if (depleted) return usageResponse(depleted)
           return Response.json({ error: { message: this.unavailable(payload, input) } }, { status: 503 })
         }
+        const credentials = account.credentials
         const { target, headers } = this.upstream(account, endpoint, input, query)
         account.busy++
         let held = true
@@ -852,6 +986,7 @@ export class Pool {
           held = false
           account.busy--
           signal.removeEventListener("abort", release)
+          if (streamed) stopDrains.abort()
         }
         let result: Response
         try {
@@ -861,8 +996,17 @@ export class Pool {
           throw error
         }
         const limited = (resetAt?: number) => this.usageLimit(input, account, resetAt)
-        if (result.status === 401) account.needsLogin = true
+        // The provider refused the token before reading the request, so one renewal and a second send repeat nothing.
+        if (result.status === 401 && rejected(account, credentials, this.env) && !renewed.has(account)) {
+          renewed.add(account)
+          again = account
+          release()
+          const drain = result.body?.cancel()
+          if (drain) drains.push(drain.catch(() => {}))
+          continue
+        }
         if (result.status !== 429) {
+          streamed = result.ok && isEventStream(result.headers)
           if (list && result.ok) {
             try {
               const catalog: { models: { slug: string }[] } = await result.json()
@@ -892,18 +1036,25 @@ export class Pool {
         account.blockedUntil = Math.max(account.blockedUntil, retryAt(result.headers.get("retry-after"), Date.now()))
         excluded.add(account.id)
         // No replay of a continuation, a network failure, or a started stream.
-        if (continuation || !this.accounts.some(a => !a.needsLogin && !excluded.has(a.id)
-          && a.blockedUntil <= Date.now() && remaining(a, Date.now(), payload.model).left > 0)) {
-          return endpoint === "/v1/responses" ? trackResponseIds(result, () => {}, limited) : result
+        const now = Date.now()
+        if (continuation || !this.accounts.some(a => canRoute(a, now) && !excluded.has(a.id)
+          && a.blockedUntil <= now && remaining(a, now, payload.model).left > 0)) {
+          if (endpoint !== "/v1/responses") return result
+          if (!continuation) return trackResponseIds(result, () => {}, limited)
+          return pinnedRejection(result, limited, () => {
+            const until = account.usageBlockedUntil!
+            const body = this.pinnedUsageError(until, payload.model)
+            return body.error.resets_at === undefined ? usageResponse(until, body) : undefined
+          })
         }
         // A retry can still succeed, so record exhaustion only for the account while overlapping the drain with the retry.
         const drain = endpoint === "/v1/responses"
-          ? discardLimitResponse(result, resetAt => this.usageLimit(undefined, account, resetAt))
+          ? discardLimitResponse(result, resetAt => this.usageLimit(undefined, account, resetAt), stopDrains.signal)
           : result.body?.cancel()
         if (drain) drains.push(drain.catch(() => {}))
       }
     } finally {
-      if (drains.length) await Promise.allSettled(drains)
+      if (drains.length && !streamed) await Promise.allSettled(drains)
     }
   }
 
@@ -913,7 +1064,9 @@ export class Pool {
       while (index < this.accounts.length) {
         const account = this.accounts[index++]
         const now = Date.now()
-        if (account.needsLogin || account.blockedUntil > now || (account.checkAfter ?? 0) > now) continue
+        // An account out of quota is still read, since the provider can give quota back early.
+        const cooling = account.blockedUntil > now && account.blockedUntil !== account.usageBlockedUntil
+        if (!canRoute(account, now) || cooling || (account.checkAfter ?? 0) > now) continue
         try {
           if (accountExpiresAt(account) <= now + refreshLead)
             await fresh(account, this.env, this.http, refreshLead)
@@ -943,11 +1096,12 @@ export class Pool {
   async warm(account: Account, now: number) {
     const model = this.env.TELEPROXY_CODEX_WARM_MODEL
     const week = account.week
-    if (!model || account.needsLogin || this.env.TELEPROXY_POOL_READ_ONLY === "1" || !week || !account.checked || now - account.checked > quotaInterval
+    if (!model || !canRoute(account, now) || this.env.TELEPROXY_POOL_READ_ONLY === "1" || !week || !account.checked || now - account.checked > quotaInterval
       || !remaining(account, now, model).left) return
     await fresh(account, this.env, this.http)
     if (account.busy || account.lastUsed >= account.checked || account.blockedUntil > now || account.week !== week
       || !this.reserve(account.id, week, now)) return
+    const credentials = account.credentials
     const { target, headers } = this.upstream(account, "/v1/responses",
       new Headers({ "content-type": "application/json" }), new URLSearchParams())
     const body = { model, reasoning: { effort: "low" }, instructions: "Reply with one word.", input: [{ role: "user", content: "hey" }], store: false, stream: true }
@@ -957,7 +1111,7 @@ export class Pool {
       while (!(await reader.read()).done) { /* discard the bounded reply without logging it */ }
     } else await response.body?.cancel()
     if (response.status === 429) account.blockedUntil = retryAt(response.headers.get("retry-after"), now)
-    if (response.status === 401) account.needsLogin = true
+    if (response.status === 401) rejected(account, credentials, this.env)
     return response.ok
   }
 }

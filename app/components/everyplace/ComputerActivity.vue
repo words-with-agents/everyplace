@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import type { ComputerSession } from "../../../shared/computer-activity"
 import type { ComputerLink } from "../../utils/link-sessions"
-import { shortDay, utcDay, windowDays, type UsageRange } from "../../../shared/usage-view"
+import { shortDay, utcDay, type UsageRange } from "../../../shared/usage-view"
 import type { Machine, WorkspaceDetail } from "../../../shared/workspace"
-import { agentName, sessionDay, sessionStates as states, sessionTitle as title, sessionTrack } from "../../utils/computer-sessions"
-import { computerColor } from "../../utils/computer"
+import { agentName, sessionDay, sessionStates as states, sessionTitle as title, sessionTrack, startsSessionDay } from "../../utils/computer-sessions"
 import ComputerLinkNote from "./ComputerLinkNote.vue"
 import ComputerCapacity from "./ComputerCapacity.vue"
 import ComputerDevice from "./ComputerDevice.vue"
@@ -23,6 +22,7 @@ const props = defineProps<{
 const emit = defineEmits<{ sessions: []; machine: [id: string]; capacity: [] }>()
 const toast = useToast()
 const now = useClock(15_000)
+const computerColor = useComputerColor()
 const machines = computed(() => new Map(props.workspace.machines.map(m => [m.id, m])))
 const rows = computed(() => props.sessions.filter(s => props.machine ? s.machineId === props.machine.id : machines.value.has(s.machineId)))
 const active = computed(() => rows.value.filter(s => s.status === "running" || s.status === "waiting")
@@ -40,7 +40,12 @@ const tracks = computed(() => props.workspace.machines.map(machine => ({
   machine, ...sessionTrack(sessionsByMachine.value.get(machine.id) ?? [], now.value.getTime()),
 })))
 const key = (s: ComputerSession) => s.machineId + ":" + s.id
-const time = (ms: number) => new Date(ms).toISOString().slice(11, 16)
+function time(ms: number) {
+  const totalMinutes = Math.floor(ms / 60_000)
+  const minute = ((totalMinutes % 60) + 60) % 60
+  const hour = ((Math.floor(totalMinutes / 60) % 24) + 24) % 24
+  return `${hour < 10 ? "0" : ""}${hour}:${minute < 10 ? "0" : ""}${minute}`
+}
 function duration(s: ComputerSession) {
   const end = s.status === "running" || s.status === "waiting" ? now.value.getTime() : s.updatedAt
   const minutes = Math.floor((end - s.startedAt) / 60_000)
@@ -61,26 +66,64 @@ const agent = ref("")
 const status = ref("")
 const query = ref("")
 const limit = ref(12)
-const todayMs = computed(() => Date.parse(utcDay(now.value.getTime())))
-const days = computed(() => new Set(windowDays(range.value, todayMs.value)))
+const DAY = 86_400_000
+const todayMs = computed(() => Math.floor(now.value.getTime() / DAY) * DAY)
+const todayDay = computed(() => utcDay(todayMs.value))
+const windowBounds = computed(() => ({ startMs: todayMs.value - (range.value - 1) * DAY, endMs: todayMs.value + DAY }))
 const shares = computed(() => {
-  const counts = (props.machine ? [props.machine] : props.workspace.machines).map(machine => ({
-    machine, count: sessionsByMachine.value.get(machine.id)?.filter(row => days.value.has(sessionDay(row))).length ?? 0,
-  }))
+  const { startMs, endMs } = windowBounds.value
+  const counts = (props.machine ? [props.machine] : props.workspace.machines).map(machine => {
+    let count = 0
+    for (const row of sessionsByMachine.value.get(machine.id) ?? []) {
+      if (row.updatedAt >= startMs && row.updatedAt < endMs) count++
+    }
+    return { machine, count }
+  })
   const total = counts.reduce((sum, row) => sum + row.count, 0)
   return counts.map(row => ({ ...row, percent: row.count * 100 / (total || 1) }))
 })
 const agents = computed(() => [...new Set(rows.value.map(s => s.agent))].sort())
-const matches = computed(() => {
-  const needle = query.value.trim().toLowerCase()
-  return rows.value.filter(s => {
+const sortedRows = computed(() => rows.value.toSorted((a, b) => b.updatedAt - a.updatedAt))
+const filteredRows = computed(() => {
+  let startMs = 0
+  let endMs = 0
+  if (!props.needsInput) {
+    if (day.value) {
+      startMs = Date.parse(day.value)
+      endMs = startMs + DAY
+    } else {
+      ({ startMs, endMs } = windowBounds.value)
+    }
+  }
+  return sortedRows.value.filter(s => {
     if (props.needsInput ? s.status !== "waiting" : status.value && s.status !== status.value) return false
     if (agent.value && s.agent !== agent.value) return false
-    const date = sessionDay(s)
-    if (!props.needsInput && (day.value ? date !== day.value : !days.value.has(date))) return false
-    return !needle || [title(s), s.project, s.branch, machines.value.get(s.machineId)?.name, agentName(s.agent)]
-      .some(value => value?.toLowerCase().includes(needle))
-  }).sort((a, b) => b.updatedAt - a.updatedAt)
+    if (!props.needsInput && !(s.updatedAt >= startMs && s.updatedAt < endMs)) return false
+    return true
+  })
+})
+const searchText = computed(() => {
+  const machineNames = machines.value
+  const index = new Map<ComputerSession, string>()
+  for (const s of rows.value) {
+    index.set(
+      s,
+      [
+        title(s),
+        s.project ?? "",
+        s.branch ?? "",
+        machineNames.get(s.machineId)?.name ?? "",
+        agentName(s.agent),
+      ].join("\0").toLowerCase(),
+    )
+  }
+  return index
+})
+const matches = computed(() => {
+  const needle = query.value.trim().toLowerCase()
+  if (!needle) return filteredRows.value
+  const index = searchText.value
+  return filteredRows.value.filter(s => index.get(s)?.includes(needle) ?? false)
 })
 const visible = computed(() => props.tab === "sessions" ? matches.value.slice(0, limit.value) : active.value)
 const selected = ref("")
@@ -149,12 +192,12 @@ async function reply(row: ComputerSession, answer: string) {
               <h2 class="mb-2">Sessions by computer</h2>
               <button v-for="m in shares" :key="m.machine.id" type="button" class="flex w-full items-center gap-3 py-1 text-xs hover:underline" @click="emit('machine', m.machine.id)">
                 <span class="w-1/3 truncate text-left">{{ m.machine.name }}</span>
-                <span class="h-2 flex-1 overflow-hidden rounded-full bg-muted"><span class="block h-full" :style="{ width: m.percent + '%', background: computerColor(m.machine.icon) }" /></span>
+                <span class="h-2 flex-1 overflow-hidden rounded-full bg-muted"><span class="block h-full" :style="{ width: m.percent + '%', background: computerColor(m.machine.id) }" /></span>
                 <span class="w-8 text-right tabular-nums">{{ m.count }}</span>
               </button>
             </div>
           </div>
-          <ComputerHistory :machines="machine ? [machine] : workspace.machines" v-model:range="range" :rows="rows" :now="now.getTime()" @history="history" />
+          <ComputerHistory :machines="machine ? [machine] : workspace.machines" v-model:range="range" :rows="rows" :now="todayMs" @history="history" />
         </div>
         <section v-if="!machine && !needsInput && rows.length" class="mb-9">
           <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -212,8 +255,8 @@ async function reply(row: ComputerSession, answer: string) {
       </template>
 
       <template v-for="(row, index) in visible" :key="key(row)">
-        <h3 v-if="tab === 'sessions' && (!index || sessionDay(visible[index - 1]!) !== sessionDay(row))" class="pt-6 pb-1 text-xs font-medium text-muted">
-          {{ sessionDay(row) === utcDay(now.getTime()) ? 'Today' : shortDay(sessionDay(row)) }} · UTC
+        <h3 v-if="tab === 'sessions' && startsSessionDay(visible, index)" class="pt-6 pb-1 text-xs font-medium text-muted">
+          {{ sessionDay(row) === todayDay ? 'Today' : shortDay(sessionDay(row)) }} · UTC
         </h3>
         <button type="button" class="session w-full text-left hover:bg-muted" @click="selected = key(row)">
           <UiIcon
@@ -243,15 +286,15 @@ async function reply(row: ComputerSession, answer: string) {
         v-if="tab === 'sessions' && matches.length > limit" class="mx-auto mt-4 flex" variant="ghost"
         icon="i-lucide-chevron-down" label="Show more sessions" @click="limit += 12"
       />
-      <ComputerHistory v-if="machine && tab === 'overview' && rows.length" v-model:range="range" :rows="rows" :now="now.getTime()" @history="history" />
+      <ComputerHistory v-if="machine && tab === 'overview' && rows.length" v-model:range="range" :rows="rows" :now="todayMs" @history="history" />
     </template>
 
-    <UiModal
-      :open="!!detail" :title="modalTitle"
-      :description="detail ? agentName(detail.agent) + ' · ' + states[detail.status].label : ''"
+    <LazyUiModal
+      v-if="detail" :open="!!detail" :title="modalTitle"
+      :description="agentName(detail.agent) + ' · ' + states[detail.status].label"
       @update:open="!$event && (selected = '')"
     >
-      <template v-if="detail" #body>
+      <template #body>
         <dl class="grid grid-cols-[auto_1fr] gap-x-5 gap-y-3 text-sm text-muted">
           <dt>Computer</dt><dd>{{ machines.get(detail.machineId)?.name }}</dd>
           <template v-if="detail.project"><dt>Project</dt><dd>{{ detail.project }}</dd></template>
@@ -269,13 +312,13 @@ async function reply(row: ComputerSession, answer: string) {
           />
         </div>
       </template>
-      <template v-if="detail" #footer>
+      <template #footer>
         <div class="flex flex-wrap justify-end gap-2">
           <UiButton variant="ghost" label="View computer" @click="emit('machine', detail.machineId); selected = ''" />
           <UiButton label="Related sessions" @click="history('', detail.project ? '' : detail.agent, detail.project)" />
         </div>
       </template>
-    </UiModal>
+    </LazyUiModal>
   </div>
 </template>
 

@@ -23,7 +23,7 @@ const builtIn = (model: string) => !!priceFor(model)
 </script>
 
 <template>
-  <UiModal v-model:open="open" title="Model prices" description="US dollars per million tokens. Changes stay in this browser and apply to the totals on this page.">
+  <LazyUiModal v-if="open" v-model:open="open" title="Model prices" description="US dollars per million tokens. Changes stay in this browser and apply to the totals on this page.">
     <template #body>
       <p v-if="!rows.length" class="text-sm text-muted">No models in this period.</p>
       <ul v-else class="flex flex-col gap-4">
@@ -43,5 +43,5 @@ const builtIn = (model: string) => !!priceFor(model)
         </li>
       </ul>
     </template>
-  </UiModal>
+  </LazyUiModal>
 </template>

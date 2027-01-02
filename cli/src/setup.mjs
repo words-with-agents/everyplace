@@ -1,32 +1,19 @@
-import { existsSync, lstatSync, readdirSync, statSync, readFileSync } from "node:fs"
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs"
 import { connect } from "node:net"
 import { join } from "node:path"
-import { performance } from "node:perf_hooks"
-import { readToml } from "skillrc/io"
+import { parse as parseToml } from "smol-toml"
 import { quota } from "./claude-launch.mjs"
 import { locations } from "./agent-files.mjs"
 import { skillCounts } from "./skill-counts.mjs"
-import { manifestFile } from "./files.mjs"
+import { claudePool, manifestFile, statStamp } from "./files.mjs"
+
+export { claudePool }
 
 const TELEPROXY_PORT = "8318"
 const LOOPBACK = /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/
-const RACY_MS = 20
 const MAX_CACHE_ENTRIES = 64
 const claudeUrlCache = new Map()
 const codexUrlCache = new Map()
-
-const realNow = () => performance.timeOrigin + performance.now()
-
-function fileStamp(file) {
-  const entry = statSync(file, { bigint: true, throwIfNoEntry: false })
-  if (!entry) return { stamp: "missing", settled: true }
-  const now = realNow()
-  const settled = now - Number(entry.mtimeNs) / 1e6 > RACY_MS && now - Number(entry.ctimeNs) / 1e6 > RACY_MS
-  return {
-    stamp: `${entry.dev}:${entry.ino}:${entry.mode}:${entry.size}:${entry.mtimeNs}:${entry.ctimeNs}`,
-    settled,
-  }
-}
 
 /** Where an agent sends model requests, as a category only. The URL never leaves this computer. */
 export function routeOf(url) {
@@ -46,7 +33,7 @@ const readText = (file) => {
 }
 
 function cachedUrl(cache, file, parse) {
-  const { stamp, settled } = fileStamp(file)
+  const { stamp, settled } = statStamp(file)
   if (stamp === "missing") return undefined
   const hit = cache.get(file)
   if (hit && hit.stamp === stamp) return hit.value
@@ -71,10 +58,13 @@ function claudeBaseUrl(file, env) {
   return url || env.ANTHROPIC_BASE_URL
 }
 
+const own = (obj, key) => (obj && typeof obj === "object" && Object.hasOwn(obj, key) ? obj[key] : undefined)
+
 /** Reads the selected provider and its base URL override from Codex's config.toml. */
 export function codexBaseUrl(toml) {
   try {
-    return codexRoutes(readToml(toml)).base
+    const text = toml.startsWith("\uFEFF") ? toml.slice(1) : toml
+    return codexRoutes(parseToml(text, { integersAsBigInt: "asNeeded" })).base
   } catch {
     return undefined
   }
@@ -85,9 +75,9 @@ function codexBaseUrlFromFile(file) {
 }
 
 export function codexRoutes(config) {
-  const profile = config.profile && config.profiles?.[config.profile]
+  const profile = typeof config.profile === "string" ? own(config.profiles, config.profile) : undefined
   const provider = profile?.model_provider ?? config.model_provider ?? "openai"
-  const selected = config.model_providers?.[provider]
+  const selected = typeof provider === "string" ? own(config.model_providers, provider) : undefined
   return {
     base: provider === "openai" ? config.openai_base_url : selected?.base_url,
     custom: provider !== "openai",
@@ -111,15 +101,12 @@ export function skillRootsStamp(store, home, env) {
     join(home, ".gemini"),
     join(home, ".gemini", "config", "skills"),
   ]
-  const stamps = paths.map(fileStamp)
+  const stamps = paths.map(statStamp)
   return {
     stamp: stamps.map(entry => entry.stamp).join("|"),
     settled: stamps.every(entry => entry.settled),
   }
 }
-
-/** The Teleproxy account folder on this computer: the one the environment names, or the default place. */
-export const claudePool = (home, env) => env.TELEPROXY_POOL_DIR || join(home, ".local", "share", "everyplace", "accounts")
 
 /** Aliases of the Claude accounts signed in to the pool, or nothing when this computer has no Claude pool. */
 export function poolAccounts(poolDir) {
@@ -170,6 +157,43 @@ export function teleproxyService(poolDir) {
     socket.once("connect", () => done(true))
     socket.once("error", () => done(false))
   })
+}
+
+// A running watcher keeps its own build even if the installation is replaced.
+const stamp = new URL("./built.json", import.meta.url)
+const cliBuilt = existsSync(stamp) ? JSON.parse(readFileSync(stamp, "utf8")) : undefined
+
+/** When the Teleproxy at `target` was built: null for one too old to say, nothing when no Teleproxy answers. */
+function teleproxyBuilt(request, target) {
+  return new Promise(resolve => {
+    const req = request({ ...target, method: "HEAD", timeout: 2000 }, ({ headers }) => {
+      const value = headers["x-teleproxy-built"]
+      if (value !== undefined) {
+        const timestamp = Number(value)
+        resolve(Number.isSafeInteger(timestamp) && timestamp > 0 ? timestamp : undefined)
+      } else resolve(target.socketPath || headers["x-teleproxy-request-id"] ? null : undefined)
+      req.destroy()
+    })
+    req.once("timeout", () => req.destroy())
+    req.once("error", () => resolve(undefined))
+    req.end()
+  })
+}
+
+/** When this CLI and each Teleproxy its agents use on this computer were built. They are installed separately, so each can fall behind. */
+export async function runningBuilds(home, env) {
+  const { request } = await import("node:http")
+  const at = url => {
+    if (!["teleproxy", "local-proxy"].includes(routeOf(url))) return
+    const { hostname, port } = new URL(url)
+    return teleproxyBuilt(request, { hostname: hostname.replace(/^\[|\]$/g, ""), port })
+  }
+  const [claude, codex, pool] = await Promise.all([
+    at(claudeBaseUrl(join(locations("claude", home, env).home, "settings.json"), env)),
+    at(codexBaseUrlFromFile(locations("codex", home, env).mcp.files[0])),
+    teleproxyBuilt(request, { socketPath: join(claudePool(home, env), "control.sock") }),
+  ])
+  return { everyplace: cliBuilt, claude, codex, pool }
 }
 
 /** Skill counts per agent folder and model routing categories, sent with each sync. */
