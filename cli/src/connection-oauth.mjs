@@ -3,9 +3,7 @@
 // this hands it over stdin, so a pasted address never reaches the network.
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
-import { utimesSync } from "node:fs"
 import { createServer } from "node:net"
-import { join } from "node:path"
 import { needsClient, presetScopes } from "./connection-presets.mjs"
 import { readLine, saveOauth } from "./connection-setup.mjs"
 
@@ -160,7 +158,4 @@ export async function signIn(key, { url: serverUrl, oauth }, { access, writes = 
     return stop("That address does not match this sign-in, so nothing was sent. Run the command again and paste the address from the same sign-in.")
   codex.stdin.end(pasted + "\n")
   if (await exited !== 0) throw new Error(`Codex could not finish the sign-in for ${key}. Run the command again.`)
-  // Another account on the same client looks like a renewed token, so a new config.toml time tells running gateways.
-  const now = new Date()
-  utimesSync(join(home, "config.toml"), now, now)
 }

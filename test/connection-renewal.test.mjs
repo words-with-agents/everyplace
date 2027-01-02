@@ -23,7 +23,8 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   if (method !== "mcpServer/tool/call") return send({})
   const token = held[params.server].access_token
   fs.appendFileSync("calls", params.server + "." + params.tool + " " + token + "\\n")
-  if (revoked(token)) return send({ isError: true, content: [{ type: "text", text: "Authentication required" }], _meta: { "mcp/www_authenticate": ["Bearer"] } })
+  if (revoked(token) && params.tool === "reject") return console.log(JSON.stringify({ id, error: { code: -32603, message: "Authentication required" } }))
+  if (revoked(token) || params.tool === "invalid") return send({ isError: true, content: [{ type: "text", text: "Failed" }] })
   send({ content: [{ type: "text", text: token }] })
 })
 `
@@ -53,9 +54,11 @@ function fixture(t) {
   })
   const call = (tool, fresh) => name => session.use(([server], invoke) => invoke(server, tool, {}), { waitFor: name, fresh })
   return {
-    at, saved, save, session, read: call("read"), write: call("save", true),
-    renew(name, count = 2) {
-      Object.assign(saved[name], { access_token: `${name}-${count}`, refresh_token: `${name}-refresh-${count}`, expires_at: count })
+    at, saved, save, session, call, read: call("read"), write: call("save", true),
+    // Some services keep the refresh token when they renew the access token.
+    renew(name, { count = 2, rotate = false } = {}) {
+      Object.assign(saved[name], { access_token: `${name}-${count}`, expires_at: count })
+      if (rotate) saved[name].refresh_token = `${name}-refresh-${count}`
       save()
     },
     starts: () => readFileSync(at("starts"), "utf8").length,
@@ -64,13 +67,25 @@ function fixture(t) {
 }
 
 test("a renewed token keeps the connection for every server", async t => {
-  const { read, write, renew, starts } = fixture(t)
+  const { read, write, session, renew, starts } = fixture(t)
   await read("docs")
   renew("mail")
+  await read("mail")
+  renew("mail", { rotate: true })
   await read("docs")
   await write("docs")
-  await read("mail")
+  await session.use(() => {}, { search: true, waitForSet: new Set(["mail", "docs"]) })
   assert.equal(starts(), 1)
+})
+
+test("a read never uses the sign-in from before its refresh token changed", async t => {
+  const { read, renew, starts } = fixture(t)
+  assert.equal((await read("mail")).content[0].text, "mail-1")
+  renew("mail", { rotate: true })
+  assert.equal((await read("mail")).content[0].text, "mail-2", "the new token can belong to another account")
+  await read("mail")
+  await read("docs")
+  assert.equal(starts(), 2)
 })
 
 for (const [change, edit] of Object.entries({
@@ -110,6 +125,25 @@ test("a token another process replaced is refused once, and the next read starts
   assert.equal(starts(), 2)
 })
 
+test("a call Codex rejects also starts a new connection once the token changed", async t => {
+  const { at, call, read, renew, starts, calls } = fixture(t)
+  writeFileSync(at("revoked"), "mail-1")
+  await assert.rejects(call("reject")("mail"))
+  renew("mail")
+  assert.equal((await read("mail")).content[0].text, "mail-2")
+  assert.equal(starts(), 2)
+  assert.deepEqual(calls(), ["mail.reject mail-1", "mail.read mail-2"])
+})
+
+test("a failed call before a working one does not count when the token is renewed", async t => {
+  const { call, read, renew, starts } = fixture(t)
+  await call("invalid")("mail")
+  await read("mail")
+  renew("mail")
+  await read("mail")
+  assert.equal(starts(), 1)
+})
+
 test("a refused sign-in that nobody renewed does not restart the connection", async t => {
   const { at, read, renew, starts } = fixture(t)
   writeFileSync(at("revoked"), "mail-1")
@@ -135,11 +169,11 @@ test("a server that needed a sign-in starts again once its token changes", async
 test("a write uses the saved sign-in of its own server, and a refused write is never sent again", async t => {
   const { at, read, write, renew, starts, calls } = fixture(t)
   await read("mail")
-  renew("mail")
+  renew("mail", { rotate: true })
   writeFileSync(at("revoked"), "mail-2")
   assert.equal((await write("mail")).isError, true)
   assert.equal(starts(), 2, "the new token can belong to another account")
-  renew("mail", 3)
+  renew("mail", { count: 3 })
   await read("mail")
   assert.equal(starts(), 3)
   assert.deepEqual(calls(), ["mail.read mail-1", "mail.save mail-2", "mail.read mail-3"])
