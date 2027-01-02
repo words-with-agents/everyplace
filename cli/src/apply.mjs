@@ -71,13 +71,12 @@ function cachedReleaseFiles(item) {
   return files
 }
 
-function installedAttachments(paths, previousRequirement, requirement) {
-  const expected = previousRequirement || requirement
-  if (!expected || attachmentDigest(paths) === expected) return paths
-  if (previousRequirement) return
+function installedAttachments(paths, previousRequirement, requirement, locallyBlocked) {
+  if (previousRequirement) return attachmentDigest(paths) === previousRequirement ? paths : undefined
+  if (!locallyBlocked && (!requirement || attachmentDigest(paths) === requirement)) return paths
   const tracked = new Set(paths)
   const portable = paths.filter(rel => !isTrackedDependency(rel, tracked))
-  if (portable.length > 0 && attachmentDigest(portable) === expected) return portable
+  if (locallyBlocked || (portable.length > 0 && attachmentDigest(portable) === requirement)) return portable
 }
 
 export function sidecarRequirement(source) {
@@ -391,8 +390,10 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
       }
       if (keptBlocked) report.kept.push(keptBlocked)
       preserveSkill(name, previous)
+      const tracked = attachments.map(rel => rel.slice(prefix.length))
+      // A local change leaves the folder as it was linked, so the files it had are the ones it needs.
       // Older manifests tracked installed files without recording sidecar requirements.
-      const requiredFiles = installedAttachments(attachments.map(rel => rel.slice(prefix.length)), oldRequirements[name], requirement)
+      const requiredFiles = installedAttachments(tracked, oldRequirements[name], requirement, !!keptBlocked)
       const installed = requiredFiles?.length && previous.includes(skillPath)
         && requiredFiles.every(rel => regularFile(store, prefix + rel, storeDirs))
       if ((requirement === undefined || installed) && regularFile(store, skillPath, storeDirs)) keepLinks.add(name)
@@ -719,7 +720,7 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
         if (off(name, agent)) continue
         const link = dirPrefix + name
         const target = skillsPrefix + name
-        if (linkable.has(name) || (keepLinks.has(name) && manifest.links[link] === target && lexists(link))) {
+        if (linkable.has(name) || (keepLinks.has(name) && manifest.links[link] && lexists(link))) {
           if (!linkable.has(name)) dirState.clean = false
           applyLink(link, target, false, dir, dirState, name)
         }
