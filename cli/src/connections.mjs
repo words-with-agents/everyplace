@@ -41,27 +41,42 @@ export function fileStamp(path) {
   return stat ? `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}` : ""
 }
 
-export function configStamp(home) {
-  return ["config.toml", "auth.json", ".credentials.json"].map(file => fileStamp(join(home, file))).join("|")
+const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex")
+
+// Codex also renews the ChatGPT tokens in auth.json, so only the account and the other settings count.
+function accountStamp(file) {
+  try {
+    const { last_refresh: _at, tokens, ...auth } = JSON.parse(readFileSync(file, "utf8"))
+    const { access_token: _access, refresh_token: _refresh, id_token: idToken, ...account } = tokens
+    const { sub } = JSON.parse(Buffer.from(idToken.split(".")[1], "base64url").toString())
+    return digest([auth, account, sub])
+  } catch {
+    return fileStamp(file)
+  }
 }
 
-// Codex rewrites .credentials.json each time it renews a token, even during a search. This stamp changes only when a
-// sign-in is added, removed or replaced, so a renewal doesn't look like a changed home.
+// Codex rewrites .credentials.json each time it renews a token. `identity` changes only when config.toml, the ChatGPT
+// account or the list of sign-ins does, so a renewal doesn't look like a changed home. `servers` has the saved tokens of
+// each server as hashes. A new `grant` is a renewal that replaced the refresh token or a new sign-in with the same client.
 export function signInStamp(home) {
   const saved = join(home, ".credentials.json")
   let signIns = fileStamp(saved)
-  const grants = createHash("sha256")
+  const servers = {}
   try {
     const rows = JSON.parse(readFileSync(saved, "utf8"))
     signIns = JSON.stringify(Object.keys(rows).sort().map(key => {
       const row = rows[key]
       const scopes = Array.isArray(row.scopes) ? row.scopes.toSorted() : row.scopes
-      grants.update(JSON.stringify([key, row.refresh_token]))
+      const name = row.server_name?.replace(/^local:/, "")
+      const { token, grant } = servers[name] ?? {}
+      servers[name] = {
+        token: digest([token, row.access_token, row.refresh_token]),
+        grant: digest([grant, row.refresh_token ?? row.access_token]),
+      }
       return [key, row.server_name, row.server_url, row.issuer, row.client_id, row.account_id, row.grant_id, scopes]
     }))
   } catch {}
-  const identity = [fileStamp(join(home, "config.toml")), fileStamp(join(home, "auth.json")), signIns].join("|")
-  return { identity, grants: grants.digest("hex") }
+  return { identity: [fileStamp(join(home, "config.toml")), accountStamp(join(home, "auth.json")), signIns].join("|"), servers }
 }
 
 function usesFileCredentials(home) {
@@ -392,16 +407,25 @@ export function createCodexMcpSession(env, cwd, {
     return waitForSet !== undefined && [...waitForSet].every(available)
   }
 
+  // Codex adopts a token another process renewed, except when it was refused with the old one. A write can't tell a
+  // renewal from a new sign-in to another account, so it never runs on the sign-in from before the change.
+  function outdated({ signIns, refused }, servers, waitFor, waitForSet, fresh) {
+    return [...waitFor === undefined ? waitForSet ?? [] : [waitFor]].some(name =>
+      (refused.has(name) && signIns[name]?.token !== servers[name]?.token)
+      || (fresh && signIns[name]?.grant !== servers[name]?.grant))
+  }
+
   // Requests that arrive together on a closed session wait for one start, which is as fresh for each of them as its own.
-  async function ensure(deadline, waitFor, waitForSet, search, publicOnly, broad) {
+  async function ensure(deadline, waitFor, waitForSet, search, publicOnly, broad, fresh) {
     for (;;) {
-      const stamp = configStamp(home)
+      const { identity: stamp, servers: signIns } = signInStamp(home)
       if (stampSeen !== stamp) {
         unanswered.clear()
         retries.clear()
         stampSeen = stamp
       }
-      if (current && (current.conn.dead || current.stamp !== stamp || !canReuse(current, waitFor, waitForSet, search, broad))) {
+      if (current && (current.conn.dead || current.stamp !== stamp
+        || outdated(current, signIns, waitFor, waitForSet, fresh) || !canReuse(current, waitFor, waitForSet, search, broad))) {
         void retire(current, undefined, { wait: false })
       }
       if (current) {
@@ -409,7 +433,7 @@ export function createCodexMcpSession(env, cwd, {
         return { state: current, reused: true }
       }
       if (!opening) {
-        const start = { stamp, search, waiters: 0 }
+        const start = { stamp, signIns, search, waiters: 0 }
         start.promise = openCodexMcp(env, cwd, { overrides, deadline, startupWaitMs, connectionWaitMs, docsAliases, search }).then(async conn => {
           if (opening === start) opening = null
           if (closed) {
@@ -417,7 +441,7 @@ export function createCodexMcpSession(env, cwd, {
             throw new CodexError("Codex session closed", "CODEX_TRANSPORT")
           }
           void retire(current, undefined, { wait: false })
-          const state = { conn, stamp, fileCredentials: !overrides.length && usesFileCredentials(home), reusable: new Set(), servers: new Map(), inFlight: conn.inFlight, users: start.waiters }
+          const state = { conn, stamp, signIns, refused: new Set(), fileCredentials: !overrides.length && usesFileCredentials(home), reusable: new Set(), servers: new Map(), inFlight: conn.inFlight, users: start.waiters }
           state.done = new Promise(resolve => { state.finish = resolve })
           holding.add(state)
           current = state
@@ -433,12 +457,13 @@ export function createCodexMcpSession(env, cwd, {
       start.waiters++
       const state = await start.promise
       // A start for the same settings and kind of request gives what this request's own start would have given.
-      if (start.stamp === stamp && (start.search === search || state.conn.canServe(search, publicOnly))) return { state, reused: false }
+      if (start.stamp === stamp && !outdated(state, signIns, waitFor, waitForSet, fresh) && (start.search === search || state.conn.canServe(search, publicOnly))) return { state, reused: false }
       release(state)
     }
   }
 
   function recordStatus(state, servers, waitFor, waitForSet) {
+    for (const server of servers) if (liveFault(server) === "sign-in") state.refused.add(server.name)
     if (state === current) {
       if (waitFor !== undefined) unanswered.delete(waitFor)
       else if (waitForSet) for (const name of waitForSet) unanswered.delete(name)
@@ -568,7 +593,7 @@ export function createCodexMcpSession(env, cwd, {
     if (closed) throw new CodexError("Codex session closed", "CODEX_TRANSPORT")
     clearIdle()
     const deadline = performance.now() + timeoutMs
-    let { state, reused } = await ensure(deadline, waitFor, waitForSet, search, publicOnly, broad)
+    let { state, reused } = await ensure(deadline, waitFor, waitForSet, search, publicOnly, broad, fresh)
     const aliases = waitFor !== undefined ? [waitFor] : useTargetedSet(waitFor, waitForSet) ? [...waitForSet] : undefined
     let servers
     try {
@@ -596,7 +621,7 @@ export function createCodexMcpSession(env, cwd, {
         state = null
         await drop(failed, { force: error?.code === "CODEX_TIMEOUT" })
         if (!retryable) throw error
-        ;({ state } = await ensure(deadline, waitFor, waitForSet, search, publicOnly, broad))
+        ;({ state } = await ensure(deadline, waitFor, waitForSet, search, publicOnly, broad, fresh))
         cached = []
         missing = aliases
         fetched = await list()
@@ -607,7 +632,7 @@ export function createCodexMcpSession(env, cwd, {
         const failed = state
         state = null
         await drop(failed)
-        ;({ state } = await ensure(deadline, waitFor, waitForSet, search, publicOnly, broad))
+        ;({ state } = await ensure(deadline, waitFor, waitForSet, search, publicOnly, broad, fresh))
         cached = []
         missing = aliases
         fetched = await state.conn.listServers({ waitFor, waitForSet, deadline, fresh })
@@ -634,6 +659,7 @@ export function createCodexMcpSession(env, cwd, {
       return await callback(servers, async (server, tool, args) => {
         try {
           const result = await conn.callTool(server, tool, args, deadline)
+          if (result?.isError && result._meta?.["mcp/www_authenticate"]) currentState.refused.add(server.name)
           if (result?.isError || fresh) currentState.servers.delete(server.name)
           return result
         } catch (error) {

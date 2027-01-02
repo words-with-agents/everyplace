@@ -4,7 +4,7 @@
 // stays red until part 1 lands (schemas in search, `execute` without --code).
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { describe, test, type TestContext } from "node:test"
 import { fileURLToPath } from "node:url"
@@ -293,6 +293,7 @@ test("setup C3+C4: login asks Google for offline access and hands one validated 
   box.useAuthServer(server)
   box.connections([{ name: "google_calendar", url: CALENDAR_URL }])
   box.register("google_calendar", CALENDAR_URL)
+  utimesSync(join(box.codexHome, "config.toml"), 1, 1)
   const login = box.startCli(["connections", "login", "google_calendar"])
   const [printed] = await login.waitFor(GOOGLE_AUTH)
   const original = new URL(box.events("login-url")[0].url)
@@ -314,6 +315,7 @@ test("setup C3+C4: login asks Google for offline access and hands one validated 
   login.write(location + "\n")
   const result = await login.result()
   succeeded(result, "connections login")
+  assert.ok(statSync(join(box.codexHome, "config.toml")).mtimeMs > 1000, "running gateways see the new sign-in")
   assert.equal(box.events("callback").length, 1, "the callback arrived exactly once")
   assert.deepEqual([...box.events("bad-callback"), ...box.events("late-callback")], [])
   assert.deepEqual(box.events("exchanged").map((entry: any) => entry.refresh), [true], "Google returned a refresh token")
