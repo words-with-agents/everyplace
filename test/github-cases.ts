@@ -259,15 +259,17 @@ test("with owner/* the repo argument is a pattern that names the choices, and re
 })
 
 test("a repository that moved to another owner is not read through the redirect, even when a page is empty", async () => {
-  const names = ["github_repo", "github_last_commit", "github_open_pulls", "github_runs", "github_run_jobs"]
+  const names = ["github_repo", "github_last_commit", "github_open_pulls", "github_runs", "github_run_jobs", "github_open_issues", "github_search_pulls"]
   for (const repo of ["acme/widgets", "acme/*"]) {
     for (const full_name of ["other/widgets", "acme/renamed"]) {
       const bodies = {
         "repos/acme/widgets": { ...repoBody, full_name }, "repos/acme/widgets/commits?per_page=1": [{ ...commitBody[0], html_url: `https://github.com/${full_name}/commit/aaa` }],
         "repos/acme/widgets/pulls?state=open&per_page=20&page=1": [], "repos/acme/widgets/actions/runs?per_page=50&page=1": { total_count: 77, workflow_runs: [] },
+        "search/issues?q=repo%3Aacme%2Fwidgets+is%3Aissue+is%3Aopen&sort=created&per_page=20&page=1": { total_count: 77, items: [] },
+        "search/issues?q=repo%3Aacme%2Fwidgets+is%3Apr+in%3Atitle+%22Test%22&per_page=20&page=1": { total_count: 77, items: [] },
         "repos/acme/widgets/actions/runs/5/jobs?per_page=30&page=1": { total_count: 77, jobs: [] },
       }
-      const { replies, text } = await session(names.map((name, id) => call(id, name, { repo: "acme/widgets", ...(name === "github_run_jobs" && { run: 5 }) })), { repo, bodies })
+      const { replies, text } = await session(names.map((name, id) => call(id, name, { repo: "acme/widgets", ...(name === "github_search_pulls" && { title: "Test" }), ...(name === "github_run_jobs" && { run: 5 }) })), { repo, bodies })
       assert.equal(replies.length, names.length)
       for (const { result } of replies) assert.deepEqual(result, { isError: true, content: [{ type: "text", text: "The repository has moved. Check the configured owner and name." }] })
       assert.ok(!text.includes(full_name) && !text.includes("77"))
@@ -283,6 +285,34 @@ test("references from any repository of an allowed owner are told, and others on
   } })
   const { timeline, hiddenReferences } = payload(replies[0])
   assert.deepEqual([timeline.map((item: { repo: string }) => item.repo), hiddenReferences], [["acme/gadgets"], 1])
+})
+
+test("overlapping reads keep their own token when the same login changes credentials", async () => {
+  const input = new PassThrough()
+  const output = new PassThrough()
+  const tokens: (string | undefined)[] = []
+  const started = Promise.withResolvers<void>()
+  const resume = Promise.withResolvers<void>()
+  let current = "first"
+  const run = async (args: string[], token?: string) => {
+    if (args[0] === "auth") return current
+    if (args.at(-1) === "user") return JSON.stringify({ login: "octo" })
+    if (args.at(-1)?.includes("/pulls?")) {
+      started.resolve()
+      await resume.promise
+      return "[]"
+    }
+    tokens.push(token)
+    resume.resolve()
+    return JSON.stringify(repoBody)
+  }
+  const done = serve({ login: "octo", repo: "acme/widgets", input, output, run })
+  input.write(JSON.stringify(call(1, "github_open_pulls")) + "\n")
+  await started.promise
+  current = "second"
+  input.end(JSON.stringify(call(2, "github_repo")) + "\n")
+  await done
+  assert.deepEqual(tokens, ["second", "first"])
 })
 
 test("every read runs with the token GitHub confirmed, even if the gh account changes in between", async () => {
@@ -594,7 +624,7 @@ test("cached Git trees and blobs skip repeat fetches but still verify identity a
   assert.equal(refused.result.isError, true)
   assert.match(refused.result.content[0].text, /not the expected/)
 
-  // Moving HEAD to a new tree fetches the new tree and blob while reusing valid identity.
+  // Returning to the original token verifies it again before fetching the new tree and blob.
   currentUser = "Octo"
   currentTree = nextRootTree
   assert.equal(payload(await ask(5, "README.md")).content, "updated\n")
@@ -606,7 +636,7 @@ test("cached Git trees and blobs skip repeat fetches but still verify identity a
     "repos/acme/widgets/commits?per_page=1", blob2,
     "repos/acme/widgets/commits?per_page=1",
     "user",
-    "repos/acme/widgets/commits?per_page=1", nextTreePath, blob3,
+    "user", "repos/acme/widgets/commits?per_page=1", nextTreePath, blob3,
   ])
 })
 
@@ -828,7 +858,7 @@ test("title search sends a full conventional PR title as one quoted phrase", asy
   const path = "search/issues?q=repo%3Aacme%2Fwidgets+is%3Apr+in%3Atitle+%22feat%28cli%29%21%3A+read+one+github+repository%2C+preserve+the+user%27s+setup%22&per_page=20&page=1"
   const response = { total_count: 0, incomplete_results: false, items: [] }
   const { calls, replies } = await session([call(1, "github_search_pulls", { title })], { bodies: { [path]: response } })
-  assert.deepEqual(calls.map(args => args.at(-1)), ["user", path])
+  assert.deepEqual(calls.map(args => args.at(-1)), ["user", path, "repos/acme/widgets"])
   assert.deepEqual(payload(replies[0]), { total: 0, incomplete: false, pulls: [] })
 })
 

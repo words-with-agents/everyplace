@@ -124,7 +124,7 @@ const prose = value => (value?.length > MAX_PROSE ? `${value.slice(0, MAX_PROSE)
 const seconds = ({ started_at: start, completed_at: end }) => (start && end ? Math.max(0, (Date.parse(end) - Date.parse(start)) / 1000) : null)
 const gitSha = (value) => typeof value === "string" && /^[a-f0-9]{40}$/.test(value)
 
-// A server passes one account object to all its readers. It holds the last token GitHub confirmed as the expected account, and reads run with that token.
+// Each group of readers shares a fixed token and its verification deadline.
 function githubReader(target, run, objectCache, account) {
   // A used-up quota fails every REST read while the sign-in is fine. The status comes first, so a gateway can tell it from a sign-in problem.
   // Search has a quota of its own, so its reset time is read from there and never from the one for other reads.
@@ -162,14 +162,12 @@ function githubReader(target, run, objectCache, account) {
     if (typeof authenticated !== "string") throw unavailable()
     return { expected: target.login, authenticated, matches: authenticated.toLowerCase() === target.login.toLowerCase() }
   }
-  // gh gives its current token without the network, so every call still notices a changed sign-in.
   // A token never changes account, so GitHub does not have to say whose it is each time.
   const verified = async () => {
-    const token = account && (await run(["auth", "token", "--hostname", "github.com"]).catch(() => "")).trim()
-    if (token === "") throw unavailable()
-    if (token && token === account.token && Date.now() < account.until) return
+    if (account && Date.now() < account.until) return
+    const token = account?.token
     if (!(await identity(token)).matches) throw new Refusal("The signed-in GitHub account is not the expected one.")
-    if (account) Object.assign(account, { token, until: Date.now() + ACCOUNT_MS })
+    if (account) account.until = Date.now() + ACCOUNT_MS
   }
   function checkRepository(name) {
     if (name?.toLowerCase() !== target.repo.toLowerCase()) throw new Refusal("The repository has moved. Check the configured owner and name.")
@@ -320,7 +318,7 @@ export async function publishGithubSkill(folder, { login, github: repo, yes, pr,
 }
 
 function githubHandlers(target, allowed, run, account) {
-  const { read, identity, verified, checkRepository, checkRepositoryLink, latestCommit, gitObject, directory } = githubReader(target, run, new Map(), account)
+  const { read, verified, checkRepository, checkRepositoryLink, latestCommit, gitObject, directory } = githubReader(target, run, new Map(), account)
   // gh follows the redirect of a moved repository, and an empty page names no repository to compare.
   async function checkEmptyPage(items) {
     if (items.length === 0) checkRepository((await read(api(`repos/${target.repo}`, "{full_name}"))).full_name)
@@ -382,6 +380,7 @@ function githubHandlers(target, allowed, run, account) {
       const data = await read(api(`search/issues?${query}`,
         "{total_count, incomplete_results, items: [.items[] | {repository_url, number, title, state, draft, pull_request}]}",
       ))
+      await checkEmptyPage(data.items)
       const pulls = data.items.map(item => {
         checkRepositoryLink(item.repository_url, "api.github.com", "repos/")
         if (!item.pull_request) throw new Refusal("GitHub returned an issue instead of a pull request.")
@@ -419,6 +418,7 @@ function githubHandlers(target, allowed, run, account) {
       const data = await read(api(`search/issues?${query}`,
         "{total_count, incomplete_results, items: [.items[] | {repository_url, number, title, state, state_reason, html_url, user: {login: .user.login}, labels: [.labels[] | {name}], comments, created_at, updated_at}]}",
       ))
+      await checkEmptyPage(data.items)
       return { total: data.total_count, incomplete: data.incomplete_results || data.total_count > 1000, issues: data.items.map(issueSummary) }
     },
     async github_issue({ number, page = 1 }) {
@@ -499,7 +499,6 @@ function githubHandlers(target, allowed, run, account) {
         throw new Refusal("This file is not small UTF-8 text.")
       }
     },
-    github_identity: () => identity(),
     async github_repo() {
       await verified()
       const data = await read(api(`repos/${target.repo}`))
@@ -522,9 +521,19 @@ export async function serveGithub({ login, repo, files = [], input = process.std
   const paths = parseFiles(files)
   if (paths.length > 0 && allowed.repos.length === 0) throw new Error("Run everyplace github --login <github login> --repo <owner/name> --file <relative/path>. --file reads the first exact repository.")
   const tools = githubTools(allowed, paths)
-  const account = {}
-  const handlersFor = repo => githubHandlers({ login, repo }, allowed, run, account)
-  const handlers = new Map(allowed.repos.map(repo => [repo, handlersFor(repo)]))
+  const identity = githubReader({ login }, run).identity
+  let account
+  // Keep old readers pinned while overlapping calls finish, including quota probes and Git object fetches.
+  async function handlersFor(repo) {
+    const token = (await run(["auth", "token", "--hostname", "github.com"]).catch(() => "")).trim()
+    if (!token) throw new Refusal("GitHub CLI is unavailable, not signed in to github.com, or could not read this.")
+    if (token !== account?.token) account = { token, until: 0, handlers: new Map() }
+    const cached = account.handlers.get(repo)
+    if (cached) return cached
+    const handlers = githubHandlers({ login, repo }, allowed, run, account)
+    if (allowed.repos.includes(repo)) account.handlers.set(repo, handlers)
+    return handlers
+  }
   const failure = (id, code, message) => ({ jsonrpc: "2.0", id, error: { code, message } })
   async function handle(message) {
     if (!message || typeof message !== "object" || Array.isArray(message) || message.jsonrpc !== "2.0" || typeof message.method !== "string") {
@@ -548,7 +557,8 @@ export async function serveGithub({ login, repo, files = [], input = process.std
     const repo = args?.repo === undefined ? allowed.repos[0] : allowedRepo(allowed, args.repo)
     if (args?.repo !== undefined && !repo) return failure(id, -32602, `Choose one of these for repo: ${allowed.choices.join(", ")}.`)
     try {
-      return ok({ content: [{ type: "text", text: JSON.stringify(await (handlers.get(repo) ?? handlersFor(repo))[tool.name](args)) }] })
+      const result = tool.name === "github_identity" ? await identity() : await (await handlersFor(repo))[tool.name](args)
+      return ok({ content: [{ type: "text", text: JSON.stringify(result) }] })
     } catch (error) {
       const message = error instanceof Refusal ? error.message : "The GitHub read failed."
       const structuredContent = error instanceof PermissionDenied ? { code: "GITHUB_PERMISSION_DENIED", message } : undefined
