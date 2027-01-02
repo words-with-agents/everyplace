@@ -14,11 +14,8 @@ import { releaseForToken, releaseMcpForToken } from "../server/utils/skill-acces
 import { peekReleaseMcpPlan, releaseMcp, releaseMcpFromData } from "../server/utils/skill-catalog.ts"
 import { skillLibrary, skillTokenRequest } from "../server/utils/skill-library.ts"
 import { createTask, listTasks, listTasksResponse, runTask, TaskBody, TASKS_CACHE_CONTROL, TaskUpdate, updateTask } from "../server/utils/tasks.ts"
-import {
-  claimDeliveries, createWebhook, listWebhooks, listWebhooksResponse, reportDelivery,
-  setWebhookEnabled, WebhookBody, WEBHOOKS_CACHE_CONTROL,
-} from "../server/utils/webhooks.ts"
-import { pairComputer, privateWorkspaces, testAuth, testDb, testKeys } from "./helpers.ts"
+import { claimDeliveriesFromToken, createWebhook, listWebhooks, listWebhooksResponse, reportDeliveryFromToken, setWebhookEnabled, WebhookBody, WEBHOOKS_CACHE_CONTROL } from "../server/utils/webhooks.ts"
+import { pairComputer, privateWorkspaces, testAuth, testDb, testKeys, byId } from "./helpers.ts"
 
 function isSqlValue(value: unknown): value is SQLInputValue {
   return value === null || typeof value === "string" || typeof value === "number" || typeof value === "bigint" || value instanceof Uint8Array
@@ -339,26 +336,26 @@ test("listTasksResponse ETag 304 skips run payloads, detects same-length prompt 
   assert.equal((await listTasksResponse(env.d1, "owner", workspaceId, withQueued.etag)).status, 304)
 
   // Transition olderRun: queued -> claimed (limit 1 claims oldest queued run, i.e., olderRun).
-  const claimed = await claimDeliveries(env.baseDb, laptop, runners, t0 + 41_000, 1)
+  const claimed = await claimDeliveriesFromToken(env.baseDb, byId(laptop), runners, t0 + 41_000, 1)
   assert.equal(claimed.deliveries[0]!.id, olderRun.id)
   const afterClaimed = await listTasksResponse(env.d1, "owner", workspaceId, withQueued.etag)
   assert.equal(afterClaimed.status, 200, "non-latest run queued->claimed must invalidate ETag")
   assert.notEqual(afterClaimed.etag, withQueued.etag)
 
   // Transition olderRun: claimed -> started.
-  await reportDelivery(env.baseDb, laptop, { action: "report", id: olderRun.id, status: "started", runner: "claude", sessionId: "s_old" }, t0 + 42_000)
+  await reportDeliveryFromToken(env.baseDb, byId(laptop), { action: "report", id: olderRun.id, status: "started", runner: "claude", sessionId: "s_old" }, t0 + 42_000)
   const afterStarted = await listTasksResponse(env.d1, "owner", workspaceId, afterClaimed.etag)
   assert.equal(afterStarted.status, 200, "non-latest run claimed->started must invalidate ETag")
   assert.notEqual(afterStarted.etag, afterClaimed.etag)
 
-  await reportDelivery(env.baseDb, laptop, { action: "report", id: olderRun.id, status: "started", runner: "claude", sessionId: "s_new" }, t0 + 42_000)
+  await reportDeliveryFromToken(env.baseDb, byId(laptop), { action: "report", id: olderRun.id, status: "started", runner: "claude", sessionId: "s_new" }, t0 + 42_000)
   const repeated = await listTasksResponse(env.d1, "owner", workspaceId, afterStarted.etag)
   assert.equal(repeated.status, 200)
   assert.notEqual(repeated.etag, afterStarted.etag)
   assert.equal((await listTasksResponse(env.d1, "owner", workspaceId, repeated.etag)).status, 304)
 
   // Transition olderRun: started -> finished.
-  await reportDelivery(env.baseDb, laptop, { action: "report", id: olderRun.id, status: "finished", runner: "claude", sessionId: "s_old", detail: "All green ✅" }, t0 + 43_000)
+  await reportDeliveryFromToken(env.baseDb, byId(laptop), { action: "report", id: olderRun.id, status: "finished", runner: "claude", sessionId: "s_old", detail: "All green ✅" }, t0 + 43_000)
   const afterFinished = await listTasksResponse(env.d1, "owner", workspaceId, afterStarted.etag)
   assert.equal(afterFinished.status, 200, "non-latest run started->finished must invalidate ETag")
   assert.notEqual(afterFinished.etag, afterStarted.etag)
@@ -456,7 +453,7 @@ test("listWebhooksResponse ETag 304 skips delivery payloads, detects same-length
   assert.equal(withQueued.status, 200)
   assert.equal((await listWebhooksResponse(env.d1, "owner", workspaceId, withQueued.etag)).status, 304)
 
-  const claimed = await claimDeliveries(env.baseDb, laptop, runners, t0 + 111_000, 1)
+  const claimed = await claimDeliveriesFromToken(env.baseDb, byId(laptop), runners, t0 + 111_000, 1)
   assert.equal(claimed.deliveries[0]!.id, older.id)
   const afterClaim = await listWebhooksResponse(env.d1, "owner", workspaceId, withQueued.etag)
   assert.equal(afterClaim.status, 200, "non-latest delivery queued->claimed must invalidate ETag")
@@ -468,17 +465,17 @@ test("listWebhooksResponse ETag 304 skips delivery payloads, detects same-length
   assert.equal(reassigned.status, 200)
   await env.baseDb.update(webhookDeliveries).set({ machineId: laptop.id }).where(eq(webhookDeliveries.id, older.id))
 
-  await reportDelivery(env.baseDb, laptop, { action: "report", id: older.id, status: "started", runner: "t3", sessionId: "t3_1" }, t0 + 112_000)
+  await reportDeliveryFromToken(env.baseDb, byId(laptop), { action: "report", id: older.id, status: "started", runner: "t3", sessionId: "t3_1" }, t0 + 112_000)
   const afterStart = await listWebhooksResponse(env.d1, "owner", workspaceId, afterClaim.etag)
   assert.equal(afterStart.status, 200, "non-latest delivery claimed->started must invalidate ETag")
 
-  await reportDelivery(env.baseDb, laptop, { action: "report", id: older.id, status: "started", runner: "t3", sessionId: "t3_2" }, t0 + 112_000)
+  await reportDeliveryFromToken(env.baseDb, byId(laptop), { action: "report", id: older.id, status: "started", runner: "t3", sessionId: "t3_2" }, t0 + 112_000)
   const repeated = await listWebhooksResponse(env.d1, "owner", workspaceId, afterStart.etag)
   assert.equal(repeated.status, 200)
   assert.notEqual(repeated.etag, afterStart.etag)
   assert.equal((await listWebhooksResponse(env.d1, "owner", workspaceId, repeated.etag)).status, 304)
 
-  await reportDelivery(env.baseDb, laptop, { action: "report", id: older.id, status: "failed", runner: "t3", sessionId: "t3_1", detail: "Boom 💥" }, t0 + 113_000)
+  await reportDeliveryFromToken(env.baseDb, byId(laptop), { action: "report", id: older.id, status: "failed", runner: "t3", sessionId: "t3_1", detail: "Boom 💥" }, t0 + 113_000)
   const afterFail = await listWebhooksResponse(env.d1, "owner", workspaceId, afterStart.etag)
   assert.equal(afterFail.status, 200, "non-latest delivery started->failed must invalidate ETag")
   assert.equal((await listWebhooksResponse(env.d1, "owner", workspaceId, afterFail.etag)).status, 304)

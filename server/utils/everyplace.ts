@@ -7,7 +7,7 @@ import { combinedMachineBlobsTag, excludedAgents, TARGETS_TAG_PREFIX, type Targe
 import { and, asc, eq, exists, gt, inArray, isNotNull, isNull, ne, or, sql, type SQL, type SQLWrapper } from "drizzle-orm"
 import { alias, type SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core"
 import type { InferOutput } from "valibot"
-import type { AccountEdit, AccountSelection, AgentFiles, BundlePeer, BundleTicket, MachineBody, ModelEdit, MachineTarget, TargetDefault, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
+import type { AccountEdit, AccountSelection, AgentFiles, MachineBody, ModelEdit, MachineTarget, TargetDefault, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
 import { HTTPError } from "h3"
 import { agentIds, skillAgents, type SkillAgent } from "../../shared/agents.ts"
 import { readPreference, readPreferenceComputer, readPreferenceName, verifiedReads } from "../../shared/read-preference.ts"
@@ -706,12 +706,6 @@ function parseDataUrlImage(value: string | null | undefined): { mime: string; by
 
 export function workspaceLogoUrl(workspaceId: string, tag: string): `/api/workspaces/${string}/logo?v=${string}` {
   return `/api/workspaces/${workspaceId}/logo?v=${tag}`
-}
-
-export function workspaceDisplayLogo(workspaceId: string, logo: string | null): string | null {
-  if (!logo) return null
-  const parsed = parseDataUrlImage(logo)
-  return parsed ? workspaceLogoUrl(workspaceId, parsed.digest) : logo
 }
 
 export async function getWorkspaceLogoResponse(
@@ -1990,20 +1984,10 @@ export async function updateMachine(db: Db, userId: string, workspaceId: string,
   return updated
 }
 
-/** A computer reports a pick made in its own terminal. The server keeps it, so the UI and the terminal agree. */
-export async function setAccountSelection(db: Db, machine: DeviceMachine, edit: InferOutput<typeof AccountEdit>) {
-  if (machine.skillsOnly) throw new HTTPError({ status: 403, message: "This computer syncs skills only." })
-  const [row] = await db.select({ setup: everyplaceMachines.setup, accountSelection: everyplaceMachines.accountSelection }).from(everyplaceMachines).where(eq(everyplaceMachines.id, machine.id))
-  if (!row) throw new HTTPError({ status: 404, message: "No computer with that id." })
-  const accountSelection = checkedSelection(row, edit)
-  await withHistory(db, () => db.update(everyplaceMachines).set({ accountSelection }).where(eq(everyplaceMachines.id, machine.id)),
-    { workspaceId: machine.workspaceId, type: "machine.updated", data: { fields: ["accountSelection"] }, subject: `machine:${machine.id}`, machineId: machine.id }, `machine:${machine.id}`)
-  return { accountSelection }
-}
-
 const resolveAuthWhere = (authorization: string | null | undefined | SQL) =>
   authorization && typeof authorization === "object" ? Promise.resolve(authorization) : machineWhere(authorization)
 
+/** A computer reports a pick made in its own terminal. The server keeps it, so the UI and the terminal agree. */
 export async function setAccountSelectionFromToken(db: Db, authorization: string | null | undefined | SQL, edit: InferOutput<typeof AccountEdit>) {
   const [row] = await db.select({
     id: everyplaceMachines.id,
@@ -2021,14 +2005,6 @@ export async function setAccountSelectionFromToken(db: Db, authorization: string
 }
 
 /** A device token can narrow its own sync. Only the workspace owner can widen it. */
-export async function restrictToSkills(db: Db, machineId: string) {
-  const match = eq(everyplaceMachines.id, machineId)
-  const [machine] = await db.select({ workspaceId: everyplaceMachines.workspaceId }).from(everyplaceMachines).where(match)
-  await withHistory(db, () => db.update(everyplaceMachines).set({ skillsOnly: true }).where(and(match, eq(everyplaceMachines.skillsOnly, false))),
-    machine ? { workspaceId: machine.workspaceId, type: "machine.updated", data: { fields: ["skillsOnly"] }, subject: `machine:${machineId}`, machineId } : null, `machine:${machineId}`)
-  return { skillsOnly: true }
-}
-
 export async function restrictToSkillsFromToken(db: Db, authorization: string | null | undefined | SQL) {
   const [machine] = await db.select({
     id: everyplaceMachines.id,
@@ -2080,17 +2056,6 @@ export async function removeMachine(db: Db, userId: string, workspaceId: string,
 }
 
 /** Deletes a computer and revokes its key. `keyId` holds the key id of a computer paired with the api-key plugin. */
-export async function deleteMachine(db: Db, where: SQL | undefined, by: Actor = OWNER) {
-  const [machine] = await db.select({
-    id: everyplaceMachines.id,
-    workspaceId: everyplaceMachines.workspaceId,
-    name: everyplaceMachines.name,
-    keyId: everyplaceMachines.keyId,
-  }).from(everyplaceMachines).where(where)
-  if (!machine) return
-  return deleteMachineRow(db, machine, where, by)
-}
-
 export async function unpairMachineFromToken(db: Db, authorization: string | null | undefined | SQL) {
   const [machine] = await db.select({
     id: everyplaceMachines.id,
@@ -2262,17 +2227,6 @@ export async function requestDoctor(db: Db, userId: string, workspaceId: string,
 
 export function cuaTargets(workspaceId: string | typeof everyplaceWorkspaces.id) {
   return and(eq(everyplaceMachines.workspaceId, workspaceId), eq(everyplaceMachines.skillsOnly, false), isNotNull(everyplaceMachines.cua))
-}
-
-// Only the enable bit rides on sync. Read current preferences when the agent lists computers.
-export async function cuaMachines(db: Db, machine: DeviceMachine) {
-  if (machine.skillsOnly) return []
-  const rows = await db.select({
-    id: everyplaceMachines.id, name: everyplaceMachines.name, lastSeen: everyplaceMachines.lastSeen, settings: everyplaceMachines.cua,
-  }).from(everyplaceMachines).where(cuaTargets(machine.workspaceId)).orderBy(asc(everyplaceMachines.id))
-  return rows.map(({ id, name, lastSeen, settings }) => ({
-    id, name, online: Date.now() - lastSeen < 120_000, cua: settings,
-  }))
 }
 
 const primaryMachine = alias(everyplaceMachines, "primary_machine")
@@ -2684,44 +2638,4 @@ export async function setDiscovery(db: Db, userId: string, workspaceId: string, 
   )
   if (!updated) throw new HTTPError({ status: 404, message: "No computer with that id." })
   return updated
-}
-
-// A late poll must not restore a list after disconnect, even if discovery has since been re-enabled.
-export async function reportTailscale(db: Db, machineId: string, report: InferOutput<typeof TailscaleBody>) {
-  const [updated] = await db.update(everyplaceMachines)
-    .set({ tailscale: { checkedAt: Date.now(), peers: report.peers } })
-    .where(and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.discoveryId, report.discoveryId)))
-    .returning({ id: everyplaceMachines.id })
-  return { shared: !!updated }
-}
-
-const BUNDLE_TICKET_MS = 120_000
-
-async function bundleTicketKey(secret: string, usage: KeyUsage) {
-  return crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, [usage])
-}
-
-const bundleTicketMessage = (source: string, target: string, revision: string, expires: number) =>
-  new TextEncoder().encode(["bundle-ticket", source, target, revision, expires].join(":"))
-
-/** Signs a short-lived ticket that lets the receiving computer prove itself to the source computer. */
-export async function issueBundleTicket(db: Db, target: Pick<DeviceMachine, "id" | "workspaceId">, request: InferOutput<typeof BundleTicket>, secret: string) {
-  const { source, revision } = request
-  const [peer] = await db.select({ id: everyplaceMachines.id }).from(everyplaceMachines)
-    .where(and(eq(everyplaceMachines.id, source), eq(everyplaceMachines.workspaceId, target.workspaceId)))
-  if (!peer || source === target.id) throw new HTTPError({ status: 404, message: "No computer with that id." })
-  const expires = Date.now() + BUNDLE_TICKET_MS
-  const proof = await crypto.subtle.sign("HMAC", await bundleTicketKey(secret, "sign"), bundleTicketMessage(source, target.id, revision, expires))
-  return { machineId: target.id, revision, expires, proof: Buffer.from(proof).toString("hex") }
-}
-
-export async function verifyBundlePeer(db: Db, source: Pick<DeviceMachine, "id" | "workspaceId">, request: InferOutput<typeof BundlePeer>, secret: string) {
-  const { machineId, expires, revision, proof } = request
-  const [peer] = await db.select({ id: everyplaceMachines.id }).from(everyplaceMachines)
-    .where(and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.workspaceId, source.workspaceId)))
-  const now = Date.now()
-  if (peer && expires > now && expires <= now + BUNDLE_TICKET_MS && machineId !== source.id
-    && await crypto.subtle.verify("HMAC", await bundleTicketKey(secret, "verify"), Buffer.from(proof, "hex"), bundleTicketMessage(source.id, machineId, revision, expires)))
-    return { machineId, source: source.id }
-  throw new HTTPError({ status: 403, message: "The receiving computer could not be verified." })
 }

@@ -40,6 +40,7 @@ export async function validateForDevice<T>(
   }
 }
 
+// A late poll must not restore a list after disconnect, even if discovery has since been re-enabled.
 export async function reportTailscaleFromToken(
   db: Db,
   auth: MachineAuth,
@@ -58,6 +59,7 @@ export async function reportTailscaleFromToken(
   return { shared: !!updated[0] }
 }
 
+// Only the enable bit rides on sync. Read current preferences when the agent lists computers.
 export async function cuaMachinesFromToken(db: Db, auth: MachineAuth, now = Date.now()) {
   const where = await resolveMachineWhere(auth)
   const peer = alias(everyplaceMachines, "peer")
@@ -91,6 +93,7 @@ async function bundleTicketKey(secret: string, usage: KeyUsage) {
 const bundleTicketMessage = (source: string, target: string, revision: string, expires: number) =>
   new TextEncoder().encode(["bundle-ticket", source, target, revision, expires].join(":"))
 
+/** Signs a short-lived ticket that lets the receiving computer prove itself to the source computer. */
 export async function issueBundleTicketFromToken(
   db: Db,
   auth: MachineAuth,
