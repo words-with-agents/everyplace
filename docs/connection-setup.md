@@ -60,9 +60,11 @@ everyplace connections grant my_server '*'
 everyplace connections revoke my_server '*'
 ```
 
-The gateway then serves every tool the server lists with `readOnlyHint: true` and no `destructiveHint`, including ones it adds later, and stops serving one that loses that marking. Nobody reviews a new tool before agents can read with it, so use `*` only for servers you run yourself. Writes, prompts and the `--allow` flag never take `*`, and a tool with a write grant stays a write. `revoke my_server --reads` removes the `*` too. While it is there, one tool cannot be revoked by name.
+The gateway then serves every tool the server lists with `readOnlyHint: true` and no `destructiveHint`, including ones it adds later, and stops serving one that loses that marking. It may reuse a tool list for up to 30 seconds, so a tool that turns into a write can still be called as a read for that long. Nobody reviews a new tool before agents can read with it, so use `*` only for servers you run yourself. Writes, prompts and the `--allow` flag never take `*`, and a tool with a write grant stays a write. `revoke my_server --reads` removes the `*` too. While it is there, one tool cannot be revoked by name.
 
-The grants file keeps followed servers in its own `follow` list. Releases up to 0.3.8 ignore that list: their gateways keep serving every named read and write, without the followed tools, until you update and restart them. Their CLI keeps the list when it saves the file, but `grants` does not show it and `revoke my_server --reads` does not remove it. Revoke `*` with a newer release.
+The grant holds only for the server's HTTPS address when you made it, so a local command server cannot be followed. If the name later points to another address, the gateway serves just the tools you granted by name and says to grant `*` again.
+
+The grants file keeps followed servers and their addresses under `follow`. Releases up to 0.3.9 ignore it: their gateways keep serving every named read and write, without the followed tools, until you update and restart them. Their CLI keeps `follow` when it saves the file, but `grants` does not show it and `revoke my_server --reads` does not remove it. Revoke `*` with a newer release.
 
 A write is granted one tool at a time, tied to the connection's address and to the input it may carry:
 

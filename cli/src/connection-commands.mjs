@@ -84,27 +84,31 @@ async function changeGrants(command, args, { file, env, log }) {
   if (!SERVER.test(target ?? "") || values.reads === Boolean(tools.length) || values.match !== undefined || values.destructive) throw new Error(USAGE)
   const all = tools.includes("*")
   const paths = tools.filter(tool => tool !== "*").map(tool => `${target}.${tool}`)
-  if (!paths.every(isToolPath) || (all && !isFollowable(target))) throw new Error(USAGE)
+  if (!paths.every(isToolPath) || !isToolPath(`${target}.all`)) throw new Error(USAGE)
   if (command === "grant") {
+    const servers = all ? codexServers(codexHome(env)) : {}
+    const address = Object.hasOwn(servers, target) ? servers[target].url : undefined
+    if (all && !isFollowable(target, address)) throw new Error(`${target} needs an HTTPS address in this Codex home before '*' can follow it. Run everyplace connections add first, or name its tools.`)
     const reads = values.reads ? await readTools(target, env) : paths
     await editGrants(file, grants => {
       grants.reads.push(...reads)
-      if (all) grants.follow.push(target)
+      if (all) grants.follow[target] = address
       checkSeparate(grants)
     })
   } else {
     await editGrants(file, grants => {
       const held = [...grants.reads, ...grants.prompts]
-      const follows = grants.follow.includes(target)
+      const follows = Object.hasOwn(grants.follow, target)
       const missing = all && !follows ? `${target}.*` : paths.find(path => !held.includes(path))
       if (missing) throw new Error(`${missing} has no read grant. Nothing was revoked.`)
-      if (paths.length && !all && follows)
-        throw new Error(`${target}.* still covers ${paths.join(", ")}. Revoke it first with everyplace connections revoke ${target} '*'. Nothing was revoked.`)
+      const covered = follows && !all ? paths.filter(path => grants.reads.includes(path)) : []
+      if (covered.length)
+        throw new Error(`${target}.* still covers ${covered.join(", ")}. Revoke it first with everyplace connections revoke ${target} '*'. Nothing was revoked.`)
       if (values.reads && !follows && !held.some(path => path.startsWith(target + "."))) throw new Error(`${target} has no read grants.`)
       const keep = path => values.reads ? !path.startsWith(target + ".") : !paths.includes(path)
       grants.reads = grants.reads.filter(keep)
       grants.prompts = grants.prompts.filter(keep)
-      if (all || values.reads) grants.follow = grants.follow.filter(server => server !== target)
+      if (all || values.reads) delete grants.follow[target]
     })
   }
   log(`${command === "grant" ? "Granted" : "Revoked"} ${values.reads ? `the reads of ${target}` : tools.map(tool => `${target}.${tool}`).join(", ")}.`)

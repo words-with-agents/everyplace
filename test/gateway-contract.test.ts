@@ -531,7 +531,7 @@ rl.on("line", line => {
 })
 `)
   const grants = join(home, "grants.json")
-  writeFileSync(grants, JSON.stringify({ version: 1, follow }), { mode: 0o600 })
+  writeFileSync(grants, JSON.stringify({ version: 1, follow: Object.fromEntries(follow.map(name => [name, name === "docs" ? docsEndpoint : notesEndpoint])) }), { mode: 0o600 })
   const named = [page, "notes.note-1"].filter(path => !follow.includes(path.split(".")[0]))
   const input = new PassThrough()
   const output = new PassThrough()

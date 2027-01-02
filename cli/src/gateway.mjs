@@ -719,7 +719,8 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
     if (writes.size && (prepare || [...reads, ...prompts].some(path => writes.has(path))))
       throw new Error("Keep write grants separate from prepared searches, reads and prompts.")
     if (![...reads, ...prompts, ...writes.keys()].every(isToolPath)) throw new Error(usage)
-    return { writes, allowed: [...(file?.follow ?? []).map(server => `${server}.*`), ...reads, ...writes.keys()], promptGrants: prompts }
+    const follow = new Map(Object.entries(file?.follow ?? {}))
+    return { writes, follow, allowed: [...Array.from(follow.keys(), server => `${server}.*`), ...reads, ...writes.keys()], promptGrants: prompts }
   }
   // A path that cannot be checked, such as a symlink loop, is left for the strict reader to refuse.
   const stampGrants = () => {
@@ -744,11 +745,11 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
   const runtime = env.XDG_RUNTIME_DIR || (process.platform === "linux" ? "/run/user/" + process.getuid() : undefined)
   const profile = { ...childEnv, CODEX_HOME: home, EVERYPLACE_GATEWAY: "1" }
   if (runtime && existsSync(runtime)) profile.CODEX_SQLITE_HOME = join(runtime, "everyplace", "codex")
-  let writes, allowed, promptGrants, allowedSet, watchAllowed, watchAllowedSet, promptGrantSet
+  let writes, follow, allowed, promptGrants, allowedSet, watchAllowed, watchAllowedSet, promptGrantSet
   let promptListPaths, allowedAliases, promptAliases, grantedAliases, docsAliases, session
   const retired = []
   function useGrants() {
-    ;({ writes, allowed, promptGrants } = grants)
+    ;({ writes, follow, allowed, promptGrants } = grants)
     // The gateway's own tools never change while it runs, so a followed name gets them here.
     allowed = [...new Set([...allowed, ...catalog(localServers, allowed.filter(path => path.endsWith(".*"))).keys()])]
     allowedSet = new Set(allowed)
@@ -765,6 +766,16 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
   }
   useGrants()
   const isGranted = path => isToolPath(path) && (allowedSet.has(path) || allowedSet.has(`${aliasOf(path)}.*`))
+  // A followed name grants only the server at the address it had then. Tools granted by name stay.
+  function dropMoved(available, isNamed, refused) {
+    for (const [path, { server }] of available) {
+      const alias = aliasOf(path)
+      if (isNamed(path) || server.httpUrl === follow.get(alias)) continue
+      available.delete(path)
+      refused?.set(`${alias}.*`, `the server's address changed since it was followed. Follow it again with everyplace connections grant ${alias} '*'`)
+    }
+    return available
+  }
   // `connections grant` and `revoke` replace the file, so a changed stamp applies them before the next request.
   function reloadGrants() {
     const stamp = stampGrants()
@@ -824,7 +835,7 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
     try {
       return await session.use(async (servers, invoke) => {
         const listed = new Map()
-        for (const [entryPath, target] of catalog(servers, paths)) {
+        for (const [entryPath, target] of dropMoved(catalog(servers, paths), path => allowedSet.has(path) || promptGrantSet.has(path))) {
           if (!target.watch && !promptGrantSet.has(entryPath)) continue
           const prompt = toolPrompt(entryPath, target)
           if (prompt) listed.set(entryPath, { target, prompt })
@@ -1187,7 +1198,7 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
       let dispatching = false
       try {
         const availableTools = (servers, refused) => {
-          const available = catalog(servers, remote, writes, refused)
+          const available = dropMoved(catalog(servers, remote, writes, refused), path => allowedSet.has(path), refused)
           const owned = paths.filter(path => localPaths.has(path))
           for (const [path, target] of catalog(localServers, owned, writes, refused)) available.set(path, target)
           if (lists) {
@@ -1228,7 +1239,7 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
           }
           if (writing) steps.push(planned(available.get(args.path)))
           // `<server>.*` also covers quoted text that is no tool, such as "docs.md", so only a call to it fails.
-          const mayBeText = call => call.expectedEndpoint === undefined && !allowedSet.has(call.path)
+          const mayBeText = call => call.expectedEndpoint === undefined && !allowedSet.has(call.path) && !refused.has(`${aliasOf(call.path)}.*`)
             && !connectorFault(servers.find(server => server.name === aliasOf(call.path)))
           const unlisted = calls.filter(call => !available.has(call.path))
           if (unlisted.length === calls.length || !unlisted.every(mayBeText)) {

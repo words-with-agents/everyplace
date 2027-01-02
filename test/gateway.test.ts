@@ -32,6 +32,7 @@ const request = (name: string, args: object = {}) => ({ method: "tools/call", pa
 const watch = { path: "reviews.get_watch_prompt", input: { drops: "fixture", from: "anyone" } }
 const watchUrl = "https://drop.example/api/watch?key=" + "a".repeat(90)
 const mobbinEndpoint = "https://api.mobbin.com/mcp"
+const dropEndpoint = "https://drop.example/mcp"
 
 function fixture(t: TestContext, slowNeighbor = false) {
   const home = mkdtempSync(join(tmpdir(), "gateway-"))
@@ -174,8 +175,8 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
   return { run, home, env, setEndpoint, starts, checks, calls: () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [] }
 }
 
-/** The flags of a gateway whose grants file follows a server and holds these reads. */
-function granted(home: string, follow: string[], ...reads: string[]) {
+/** The flags of a gateway whose grants file follows servers at these addresses and holds these reads. */
+function granted(home: string, follow: Record<string, string>, ...reads: string[]) {
   const file = join(home, "grants.json")
   writeFileSync(file, JSON.stringify({ version: 1, reads, follow }), { mode: 0o600 })
   return ["--codex-home", home, "--grants-from", file]
@@ -1886,9 +1887,10 @@ test("a grant that follows a server serves the read tools it gains and drops one
     writeFileSync(join(home, "later-tools"), JSON.stringify(tools))
     now += 31_000
   }
+  const follow = { "my-docs": mobbinEndpoint }
   const first = ["my-docs.get-page", "my-docs.read_drop"]
   assert.deepEqual(await listed(), [])
-  save({ follow: ["my-docs"] })
+  save({ follow })
   assert.deepEqual(await listed(), [...first, "my-docs.secret"].sort(), "the grant applies without a restart")
 
   change({
@@ -1918,7 +1920,7 @@ test("a grant that follows a server serves the read tools it gains and drops one
   assert.deepEqual(await listed(), [...first, "my-docs.secret"].sort())
   assert.equal(calls().length, made)
 
-  save({ follow: ["my-docs"], writes: { "my-docs.save": { endpoint: mobbinEndpoint, match: "any" }, "my-docs.get-page": { endpoint: mobbinEndpoint, match: "any" } } })
+  save({ follow, writes: { "my-docs.save": { endpoint: mobbinEndpoint, match: "any" }, "my-docs.get-page": { endpoint: mobbinEndpoint, match: "any" } } })
   const entries = value((await ask("search")).result)
   assert.equal(entries.find((entry: { path: string }) => entry.path === "my-docs.save").method, "write")
   assert.equal(entries.some((entry: { path: string }) => entry.path === read.path), false, "a path granted as a write is never a read")
@@ -1929,26 +1931,78 @@ test("a grant that follows a server serves the read tools it gains and drops one
   save({ reads: [] })
   assert.deepEqual(await listed(), [])
   assert.match(await text(one(read.path, { page: "revoked" })), /No allowed read path/)
-  for (const wrong of [{ prompts: ["my-docs.*"] }, { writes: { "my-docs.*": { endpoint: mobbinEndpoint, match: "any" } } }, { reads: ["my-docs.*"] }, { follow: ["*"] }, { follow: "my-docs" }, { follow: [["my-docs"]] }, { follow: ["my-docs.get-page"] }, { follow: ["executor"] }]) {
+  for (const wrong of [{ prompts: ["my-docs.*"] }, { writes: { "my-docs.*": { endpoint: mobbinEndpoint, match: "any" } } }, { reads: ["my-docs.*"] }]) {
     save(wrong)
     assert.match((await ask("search")).result.content[0].text, /grants file cannot be used/, JSON.stringify(wrong))
   }
   assert.equal(await end(), 0)
 })
 
+test("a malformed follow entry is dropped with one warning and every other grant is served", async t => {
+  const { home, env, setEndpoint } = fixture(t)
+  setEndpoint(mobbinEndpoint)
+  const file = join(home, "grants.json")
+  const save = (follow: unknown) => {
+    writeFileSync(file + ".next", JSON.stringify({ version: 1, reads: ["everyplace.get-page"], follow }), { mode: 0o600 })
+    fs.renameSync(file + ".next", file)
+  }
+  const warnings: string[] = []
+  t.mock.method(process.stderr, "write", (text: string) => warnings.push(String(text)) > 0)
+  save({ "my-docs": mobbinEndpoint, executor: mobbinEndpoint })
+  const { ask, end } = serve(t, env, ["--codex-home", home, "--grants-from", file])
+  const listed = async () => value((await ask("search")).result).map((entry: { path: string }) => entry.path)
+  const named = ["everyplace.get-page"]
+  assert.ok((await listed()).includes("my-docs.read_drop"), "the valid entry beside a malformed one still works")
+  for (const wrong of ["my-docs", ["my-docs"], null, 1, { "my-docs": true }, { "my-docs": null }, { "my-docs": "http://api.mobbin.com/mcp" },
+    { "my-docs": "https://user:word@api.mobbin.com/mcp" }, { "my-docs.get-page": mobbinEndpoint }, { "*": mobbinEndpoint }]) {
+    save(wrong)
+    assert.deepEqual(await listed(), named, JSON.stringify(wrong))
+  }
+  assert.equal(await end(), 0)
+  assert.equal(warnings.filter(text => /follow/.test(text)).length, 1)
+})
+
+test("a followed name that moves to another address serves its named grants only until it is granted again", async t => {
+  const { home, env, run, setEndpoint, calls } = fixture(t)
+  env.DOCS_AUTH = "oAuth"
+  const other = { path: "my-docs.read_drop", input: { page: "other" } }
+  const again = /my-docs\.\* \(.*everyplace connections grant my-docs '\*'/
+  for (const address of [mobbinEndpoint + "/changed", "https://other.example/mcp", ""]) {
+    setEndpoint(address)
+    const { ask, end } = serve(t, env, granted(home, { "my-docs": mobbinEndpoint }, read.path))
+    const before = existsSync(join(home, "calls")) ? calls().length : 0
+    const all = (await ask("search")).result
+    assert.deepEqual(value(all).map((entry: { path: string }) => entry.path), [read.path])
+    assert.match(all.content[1].text, again)
+    assert.match((await ask("search", { query: other.path })).result.content.at(-1).text, again)
+    for (const args of [one(other.path, other.input), many([read, other])]) assert.match((await ask("execute", args)).result.content[0].text, again)
+    assert.equal(existsSync(join(home, "calls")) ? calls().length : 0, before, "nothing reached the other server")
+    assert.equal(value((await ask("execute", one(read.path, read.input))).result).structuredContent.page, "hello")
+    assert.equal(await end(), 0)
+  }
+  const get = { method: "prompts/get", params: { name: watch.path, arguments: watch.input } }
+  const [moved] = await run([get], granted(home, { reviews: mobbinEndpoint }))
+  assert.match(moved.error.message, /^Prompt unavailable/)
+  // A prompt grant on the same path is no read grant.
+  const file = join(home, "grants.json")
+  writeFileSync(file, JSON.stringify({ version: 1, prompts: [other.path], follow: { "my-docs": "https://other.example/mcp" } }), { mode: 0o600 })
+  const [reply] = await run([request("execute", one(other.path, other.input))], ["--codex-home", home, "--grants-from", file])
+  assert.equal(reply.result.isError, true)
+})
+
 test("a followed server keeps its Drop watch prompt and never answers from a saved search index", async t => {
   const { home, env, run, prepare } = publicProfile(t)
-  const [prompt] = await run([{ method: "prompts/get", params: { name: watch.path, arguments: watch.input } }], granted(home, ["reviews"]), watchUrl)
+  const [prompt] = await run([{ method: "prompts/get", params: { name: watch.path, arguments: watch.input } }], granted(home, { reviews: dropEndpoint }), watchUrl)
   assert.match(prompt.result.messages[0].content.text, /^Watch URL/)
   await prepare()
-  const { ask, end } = serve(t, env, granted(home, ["my-docs", "reviews"], read.path, "local.get-page"))
+  const { ask, end } = serve(t, env, granted(home, { "my-docs": publicDocs, reviews: dropEndpoint }, read.path, "local.get-page"))
   const search = await ask("search")
   assert.ok(!search.result.content.some((block: { text: string }) => block.text.startsWith("Cached")))
   assert.ok(schema(search, "my-docs.read_drop"))
   assert.match((await ask("execute", one(watch.path, watch.input))).result.content[0].text, /^Watch URL/)
   assert.match((await ask("execute", many([read, watch]))).result.content[0].text, /in a script of its own/)
   assert.equal(await end(), 0)
-  await assert.rejects(main(["gateway", "prepare", ...granted(home, ["my-docs"], read.path)], { env }), /Cannot prepare search/)
+  await assert.rejects(main(["gateway", "prepare", ...granted(home, { "my-docs": publicDocs }, read.path)], { env }), /Cannot prepare search/)
 })
 
 test("a gateway refuses access requests without a grants file", async t => {
@@ -2131,7 +2185,7 @@ test("following everyplace covers its hosted reads and the gateway's own, but no
   const helper = join(home, "actions")
   writeFileSync(helper, `#!${process.execPath}\nconsole.log(JSON.stringify({ repository: process.argv[3], active: true }))\n`, { mode: 0o700 })
   Object.assign(env, { EVERYPLACE_ACTIONS_HELPER: helper })
-  const { ask } = serve(t, env, granted(home, ["everyplace"]))
+  const { ask } = serve(t, env, granted(home, { everyplace: "https://everyplace.dev/mcp" }))
   const search = await ask("search")
   for (const path of ["everyplace.get-page", "everyplace.actions-access"]) assert.ok(schema(search, path), path)
   assert.equal(schema(search, "everyplace.grant-actions-access"), undefined)
