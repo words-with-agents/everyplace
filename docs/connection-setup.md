@@ -55,7 +55,20 @@ everyplace connections revoke google_calendar --reads
 
 Some connections send neither hint for a tool. `--reads` skips such a tool, but you can grant it by name: you vouch that it only reads, and the command says that the server does not. The grants file keeps these approvals under `undeclared`. While any remain, the file uses version 2 so older CLIs cannot accidentally restore a revoked approval. Update the CLI and gateway together. If you granted one with an older release, or while its connection was down, run the same `grant` again. A tool the server declares as a write, with `readOnlyHint: false` or `destructiveHint: true`, is never served as a read.
 
-`revoke` takes the grants back, by name or all with `--reads`.
+`revoke` takes the grants back, by name or all with `--reads`. Both save a fixed list, so a read tool the server adds later needs another grant.
+
+To follow a server instead, grant `*`, in quotes so the shell leaves it alone:
+
+```sh
+everyplace connections grant my_server '*'
+everyplace connections revoke my_server '*'
+```
+
+The gateway then serves every tool the server lists with `readOnlyHint: true` and no `destructiveHint`, including ones it adds later, and stops serving one that loses that marking. It may reuse a tool list for up to 30 seconds, so a tool that turns into a write can still be called as a read for that long. Nobody reviews a new tool before agents can read with it, so use `*` only for servers you run yourself. Writes, prompts and the `--allow` flag never take `*`, and a tool with a write grant stays a write. `revoke my_server --reads` removes the `*` too. While it is there, one tool cannot be revoked by name.
+
+The grant holds only for the server's HTTPS address when you made it, so a local command server cannot be followed. If the name later points to another address, the gateway serves just the tools you granted by name and says to grant `*` again.
+
+The grants file keeps followed servers and their addresses under `follow`. Releases up to 0.3.9 ignore it: their gateways keep serving every named read and write, without the followed tools, until you update and restart them. Their CLI keeps `follow` when it saves the file, but `grants` does not show it and `revoke my_server --reads` does not remove it. Revoke `*` with a newer release.
 
 A write is granted one tool at a time, tied to the connection's address and to the input it may carry:
 
@@ -78,7 +91,7 @@ List what is granted:
 everyplace connections grants
 ```
 
-Each line starts with `read`, `prompt` or `write`. Writes also show their match, and `destructive` when you allowed it.
+Each line starts with `read`, `prompt` or `write`. A followed server shows as `read my_server.*`. Writes also show their match, and `destructive` when you allowed it.
 
 ### Import a hand-written launcher line
 

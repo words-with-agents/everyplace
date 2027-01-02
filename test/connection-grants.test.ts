@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url"
 // @ts-expect-error plain JavaScript helper
 import * as harness from "./connection-setup-helper.mjs"
 const { CALENDAR_URL, sandbox } = harness as any
+const NOTES_URL = "https://notes.example/mcp"
 const cli = fileURLToPath(new URL("../cli/bin/everyplace.mjs", import.meta.url))
 const helper = new URL("./connection-setup-helper.mjs", import.meta.url).href
 
@@ -97,6 +98,33 @@ test("grant --reads skips a listed tool whose name a gateway would not serve", {
   assert.equal(granted.code, 0, granted.stderr)
   assert.deepEqual(box.grants().reads, ["google_calendar.list_events"])
   assert.equal((await box.cli(["connections", "grants"])).code, 0, "the file stays readable")
+})
+
+test("grant '*' follows a server's reads until '*' or --reads is revoked", { timeout: 30_000 }, async t => {
+  const box = sandbox(t)
+  const run = (...args: string[]) => box.cli(["connections", ...args])
+  assert.match((await run("grant", "notes", "*")).stderr, /notes needs an HTTPS address/)
+  assert.match((await run("grant", "constructor", "*")).stderr, /constructor needs an HTTPS address/)
+  box.register("notes", NOTES_URL)
+  assert.equal((await run("grant", "notes", "*")).code, 0)
+  assert.equal((await run("grant", "notes", "list_notes")).code, 0)
+  assert.deepEqual(box.grants(), { version: 1, reads: ["notes.list_notes"], prompts: [], writes: {}, follow: { notes: NOTES_URL } }, "older releases read the named grants and skip follow")
+  assert.match((await run("grants")).stdout, /^read notes\.\*$/m)
+  for (const args of [["grant", "notes.*", "--write", "--match", "any"], ["grant", "*", "--reads"], ["grant", "executor", "*"], ["grants", "import", "--", "--allow", "notes.*"]])
+    assert.notEqual((await run(...args)).code, 0, args.join(" "))
+  const named = await run("revoke", "notes", "list_notes")
+  assert.notEqual(named.code, 0)
+  assert.match(named.stderr, /notes\.\* still covers notes\.list_notes/)
+  assert.equal((await run("grants", "import", "--", "--prompt", "notes.plan")).code, 0)
+  assert.equal((await run("revoke", "notes", "plan")).code, 0, "a prompt is revoked alone")
+  assert.deepEqual(box.grants().prompts, [])
+  assert.deepEqual(box.grants().follow, { notes: NOTES_URL })
+  assert.equal((await run("revoke", "notes", "*")).code, 0)
+  assert.deepEqual(box.grants(), { version: 1, reads: ["notes.list_notes"], prompts: [], writes: {} })
+  assert.match((await run("revoke", "notes", "*")).stderr, /notes\.\* has no read grant/)
+  assert.equal((await run("grant", "notes", "*")).code, 0)
+  assert.equal((await run("revoke", "notes", "--reads")).code, 0)
+  assert.deepEqual(box.grants(), { version: 1, reads: [], prompts: [], writes: {} })
 })
 
 test("named grants check plugin tools outside the home config and warn for missing names", async t => {
