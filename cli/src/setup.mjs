@@ -112,7 +112,14 @@ export function skillRootsStamp(store, home, env) {
 export function poolAccounts(poolDir) {
   const dir = join(poolDir, "claude")
   if (!existsSync(dir)) return
-  return readdirSync(dir).filter(alias => /^[a-z0-9][a-z0-9_-]{0,47}$/.test(alias) && existsSync(join(dir, alias, "launch.mjs"))).sort().slice(0, 50)
+  let aliases
+  try {
+    aliases = readdirSync(dir)
+  } catch {
+    // An unreadable launcher pool need not prevent syncing the rest of the library.
+    return
+  }
+  return aliases.filter(alias => /^[a-z0-9][a-z0-9_-]{0,47}$/.test(alias) && existsSync(join(dir, alias, "launch.mjs"))).sort().slice(0, 50)
 }
 
 /** Aliases of the manual Codex shadow-home accounts signed in on this computer. */

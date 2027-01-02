@@ -138,8 +138,11 @@ test("an account without settings follows the switch and keeps later launcher ed
   const file = account("new")
   const path = join(pc.home, file)
   mkdirSync(dirname(path), { recursive: true })
+  pc.write(".local/share/everyplace/accounts/claude/new/launch.mjs", "")
+  mkdirSync(dirname(join(pc.home, account("unused"))))
   await pc.sync(off)
   assert.equal(claude(readFileSync(path, "utf8")), false)
+  assert.ok(!existsSync(join(pc.home, account("unused"))))
   pc.write(file, '{"autoMemoryEnabled":false,"hooks":{}}')
   await pc.sync({})
   assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), { hooks: {} })
@@ -151,4 +154,19 @@ test("a change in the confirmation takes effect before sync returns", async t =>
   assert.equal(claude(pc.read()[".claude/settings.json"]), false)
   await pc.sync([off, {}])
   assert.deepEqual(pc.read(), mixed)
+})
+
+test("installing the first skill disables memory in the newly created Claude home", async t => {
+  const pc = computer(t, {})
+  const skill = { id: "pdf", kind: "skill", name: "pdf", body: "Read PDFs", source: "", version: 1, updatedAt: 0 }
+  assert.equal(await pc.sync({ ...off, items: [skill] }), 0)
+  assert.ok(existsSync(join(pc.home, ".claude/skills/pdf")))
+  assert.equal(claude(readFileSync(join(pc.home, ".claude/settings.json"), "utf8")), false)
+})
+
+test("an unreadable launcher pool does not prevent primary Claude edits", async t => {
+  const pc = computer(t, { ".claude/settings.json": "{}", ".local/share/everyplace/accounts/claude": "invalid" })
+  assert.equal(await pc.sync(off), 0)
+  assert.equal(claude(pc.read()[".claude/settings.json"]), false)
+  assert.match(pc.lines.join("\n"), /Couldn.t change agent memory/)
 })

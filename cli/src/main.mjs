@@ -596,7 +596,9 @@ export async function syncOnce({ config, where, since, applied, log, requireSkil
   checkSyncPairing(file, config)
   checkScope(confirmed)
   saveSessionPolicy(where, config, confirmed)
-  if (confirmed.agentMemory !== res.agentMemory) await followMemory(where, config, confirmed.agentMemory ?? true, log)
+  // Installing skills can create the Claude home after the first policy check.
+  if (confirmed.agentMemory !== res.agentMemory || (res.items && confirmed.agentMemory === false))
+    await followMemory(where, config, confirmed.agentMemory ?? true, log)
   saveMarkers(confirmed)
   where.lastModelReport = digest
   after.sent?.()
