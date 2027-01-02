@@ -1,4 +1,4 @@
-import { ofAnotherAccount } from "../../shared/recent-passkey.ts"
+import { authErrorText } from "./useSession.ts"
 
 /**
  * Sends what a person decided about their assistant. When the server wants their passkey for it, the browser asks for it
@@ -23,7 +23,7 @@ export function useDecision($auth: Pick<ReturnType<typeof useAuthClient>, "passk
       }
       asking.value = true
       const used = await (step === "add" ? $auth.passkey.addPasskey({ name: passkeyDeviceName() }) : $auth.signIn.passkey()).finally(() => { asking.value = false })
-      if (used?.error) throw ofAnotherAccount(used.error) ? Object.assign(new Error(used.error.message), { data: used.error }) : error
+      if (used?.error) throw authErrorText(used.error, "") === null ? error : Object.assign(new Error(used.error.message), { data: used.error })
       noPasskey.value = false
       return await run()
     }

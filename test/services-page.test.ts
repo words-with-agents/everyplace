@@ -7,6 +7,7 @@ import { signInTarget } from "../shared/workspace-routes.ts"
 import * as serviceUtils from "../app/utils/services.ts"
 import { serviceTier, serviceUrl, visibleValue } from "../app/utils/services.ts"
 import * as consentAccess from "../app/utils/consent-access.ts"
+import { authErrorText } from "../app/composables/useSession.ts"
 import * as recentPasskey from "../shared/recent-passkey.ts"
 import * as serviceScope from "../shared/service-scope.ts"
 import { component, render } from "./vue-sfc.ts"
@@ -107,6 +108,8 @@ test("a click on Approve asks for the passkey when the server wants it, and then
   assert.deepEqual(await (await open("check", { code: "AUTH_CANCELLED" })).click(), [["send", "use passkey"], "waiting", "Use a passkey first.", "Approve once"])
   const other = { code: "PASSKEY_OF_ANOTHER_ACCOUNT", message: "This passkey belongs to another account." }
   assert.deepEqual(await (await open("check", other)).click(), [["send", "use passkey"], "waiting", other.message, "Approve once"])
+  const busy = { code: "TOO_MANY_REQUESTS", message: "Too many requests. Please try again later." }
+  assert.deepEqual(await (await open("check", busy)).click(), [["send", "use passkey"], "waiting", busy.message, "Approve once"])
   const first = await open("add")
   assert.deepEqual(await first.click(), [["send"], "waiting", "Use a passkey first.", "Add a passkey and approve"])
   assert.deepEqual(await first.click(), [["send", "add passkey", "send"], "done", "", "Approve once"])
@@ -301,7 +304,7 @@ test("renaming a passkey asks for it and then renames, and says so when the pers
     const signIn = { passkey: async () => { checked = !("error" in check); return check } }
     const passkey = { updatePasskey: async ({ name }: { name: string }) => checked ? (names.push(name), { data: {} }) : needed }
     const globals = {
-      useAuthClient: () => ({ signIn, passkey }), useToast: () => ({ add() {} }), useColorMode: () => ({}),
+      useAuthClient: () => ({ signIn, passkey }), useToast: () => ({ add() {} }), useColorMode: () => ({}), authErrorText,
       useAsyncData: () => ({ data: vue.ref(), pending: vue.ref(false), refresh: async () => { reads++ } }),
     }
     const Settings = component("../account/Settings.vue", globals, { "../../../shared/recent-passkey": recentPasskey }, false) as { props: object; setup: (props: object, context: object) => Page }
@@ -311,7 +314,7 @@ test("renaming a passkey asks for it and then renames, and says so when the pers
     return { names, reads, failure }
   }
   assert.deepEqual(await rename({ data: {} }), { names: ["Work laptop"], reads: 1, failure: "" })
-  assert.deepEqual(await rename({ error: { message: "Cancelled" } }), { names: [], reads: 0, failure: "Confirm this first." })
+  assert.deepEqual(await rename({ error: { code: "AUTH_CANCELLED", message: "Auth cancelled" } }), { names: [], reads: 0, failure: "Confirm this first." })
 })
 
 test("no service is called verified, and an address needs https", () => {

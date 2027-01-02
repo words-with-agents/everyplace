@@ -4,7 +4,7 @@ const ADDED_FORMAT = new Intl.DateTimeFormat("en", { dateStyle: "medium" })
 
 <script setup lang="ts">
 import LoadError from "../everyplace/LoadError.vue"
-import { ofAnotherAccount, PASSKEY_CHECK_NEEDED } from "../../../shared/recent-passkey"
+import { PASSKEY_CHECK_NEEDED } from "../../../shared/recent-passkey"
 
 const open = defineModel<boolean>("open", { default: false })
 const { user, providers, initialSection } = defineProps<{ user: SessionUser; providers?: AuthProviders | null; initialSection?: "Profile" | "Account" }>()
@@ -82,7 +82,7 @@ async function changePasskeys<T extends { error?: { code?: string; message?: str
   if (result?.error?.code !== PASSKEY_CHECK_NEEDED) return result
   const check = await $auth.signIn.passkey()
   if (!check?.error) return change()
-  return ofAnotherAccount(check.error) ? check : result
+  return authErrorText(check.error, "") === null ? result : check
 }
 
 async function addPasskey() {
@@ -91,12 +91,12 @@ async function addPasskey() {
   busy.value = null
   const failure = authErrorText(result?.error, "Couldn't add the passkey.")
   if (failure) return fail(failure)
-  if (!result?.error) toast.add({ title: "Passkey added", icon: "i-lucide-check" })
+  toast.add(result?.error ? { title: "No passkey was added. Try again." } : { title: "Passkey added", icon: "i-lucide-check" })
   await refresh()
 }
 
 async function saveRename(id: string, name: string) {
-  const { error } = await changePasskeys(() => $auth.passkey.updatePasskey({ id, name }))
+  const { error } = await changePasskeys(() => $auth.passkey.updatePasskey({ id, name })).catch(unanswered)
   if (error) throw new Error(error.message || "Couldn't rename the passkey.")
   await refresh()
 }
