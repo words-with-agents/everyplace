@@ -154,6 +154,18 @@ test("the filtered digest neither recreates missing links nor keeps incomplete N
   assert.ok(!existsSync(remaining))
 })
 
+test("a local edit keeps older Node links after refresh without installed dependencies", t => {
+  const { paths, sync } = olderInstall(t, true)
+  const folder = join(paths.store, "skills/pdf/scripts")
+  rmSync(join(folder, "node_modules/dep.json"))
+  writeFileSync(join(folder, "fill.sh"), "edited here")
+  importSidecars({ ...paths, refresh: true })
+  const source = required(["assets/logo.png", "scripts/fill.sh", "scripts/package.json"])
+  const report = sync(source)
+  assert.match(report.conflicts[0], /local changes/)
+  assert.deepEqual(report.removed, [])
+})
+
 test("a pending older re-export preserves both existing links across retries", t => {
   const { paths, sync } = olderInstall(t)
   for (let attempt = 0; attempt < 2; attempt++) {
