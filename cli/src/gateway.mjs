@@ -1167,7 +1167,6 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
         if (!calls) return invalid
         if (!calls.length && quoted(args.code, path => writes.has(path)).length) return wrongTool
         if (!calls.length) return failure("No allowed read path is written as a quoted string in the script. Find paths with search. No reads were made.")
-        if (calls.length > 1 && calls.some(call => watchAllowedSet.has(call.path))) return watchAlone
       }
 
       firstRequest = false
@@ -1177,7 +1176,7 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
       if (!calls || fresh || !previous?.live.length) searchIndex = undefined
       if (writing && !writes.has(args.path)) return wrongTool
       // A path under a follow grant may be a prefix. Rank the server's tools if there is no exact hit.
-      const lookup = exact && !allowedSet.has(exact) ? `${aliasOf(exact)}.*` : exact
+      const lookup = exact && follow.has(aliasOf(exact)) ? `${aliasOf(exact)}.*` : exact
       const paths = calls ? calls.map(call => call.path) : exact ? [lookup] : allowed
       const remote = remotePaths(paths)
       const aliases = calls || exact ? new Set(remote.map(path => path.slice(0, path.indexOf(".")))) : allowedAliases
@@ -1253,6 +1252,10 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
           const mayBeText = call => call.expectedEndpoint === undefined && !allowedSet.has(call.path) && !refused.has(`${aliasOf(call.path)}.*`)
             && !connectorFault(servers.find(server => server.name === aliasOf(call.path)))
           const unlisted = calls.filter(call => !available.has(call.path))
+          if (calls.length > 1 && calls.some(call => watchAllowedSet.has(call.path))) {
+            const reads = calls.filter(call => available.has(call.path) || !mayBeText(call))
+            if (reads.length > 1 && reads.some(call => watchAllowedSet.has(call.path))) return watchAlone
+          }
           if (unlisted.length === calls.length || !unlisted.every(mayBeText)) {
             for (const path of remote) {
               if (!available.has(path)) invalidateStatus(path.slice(0, path.indexOf(".")))

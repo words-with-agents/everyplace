@@ -1895,6 +1895,9 @@ test("a grant that follows a server serves the read tools it gains and drops one
   assert.deepEqual(await partial(), ["my-docs.get-page"])
   assert.deepEqual(await listed(), [...first, "my-docs.secret"].sort(), "the grant applies without a restart")
   assert.deepEqual(await partial(), ["my-docs.get-page"])
+  save({ follow, reads: ["my-docs.get"] })
+  assert.deepEqual(await partial(), ["my-docs.get-page"])
+  save({ follow })
 
   change({
     "find-page": { readOnlyHint: true }, "new-plain": {}, "new-unmarked": null, "new-write": { readOnlyHint: false, destructiveHint: false },
@@ -2004,6 +2007,8 @@ test("a followed server keeps its Drop watch prompt and never answers from a sav
   assert.ok(!search.result.content.some((block: { text: string }) => block.text.startsWith("Cached")))
   assert.ok(schema(search, "my-docs.read_drop"))
   assert.match((await ask("execute", one(watch.path, watch.input))).result.content[0].text, /^Watch URL/)
+  const withText = { code: `const file = "my-docs.md"; return await call("${watch.path}", ${JSON.stringify(watch.input)})` }
+  assert.match((await ask("execute", withText)).result.content[0].text, /^Watch URL/)
   assert.match((await ask("execute", many([read, watch]))).result.content[0].text, /in a script of its own/)
   assert.equal(await end(), 0)
   await assert.rejects(main(["gateway", "prepare", ...granted(home, { "my-docs": publicDocs }, read.path)], { env }), /Cannot prepare search/)
