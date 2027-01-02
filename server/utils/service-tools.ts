@@ -1,14 +1,11 @@
 import { serviceToolNames } from "../../shared/mcp-tools.ts"
 import { toStandardJsonSchema } from "@valibot/to-json-schema"
-import { sql } from "drizzle-orm"
-import { ASK_SCOPE } from "../../shared/service-scope.ts"
 import { HTTPError } from "h3"
 import { defineMcpTool, type McpToolDefinition } from "vite-hub/mcp"
 import * as v from "valibot"
-import type { Db } from "./everyplace.ts"
-import { missingFields, serviceVault } from "./service-vault.ts"
+import { missingFields, neededFields } from "./service-mcp.ts"
+import type { Vault } from "./service-vault.ts"
 import { namedServices, serviceUrl } from "../../shared/service-address.ts"
-import { findApproval, findService, listServices } from "./services.ts"
 
 /** The most tools in one search answer. */
 const MAX_RESULTS = 100
@@ -29,42 +26,24 @@ const outcomes = {
   unknown: "The service got it and did not confirm it, so it may have happened. Never repeat it before the person checks the service.",
 }
 
-/** A token can outlive a change to the client's consent. Require both permissions. */
-export async function mayAsk(db: Db, userId: string, clientId: string, scopes: readonly string[]) {
-  if (!scopes.includes(ASK_SCOPE)) return false
-  const grants = await db.all<{ scopes: string }>(sql`SELECT scopes FROM oauth_consent
-    WHERE user_id = ${userId} AND client_id = ${clientId}`)
-  return grants.length > 0 && grants.every(grant => {
-    const current: unknown = JSON.parse(grant.scopes)
-    return Array.isArray(current) && current.includes(ASK_SCOPE)
-  })
-}
+/** Everyplace wrote the text of these errors, but the MCP library prints any error over 499 and hides its text from the assistant. */
+const tell = (error: unknown) => error instanceof HTTPError && error.status >= 500 ? new HTTPError({ status: 424, message: error.message }) : error
+const telling = (tools: Record<string, McpToolDefinition>) => Object.fromEntries(Object.entries(tools).map(([name, tool]) =>
+  [name, { ...tool, handler: async (...input: Parameters<typeof tool.handler>) => {
+    try {
+      return await tool.handler(...input)
+    } catch (error) {
+      throw tell(error)
+    }
+  } }])) as Record<string, McpToolDefinition>
 
-/** The tools that let the assistant of one person use the services that the person connected. An assistant that may only read gets the first two. */
-export function serviceTools(db: Db, userId: string, keys: string, origin: string, canAsk: boolean): Record<string, McpToolDefinition> {
-  // It holds the keys of one person, so it lives as long as these tools: one request.
-  let opened: ReturnType<typeof serviceVault> | undefined
-  const vault = () => opened ??= serviceVault(db, keys, userId)
+/** The tools that let an assistant use the services that its person connected. An assistant that may only read gets the first two. */
+export function serviceTools(vault: Vault, origin: string, canAsk: boolean): Record<string, McpToolDefinition> {
   const page = (query: Record<string, string>) => `${origin}/services?${new URLSearchParams(query)}`
   const needsPerson = (message: string, query: Record<string, string>) => ({ status: "needs_person", url: page(query), message: `${message} Give the person this link. You cannot do it for them.` })
 
-  /** Stops a request that the service would refuse, before the person reviews it. */
-  function needsFields(missing: string[]) {
-    if (!missing.length) return
-    // The service wrote these names, so only what looks like the name of a field goes in a message of Everyplace.
-    const names = missing.filter(field => /^[\w-]{1,30}$/.test(field)).slice(0, 5)
-    throw new HTTPError({ status: 400, message: `This tool needs ${names.join(", ") || "another field"}. Call search_services with the service to see its input.` })
-  }
-
-  /** The tool that the person knows, or what the service says about it `now` when they have not seen it. */
-  async function knownTool({ service: id, tool }: { service: string; tool: string }) {
-    const service = await findService(db, userId, id)
-    const known = service.tools.find(({ name, pendingReview }) => name === tool && !pendingReview)
-    if (known) return { service, known }
-    const now = (await vault().tools(service)).find(({ name }) => name === tool)
-    if (!now) throw new HTTPError({ status: 404, message: "This service has no tool with that name. Call search_services." })
-    return { service, now }
-  }
+  /** Refuses a request that the service would refuse, before the person reviews it. */
+  const needsFields = (missing: string[]) => new HTTPError({ status: 400, message: `This tool needs ${neededFields(missing)}. Call search_services with the service to see its input.` })
 
   const reading: Record<string, McpToolDefinition> = {
     [serviceToolNames.search]: defineMcpTool({
@@ -78,11 +57,11 @@ export function serviceTools(db: Db, userId: string, keys: string, origin: strin
         const matching = <T extends { name: string; description: string }>(service: { name: string; url: string }, tools: T[]) =>
           tools.filter(tool => terms.every(({ address, text }) => address ? service.url === address : `${service.name} ${tool.name} ${tool.description}`.toLowerCase().includes(text)))
         if (id) {
-          const service = await findService(db, userId, id)
-          const tools = matching(service, await vault().tools(service)).map(({ name, description, reads, inputSchema }) => ({ name, description, reads, inputSchema }))
+          const service = await vault.tools(id)
+          const tools = matching(service, service.tools).map(({ name, description, reads, inputSchema }) => ({ name, description, reads, inputSchema }))
           return { services: [{ id, name: service.name, url: page({ service: id }), tools }] }
         }
-        const all = await listServices(db, vault(), userId)
+        const all = await vault.services()
         const connect = namedServices(words)
           .filter(({ url }) => !all.some(service => service.url === url.href && service.connected))
           .map(({ name, url }) => ({ name, url: page({ connect: url.href }) }))
@@ -112,29 +91,33 @@ export function serviceTools(db: Db, userId: string, keys: string, origin: strin
       annotations: { readOnlyHint: true, openWorldHint: true },
       input: useInput,
       async handler(use) {
-        const { service, known } = await knownTool(use)
-        const look = (message: string) => needsPerson(message, { service: service.id, tool: use.tool })
-        if (!known) return look("The person has not seen this tool yet.")
-        if (!known.reads) {
-          const now = (await vault().tools(service)).find(({ name }) => name === use.tool)
-          if (now) needsFields(missingFields(now, use.input))
+        const answer = await vault.read(use.service, use.tool, use.input)
+        const look = (message: string) => needsPerson(message, { service: use.service, tool: use.tool })
+        if ("result" in answer) {
+          const { result } = answer
+          const failed = result !== null && typeof result === "object" && "isError" in result && result.isError === true
+          return { status: failed ? "failed" : "done", result }
+        }
+        if (answer.stopped === "writes") {
+          const now = (await vault.tools(use.service)).tools.find(({ name }) => name === use.tool)
+          const missing = now ? missingFields(now, use.input) : []
+          if (missing.length) throw needsFields(missing)
           // Only the link holds the draft, so a tool that reads stores nothing. The parentheses would end a link in Markdown.
           const draft = encodeURIComponent(JSON.stringify(use.input)).replace(/[()]/g, sign => sign === "(" ? "%28" : "%29")
-          const answer = needsPerson("This tool can change something, so nothing was sent. If you have write_service, use that instead. If not, the person reviews this draft and sends it from the link.", { service: service.id, draft: use.tool })
-          return { ...answer, url: `${answer.url}#${draft}` }
+          const person = needsPerson("This tool can change something, so nothing was sent. If you have write_service, use that instead. If not, the person reviews this draft and sends it from the link.", { service: use.service, draft: use.tool })
+          return { ...person, url: `${person.url}#${draft}` }
         }
-        if (!known.allowed) return look("The person has to allow this tool first.")
-        const answer = await vault().read(service, known, use.input)
-        if (answer.changed) return look("This tool changed since the person allowed it.")
-        const { result } = answer
-        const failed = result !== null && typeof result === "object" && "isError" in result && result.isError === true
-        return { status: failed ? "failed" : "done", result }
+        return look({
+          "unseen": "The person has not seen this tool yet.",
+          "not allowed": "The person has to allow this tool first.",
+          "changed": "This tool changed since the person allowed it.",
+        }[answer.stopped])
       },
     }),
   }
-  if (!canAsk) return reading
+  if (!canAsk) return telling(reading)
 
-  return {
+  return telling({
     ...reading,
 
     [serviceToolNames.write]: defineMcpTool({
@@ -143,10 +126,9 @@ export function serviceTools(db: Db, userId: string, keys: string, origin: strin
       annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
       input: useInput,
       async handler(use) {
-        const { service, known, now } = await knownTool(use)
-        const asked = known ? await vault().askToWrite(service, known, use.input, true) : { missing: missingFields(now, use.input) }
-        if ("missing" in asked) needsFields(asked.missing)
-        if (!("approval" in asked)) return needsPerson("The person has to look at this tool first, because it is new or changed.", { service: service.id, tool: use.tool })
+        const asked = await vault.ask(use.service, use.tool, use.input)
+        if ("missing" in asked) throw needsFields(asked.missing)
+        if ("look" in asked) return needsPerson("The person has to look at this tool first, because it is new or changed.", { service: use.service, tool: use.tool })
         return { ...needsPerson("The person has to approve this.", { approval: asked.approval }), approval: asked.approval }
       },
     }),
@@ -157,9 +139,9 @@ export function serviceTools(db: Db, userId: string, keys: string, origin: strin
       annotations: { readOnlyHint: true, openWorldHint: true },
       input: input(v.object({ approval: v.string() })),
       async handler({ approval: id }) {
-        const { status } = await findApproval(db, vault(), userId, id)
+        const { status } = await vault.approval(id)
         return { status: status === "running" ? "waiting" : status, message: outcomes[status] }
       },
     }),
-  }
+  })
 }

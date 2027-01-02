@@ -23,12 +23,12 @@ minimumReleaseAgeExclude:
   - "@vite-hub/cms@0.15.0"
   - "@vite-hub/codemods@0.15.0"
   - "@vite-hub/comments@0.15.0"
-  - "@vite-hub/connections@0.15.0"
+  - "@vite-hub/connections@0.15.0 || 0.19.1"
   - "@vite-hub/content@0.15.0"
   - "@vite-hub/database@0.15.0"
   - "@vite-hub/docs@0.15.0"
   - "@vite-hub/email@0.15.0"
-  - "@vite-hub/env@0.15.0"
+  - "@vite-hub/env@0.15.0 || 0.19.1"
   - "@vite-hub/forge@0.15.0"
   - "@vite-hub/forms@0.15.0"
   - "@vite-hub/gateways@0.15.0"
@@ -41,7 +41,7 @@ minimumReleaseAgeExclude:
   - "@vite-hub/queue@0.15.0"
   - "@vite-hub/rate-limit@0.15.0"
   - "@vite-hub/realtime@0.15.0"
-  - "@vite-hub/runtime@0.15.0"
+  - "@vite-hub/runtime@0.15.0 || 0.19.1"
   - "@vite-hub/sandbox@0.15.0"
   - "@vite-hub/schedule@0.15.0"
   - "@vite-hub/shell@0.15.0"
@@ -64,10 +64,10 @@ overrides:
   "@vite-hub/cms": 0.15.0
   "@vite-hub/codemods": 0.15.0
   "@vite-hub/comments": https://pkg.pr.new/vite-hub/vitehub/@vite-hub/comments@8f3b577
-  "@vite-hub/connections": https://pkg.pr.new/vite-hub/vitehub/@vite-hub/connections@69f5f48
-  "@vite-hub/connections>@vite-hub/env": https://pkg.pr.new/vite-hub/vitehub/@vite-hub/env@69f5f48
-  "@vite-hub/connections>@vite-hub/runtime": https://pkg.pr.new/vite-hub/vitehub/@vite-hub/runtime@69f5f48
-  "@vite-hub/env@0.0.0-preview-69f5f48>@vite-hub/runtime": https://pkg.pr.new/vite-hub/vitehub/@vite-hub/runtime@69f5f48
+  "@vite-hub/connections": 0.19.1
+  "@vite-hub/connections>@vite-hub/env": 0.19.1
+  "@vite-hub/connections>@vite-hub/runtime": 0.19.1
+  "@vite-hub/env@0.19.1>@vite-hub/runtime": 0.19.1
   "@vite-hub/content": 0.15.0
   "@vite-hub/database": https://pkg.pr.new/vite-hub/vitehub/@vite-hub/database@8f3b577
   "@vite-hub/docs": 0.15.0

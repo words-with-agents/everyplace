@@ -3,10 +3,10 @@ const TIMESTAMP_FORMAT = new Intl.DateTimeFormat("en", { dateStyle: "medium", ti
 </script>
 
 <script setup lang="ts">
-import { problemText, visibleText } from "~/utils/services"
+import { nameList, problemText, visibleText } from "~/utils/services"
 
 interface Tool { name: string; description: string; reads: boolean; hash: string; allowed?: boolean }
-interface Service { id: string; name: string; url: string; account: string | null; connected: boolean; tools: Tool[]; activity: { tool: string; at: number; outcome: string }[] }
+interface Service { id: string; name: string; url: string; account: string | null; connected: boolean; tools: Tool[]; alsoReads: string[]; activity: { tool: string; at: number; outcome: string }[] }
 const { id } = defineProps<{ id: string }>()
 const { data: service, error } = await useFetch<Service>(`/api/services/${encodeURIComponent(id)}`)
 const access = ({ reads, allowed }: Tool) => !reads ? "Asks you every time" : allowed ? "Allowed" : "Not allowed yet"
@@ -46,6 +46,7 @@ const outcomes: Record<string, string> = { started: "Not confirmed", succeeded: 
     <section v-if="asks.length" class="space-y-3 rounded-lg border border-default p-4">
       <h2 class="text-base font-semibold">Let your assistant look things up here?</h2>
       <p>It can then use everything marked “Not allowed yet” below without asking you each time. The service says that these only read, and we can’t check that. Before every change, it still asks you.</p>
+      <p v-if="service.alsoReads.length">Your assistants can already read from {{ nameList(service.alsoReads) }}. What they read in one service can end up in what they ask another one.</p>
       <div class="flex justify-end"><UiButton :label="noPasskey ? 'Add a passkey and allow' : 'Allow'" :disabled="!mounted" :loading="pending" @click="allow" /></div>
     </section>
     <p v-if="failure" role="alert">{{ failure }}</p>

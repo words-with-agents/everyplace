@@ -1,193 +1,290 @@
-import { defineConnection } from "@vite-hub/connections"
-import { createConnectionsRuntime, createDatabaseConnectionStore, isConnectionError } from "@vite-hub/connections/server"
-import { eq } from "drizzle-orm"
+import { and, asc, eq, isNotNull, isNull, lt, sql } from "drizzle-orm"
 import { HTTPError } from "h3"
-import { decodeJwt } from "jose"
-import * as v from "valibot"
 import { type ServiceTool, services } from "../databases/default/everyplace.ts"
-import type { Db } from "./everyplace.ts"
-import { type LiveTool, openService } from "./service-mcp.ts"
+import { type Db, newId } from "./everyplace.ts"
+import { requireRecentPasskey } from "./recent-passkey.ts"
+import type { LiveTool } from "./service-mcp.ts"
+import { serviceAddressHelp, serviceUrl } from "../../shared/service-address.ts"
+import { type Caller, whoCalls } from "./service-access.ts"
+import { resealConnections, type Service, serviceConnections } from "./service-connections.ts"
 
-export interface Service {
-  id: string
-  url: string
+const MAX_SERVICES = 50
+/** How long the page of a service waits for the person to sign in. */
+const SIGN_IN_MS = 10 * 60 * 1000
+/** The most characters that one tool gets. It is far more than a long document, and a request that waits keeps them. */
+const MAX_INPUT = 100_000
+/** How long ago an assistant read something that could still be in what it wants to send. */
+const READ_BEFORE_MS = 24 * 60 * 60 * 1000
+
+export interface VaultEnv {
+  db: Db
+  /** `EVERYPLACE_SERVICES_KEYS`. */
+  keys: () => string
+  /** The address of Everyplace. */
+  origin: string
+  /** Counts something that is about to leave for a service, and answers whether this person may still send it. */
+  mayGoOut: (userId: string) => Promise<boolean>
 }
 
-/** A tool as the person knows it. Nothing runs when the service describes it differently now. */
-type KnownTool = Pick<ServiceTool, "name" | "hash">
-type Permissions = Record<string, "allow" | { approve: string }>
+type Row = typeof services.$inferSelect
 
-const requestSchema = v.object({ tool: v.string(), body: v.pipe(v.string(), v.parseJson(), v.object({ params: v.object({ arguments: v.record(v.string(), v.unknown()) }) })) })
+/** Only the kind of the error: its text can hold an address, or something that the service said. */
+const report = (what: string, error: unknown) => console.error(`[services] ${what}`, (error as { code?: string }).code ?? (error as Error).name)
 
-/** Who calls a service for the person. They decide as themselves, so an approval always carries their own id. */
-const ASSISTANT = "assistant"
+const mine = (userId: string, id: string) => and(eq(services.userId, userId), eq(services.id, id))
 
-function readKeys(value: string) {
-  const keys = value.split(",").map(key => key.trim()).filter(Boolean).map(key => new Uint8Array(Buffer.from(key, "base64")))
-  if (!keys.length || keys.some(key => key.length !== 32))
-    throw new Error("EVERYPLACE_SERVICES_KEYS needs one or more keys from `openssl rand -base64 32`, the current one first")
-  return keys
-}
+const known = ({ name, description, reads, hash }: Pick<LiveTool, keyof ServiceTool & keyof LiveTool>): ServiceTool => ({ name, description: description.slice(0, 200), reads, hash })
 
-/** The fields that the service needs and this input does not have. */
-export function missingFields({ inputSchema: { required } }: Pick<LiveTool, "inputSchema">, input: Record<string, unknown>) {
-  return Array.isArray(required) ? required.map(String).filter(field => !Object.hasOwn(input, field)) : []
-}
-
-const isUnchanged = async (session: Awaited<ReturnType<typeof openService>>, tool: KnownTool) =>
-  (await session.tools()).some(({ name, hash }) => name === tool.name && hash === tool.hash)
-
-/** Which account the person signed in to, when the service says it. Many do not. */
-function account({ id_token }: { id_token?: string }) {
-  if (!id_token) return
-  try {
-    const { sub, email } = decodeJwt(id_token)
-    if (sub) return { id: sub, ...(typeof email === "string" ? { email } : {}) }
-  } catch {
-    // An unreadable answer names no account.
-  }
-}
+/** The tool as the person knows it, unless it waits for them to look at it. */
+const knownTool = ({ tools }: Row, name: string) => tools?.find(tool => tool.name === name && !tool.pendingReview)
 
 /**
- * The only file that may touch the key of a connected service. It works for one person, takes and returns plain JSON,
- * and never returns a key, so it can move to a Worker of its own over the same tables and `EVERYPLACE_SERVICES_KEYS`.
+ * The only door to the online services of a person. It alone reads their keys, their addresses and what the person allowed,
+ * and it checks who calls for every operation. It takes and answers plain JSON, and never a key, so it can move to a Worker
+ * of its own over the same tables.
  */
-export function serviceVault(db: Db, keys: string, userId: string) {
-  const store = createDatabaseConnectionStore({ db, encryptionKeys: readKeys(keys), owner: userId })
-  const actor = `user:${userId}`
-  /** The approvals this vault created, by the call that asked for them. The error of Connections names the id only in its text. */
-  const created = new Map<string, string>()
-  const create = store.approvals.create
-  store.approvals.create = async (approval, ...rest) => {
-    await create(approval, ...rest)
-    if (approval.invocationId) created.set(approval.invocationId, approval.id)
-  }
-  const definition = ({ id, url }: Service, mcpTools: Permissions = {}) => defineConnection({
-    provider: { id, mcp: url, clientName: "Everyplace", account },
-    scopes: [],
-    access: { [ASSISTANT]: { mcpTools } },
-  })
-  const runtime = (service: Service, mcpTools?: Permissions) => createConnectionsRuntime({ store, definitions: { [service.id]: definition(service, mcpTools) } })
+export function serviceVault({ db, keys, origin, mayGoOut }: VaultEnv, caller: Caller) {
+  let who: ReturnType<typeof whoCalls> | undefined
+  const whoIsIt = () => who ??= whoCalls(db, origin, caller)
+  let opened: ReturnType<typeof serviceConnections> | undefined
+  const connections = (userId: string) => opened ??= serviceConnections(db, keys(), userId)
 
-  /** Runs `use` in a session with the service, where only these tools can run. */
-  async function withService<T>(service: Service, permissions: Permissions, use: (session: Awaited<ReturnType<typeof openService>>) => Promise<T>, invocationId?: string) {
-    const connections = runtime(service, permissions)
-    try {
-      return await use(await openService(async (body, headers, tool) => {
-        const send = () => connections.client(service.id, { actor: ASSISTANT, traceId: tool, invocationId }).fetch(service.url, { method: "POST", headers, body })
-        try {
-          return await send()
-        } catch (error) {
-          // Only a tool can change something, so anything else whose answer was lost is asked again.
-          if (tool || (isConnectionError(error) && !isConnectionError(error, ["CONNECTIONS_EXECUTION_UNKNOWN"]))) throw error
-          return await send()
-        }
+  const refuse = (message: string) => new HTTPError({ status: 403, message })
+  async function person() {
+    const { userId, session } = await whoIsIt()
+    if (!session) throw refuse("Only the person can do this, in Everyplace.")
+    return { userId, session }
+  }
+  async function reader() {
+    const { userId, may, session } = await whoIsIt()
+    if (!may.read) throw refuse("The person did not let this assistant use their online services.")
+    return { userId, session }
+  }
+  async function asker() {
+    const { userId, may, session } = await whoIsIt()
+    if (!may.ask) throw refuse("The person did not let this assistant ask for changes.")
+    return { userId, session }
+  }
+
+  async function goOut(userId: string) {
+    if (!await mayGoOut(userId)) throw new HTTPError({ status: 429, message: "Your online services were used too often just now, so nothing was sent. Wait a minute and try again." })
+  }
+  function checkSize(input: Record<string, unknown>) {
+    if (JSON.stringify(input).length > MAX_INPUT) throw new HTTPError({ status: 413, message: `This is too long for one request. Send up to ${MAX_INPUT} characters.` })
+  }
+
+  async function find(userId: string, id: string) {
+    const [service] = await db.select().from(services).where(mine(userId, id))
+    if (!service) throw new HTTPError({ status: 404, message: "No service with that id." })
+    return service
+  }
+  /** The services that the person finished connecting. */
+  const finished = (userId: string) => db.select().from(services).where(and(eq(services.userId, userId), isNotNull(services.tools)))
+    .orderBy(asc(services.createdAt), asc(services.id))
+  const shown = async (userId: string, { id, name, url }: Row) => ({ id, name, url, ...(await connections(userId).accounts([id]))[id]! })
+
+  async function findApproval(userId: string, id: string) {
+    const approval = await connections(userId).approval(id)
+    if (!approval) throw new HTTPError({ status: 404, message: "This request is not here any more. If nobody approved it in 15 minutes, nothing was sent." })
+    return { ...approval, service: await find(userId, approval.service) }
+  }
+
+  /** The names of the other services that an assistant read from before this request. */
+  async function readBefore(userId: string, service: Row, at: number) {
+    const [ran, others] = await Promise.all([connections(userId).ran(at - READ_BEFORE_MS, at), finished(userId)])
+    return others.filter(({ id, tools }) => id !== service.id
+      && ran.some(({ service, tool }) => service === id && tools!.find(({ name }) => name === tool)?.reads !== false)).map(({ name }) => name)
+  }
+
+  /** Disconnects these services. The answer names the ones that did not confirm it, and the ones that are still here. */
+  async function remove(userId: string, rows: (Service & { name: string; tools?: unknown; signedIn?: boolean })[]) {
+    const unconfirmed: string[] = [], failed: string[] = []
+    await Promise.all(rows.map(async row => {
+      // Nothing that a service or a key does can keep a service here: deleting its row takes everything else with it.
+      const confirmed = await (async () => connections(userId).disconnect(row))().catch(error => report("A service could not be signed out", error))
+      try {
+        await db.delete(services).where(mine(userId, row.id))
+        // A sign-in that the person never finished gave no key that a service could still accept.
+        if (!confirmed && (row.signedIn || row.tools)) unconfirmed.push(row.name)
+      } catch (error) {
+        report("A service could not be removed", error)
+        failed.push(row.name)
+      }
+    }))
+    return { unconfirmed, failed }
+  }
+
+  const operations = {
+    /** The services that the person finished connecting, with the tools as the person knows them. */
+    async services() {
+      const { userId } = await reader()
+      const rows = await finished(userId), accounts = await connections(userId).accounts(rows.map(row => row.id))
+      return rows.map(({ id, name, url, tools }) => ({ id, name, url, tools: tools!, ...accounts[id]! }))
+    },
+
+    /** What the person sees about one service: its tools, what ran there, and the other services that assistants can read. */
+    async service(id: string) {
+      const { userId } = await person()
+      const service = await find(userId, id)
+      const [about, activity, all] = await Promise.all([shown(userId, service), connections(userId).activity(service), finished(userId)])
+      return { ...about, tools: service.tools ?? [], activity, alsoReads: all.filter(other => other.id !== id && other.tools!.some(tool => tool.allowed)).map(({ name }) => name) }
+    },
+
+    /** Starts a connection and answers the page of the service where the person signs in. */
+    async signIn(address: string) {
+      const { userId } = await person()
+      const url = serviceUrl(address)?.href
+      if (!url) throw new HTTPError({ status: 400, message: serviceAddressHelp })
+      if (new URL(url).host === new URL(origin).host) throw new HTTPError({ status: 400, message: "This is the address of Everyplace itself. Enter the address of another service." })
+      await goOut(userId)
+      // A sign-in that the person never finished leaves nothing behind once they start another.
+      await remove(userId, await db.select().from(services)
+        .where(and(eq(services.userId, userId), isNull(services.tools), lt(services.createdAt, Date.now() - SIGN_IN_MS))))
+      const service = { id: newId("sv_"), name: new URL(url).host, url }
+      const [added] = await db.insert(services).select(sql`SELECT ${service.id}, ${userId}, ${service.name}, ${url}, NULL, ${Date.now()}
+        WHERE (SELECT count(*) FROM ${services} WHERE ${eq(services.userId, userId)}) < ${MAX_SERVICES}`).returning({ id: services.id })
+      if (!added) throw new HTTPError({ status: 409, message: `You can connect up to ${MAX_SERVICES} services. Disconnect one first.` })
+      try {
+        return await connections(userId).signIn(service, `${origin}/api/services/${service.id}/callback`)
+      } catch (error) {
+        report("A sign-in could not be started", error)
+        await remove(userId, [service])
+        throw new HTTPError({ status: 502, message: `Everyplace could not start a sign-in with ${service.name}. Check the address.` })
+      }
+    },
+
+    /** Finishes a connection with what the service sent back. One that does not work leaves nothing. */
+    async finishSignIn(id: string, answer: { state: string; code?: string; error?: string }): Promise<{ connected: true } | { connected: false; url: string; unconfirmed: string[] }> {
+      const { userId } = await person()
+      const service = await find(userId, id)
+      if (service.tools) return { connected: true }
+      let signedIn = false
+      try {
+        await connections(userId).finishSignIn(service, answer)
+        signedIn = true
+        const tools = (await connections(userId).tools(service)).map(known)
+        const saved = await db.update(services).set({ tools }).where(mine(userId, id)).returning({ id: services.id })
+        if (!saved.length) throw new Error("The service was disconnected during the sign-in.")
+        return { connected: true }
+      } catch (error) {
+        report("A service could not be connected", error)
+        const { unconfirmed } = await remove(userId, [{ ...service, signedIn }])
+        return { connected: false, url: service.url, unconfirmed }
+      }
+    },
+
+    /** What the service says now about its tools, and what the person decided about each one. */
+    async tools(id: string) {
+      const { userId } = await reader()
+      const service = await find(userId, id)
+      await goOut(userId)
+      const before = new Map(service.tools?.map(tool => [tool.name, tool]))
+      const tools = (await connections(userId).tools(service)).map(({ name, description, reads, hash, inputSchema }) => {
+        const previous = before.get(name), same = previous?.hash === hash
+        return { name, description, reads, hash, inputSchema, allowed: same && previous.allowed === true, changed: !same || previous.pendingReview === true }
+      })
+      return { id, name: service.name, url: service.url, tools }
+    },
+
+    /** Runs a tool that reads and that the person allowed, and answers what the service said, or why it did not run. */
+    async read(id: string, tool: string, input: Record<string, unknown>): Promise<{ result: unknown } | { stopped: "writes" | "unseen" | "not allowed" | "changed" }> {
+      const { userId } = await reader()
+      checkSize(input)
+      const service = await find(userId, id), before = knownTool(service, tool)
+      if (before && !before.reads) return { stopped: "writes" }
+      if (before && !before.allowed) return { stopped: "not allowed" }
+      await goOut(userId)
+      if (!before) {
+        if ((await connections(userId).tools(service)).some(({ name }) => name === tool)) return { stopped: "unseen" }
+        throw new HTTPError({ status: 404, message: "This service has no tool with that name. Call search_services." })
+      }
+      const answer = await connections(userId).read(service, before, input)
+      return answer.changed ? { stopped: "changed" } : { result: answer.result }
+    },
+
+    /** Keeps a change for the person to approve, and answers its id. Nothing is sent. With `look`, they have to see the tool first. */
+    async ask(id: string, tool: string, input: Record<string, unknown>) {
+      const { userId } = await asker()
+      checkSize(input)
+      const service = await find(userId, id), before = knownTool(service, tool)
+      if (before?.reads) throw new HTTPError({ status: 400, message: "This tool only reads, so nobody has to approve it. Use read_service." })
+      await goOut(userId)
+      return connections(userId).ask(service, tool, before, input)
+    },
+
+    /** A change that waits for the person, or what became of it. The person also sees from where an assistant read before it. */
+    async approval(id: string) {
+      const { userId, session } = await asker()
+      const { at, service, ...approval } = await findApproval(userId, id)
+      return { ...approval, service: await shown(userId, service), ...(session ? { readBefore: await readBefore(userId, service, at) } : {}) }
+    },
+
+    /** Runs a change once, exactly as the person saw it, or drops it. */
+    async decide(id: string, approve: boolean) {
+      const { userId, session } = await person()
+      const { service, tool, status } = await findApproval(userId, id)
+      if (status !== "waiting") throw new HTTPError({ status: 409, message: "This request does not wait for you any more." })
+      if (approve) {
+        await requireRecentPasskey(db, session)
+        await goOut(userId)
+        await connections(userId).approve(service, id, tool)
+      } else await connections(userId).deny(service, id)
+      return { status: (await findApproval(userId, id)).status }
+    },
+
+    /** Keeps what the person decided about the tools that they looked at, and answers what is there now. Each decision identifies the definition the person saw. */
+    async allow(id: string, decided: { name: string; hash: string }[], allowed: boolean) {
+      const { userId, session } = await person()
+      const service = await find(userId, id), tools = service.tools ?? []
+      if (allowed) await requireRecentPasskey(db, session)
+      const before = new Map(tools.map(tool => [tool.name, tool]))
+      // Taking back a permission does not wait for the service.
+      const asked = allowed || !decided.every(({ name, hash }) => !before.get(name)?.pendingReview && before.get(name)?.hash === hash)
+      if (asked) await goOut(userId)
+      const catalog = asked ? await connections(userId).tools(service) : tools
+      const now = new Map(catalog.map(tool => [tool.name, tool]))
+      const next = new Map(decided.flatMap(({ name, hash }) => {
+        const tool = now.get(name)
+        // The service dropped it since the person saw the list, so there is nothing left to decide.
+        if (!tool) return []
+        if (tool.hash !== hash) throw new HTTPError({ status: 409, message: `The tool ${name} changed since you last saw it. Open its page to see what it does now.` })
+        if (allowed && !tool.reads) throw new HTTPError({ status: 400, message: "This tool can change something, so Everyplace asks you every time." })
+        return [[name, { ...known(tool), allowed }] as const]
       }))
+      const saving = catalog.map(tool => {
+        const previous = before.get(tool.name)
+        return next.get(tool.name) ?? (previous?.hash === tool.hash ? previous : { ...known(tool), pendingReview: true })
+      })
+      const [saved] = await db.update(services).set({ tools: saving })
+        .where(and(mine(userId, id), eq(services.tools, tools))).returning({ id: services.id })
+      if (!saved) throw new HTTPError({ status: 409, message: "This service changed at the same time. Try again." })
+      return { tools: saving }
+    },
+
+    /** Signs the person out of one service, or of all of them, and removes everything kept for it. */
+    async disconnect(id?: string) {
+      const { userId } = await person()
+      return remove(userId, id ? [await find(userId, id)] : await db.select().from(services).where(eq(services.userId, userId)))
+    },
+
+    /** Seals what people have with the first key, for a few people at a time. Answers how many people are left. */
+    async reseal() {
+      await person()
+      return { left: await resealConnections(db, keys()) }
+    },
+  }
+
+  /** An error that nobody expected can hold an address, a key or what a service said, so only its kind goes on. */
+  const safely = <A extends unknown[], T>(name: string, run: (...input: A) => Promise<T>) => async (...input: A) => {
+    try {
+      return await run(...input)
     } catch (error) {
-      if (error instanceof HTTPError || isConnectionError(error, ["CONNECTIONS_APPROVAL_REQUIRED"])) throw error
-      if (isConnectionError(error, ["CONNECTIONS_NEEDS_RECONNECT", "CONNECTIONS_NOT_CONNECTED"]))
-        throw new HTTPError({ status: 409, message: "The sign-in to this service ended. The person has to disconnect it and connect it again." })
-      throw new HTTPError({ status: 502, message: "The service did not give an answer that Everyplace can use.", cause: error })
+      if (error instanceof HTTPError) throw error
+      report(`${name} failed`, error)
+      throw new HTTPError({ status: 500, message: "Everyplace could not do this. Try again." })
     }
   }
-
-  return {
-    /** Which of these services the person is signed in to now, and with which account. */
-    async accounts(ids: string[]) {
-      const states = await store.state.getMany!(ids)
-      return Object.fromEntries(ids.map(id => {
-        const state = states[id]
-        return [id, { connected: state?.status === "connected", account: state?.accountEmail ?? state?.accountId ?? null }]
-      }))
-    },
-
-    /** The page of the service where the person signs in. It sends them back to `returnTo`. */
-    async signIn(service: Service, returnTo: string) {
-      return (await runtime(service).authorize({ actor, name: service.id, redirectUri: returnTo })).url
-    },
-
-    /** Finishes the sign-in with what the service sent back. */
-    async finishSignIn(service: Service, { state, code, error }: { state: string; code?: string; error?: string }) {
-      await runtime(service).complete({ actor, state, code, error })
-    },
-
-    /** What the service offers now. */
-    tools: (service: Service) => withService(service, {}, session => session.tools()),
-
-    /** Runs a tool that the person allowed, and answers what the service said. */
-    read(service: Service, tool: KnownTool, input: Record<string, unknown>) {
-      return withService(service, { [tool.name]: "allow" }, async session =>
-        await isUnchanged(session, tool) ? { changed: false as const, result: await session.run(tool.name, input) } : { changed: true as const })
-    },
-
-    /** Keeps a request to run a tool until the person approves it, and answers its id. Nothing is sent. With `complete`, it answers the fields that are missing instead of keeping a request without them. */
-    async askToWrite(service: Service, tool: KnownTool, input: Record<string, unknown>, complete = false): Promise<{ changed: true } | { changed: false; missing: string[] } | { changed: false; approval: string }> {
-      const request = crypto.randomUUID()
-      try {
-        const missing = await withService(service, { [tool.name]: { approve: tool.hash } }, async session => {
-          const now = (await session.tools()).find(({ name }) => name === tool.name)
-          const missing = now && complete ? missingFields(now, input) : []
-          if (now?.hash === tool.hash && !missing.length) await session.run(tool.name, input)
-          return missing
-        }, request)
-        return missing.length ? { changed: false, missing } : { changed: true }
-      } catch (error) {
-        const approval = created.get(request)
-        if (!approval || !isConnectionError(error)) throw error
-        return { changed: false, approval }
-      }
-    },
-
-    /** A request that waits for the person, or what became of it. One that nobody approved in 15 minutes is gone. */
-    async approval(id: string) {
-      await store.approvals.recover(new Date().toISOString())
-      const approval = await store.approvals.get(id)
-      if (!approval) return
-      const { tool, body } = v.parse(requestSchema, approval.input)
-      const status = {
-        pending: "waiting" as const,
-        approved: "running" as const,
-        executed: "done" as const,
-        denied: "denied" as const,
-        failed: approval.error === "CONNECTIONS_EXECUTION_UNKNOWN" ? "unknown" as const : "failed" as const,
-      }[approval.status]
-      return { id, service: approval.name, tool, input: body.params.arguments, status }
-    },
-
-    /**
-     * Runs a request once, as the person saw it. It does not run when the service describes the tool differently now.
-     * It throws when the request was not waiting; `approval` tells how it went.
-     */
-    async approve(service: Service, id: string, tool: string) {
-      const now = (await withService(service, {}, session => session.tools())).find(({ name }) => name === tool)
-      try {
-        await runtime(service, now ? { [tool]: { approve: now.hash } } : {}).approve({ actor, id })
-      } catch (error) {
-        if (!isConnectionError(error)) throw error
-        if (isConnectionError(error, ["CONNECTIONS_INVALID_REQUEST"])) throw new HTTPError({ status: 409, message: "This request does not wait for you any more." })
-      }
-    },
-
-    async deny(service: Service, id: string) {
-      await runtime(service).deny({ actor, id })
-    },
-
-    /** The last tools that ran, without what was sent or answered. */
-    async activity(service: Service) {
-      const events = await runtime(service).activity({ name: service.id })
-      const last = new Map(events.filter(event => event.traceId).toReversed().map(event => [event.operationId, event]))
-      return [...last.values()].toReversed().map(({ traceId, timestamp, outcome }) => ({ tool: traceId!, at: Date.parse(timestamp), outcome }))
-    },
-
-    /**
-     * Signs the person out and removes everything kept for this service. `false` means that the service did not confirm
-     * that it stopped accepting the key.
-     */
-    async disconnect(service: Service) {
-      // Connections keeps what two services share, so it has to know the others.
-      const all = await db.select({ id: services.id, url: services.url }).from(services).where(eq(services.userId, userId))
-      const definitions = Object.fromEntries([service, ...all].map(one => [one.id, definition(one)]))
-      return (await createConnectionsRuntime({ store, definitions }).forget({ actor, name: service.id })).confirmed
-    },
-  }
+  return Object.fromEntries(Object.entries(operations).map(([name, run]) => [name, safely(name, run as (...input: unknown[]) => Promise<unknown>)])) as typeof operations
 }
+
+export type Vault = ReturnType<typeof serviceVault>

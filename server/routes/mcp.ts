@@ -27,9 +27,10 @@ export default defineHandler(async event => {
   // While the switch is off, an assistant gets the same list as before.
   let onlineServices
   if (env.everyplace.services === "on") {
-    const { mayAsk, serviceTools } = await import("../utils/service-tools.ts")
-    const canAsk = await mayAsk(db, user.id, caller.clientId, caller.scopes)
-    onlineServices = serviceTools(db, user.id, env.everyplace.servicesKeys.unseal(), event.url.origin, canAsk)
+    const [{ serviceTools }, { openVault }, { clientPermission }] = await Promise.all([import("../utils/service-tools.ts"), import("../utils/open-vault.ts"), import("../utils/service-access.ts")])
+    // It only decides which tools the assistant sees. The vault asks for the same permission again when one runs.
+    const may = await clientPermission(db, user.id, caller.clientId, caller.scopes)
+    if (may.read) onlineServices = serviceTools(openVault(event, { token: event.req.headers.get("authorization")!.replace(/^Bearer /i, "") }), event.url.origin, may.ask)
   }
   return agentMcp(db, caller, env.everyplace.productAdmins.unseal(), builtInSkills, useRuntimeConfig().public.everyplaceBuilt, onlineServices)(event)
 })

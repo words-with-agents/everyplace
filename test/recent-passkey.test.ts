@@ -11,7 +11,7 @@ import { goOnline } from "./online-services.ts"
 const origin = "https://everyplace.test"
 const { db, sqlite } = testD1()
 const sealed = (value: string) => ({ unseal: () => value })
-const everyplace = { members: sealed(""), services: "on" as string | undefined, servicesKeys: sealed(randomBytes(32).toString("base64")) }
+const everyplace = { members: sealed(""), services: "on" as string | undefined, servicesKeys: sealed(randomBytes(32).toString("base64")), productAdmins: sealed("") }
 const provider = { clientId: sealed("id"), clientSecret: sealed("secret") }
 const env = { auth: { secret: sealed("a-secret-of-this-test-0123456789"), github: provider, google: provider }, everyplace }
 Object.assign(globalThis, { recentPasskeyTest: { db, schema: { ...authSchema, ...everyplaceSchema }, env } })
@@ -20,6 +20,7 @@ Object.assign(globalThis, { recentPasskeyTest: { db, schema: { ...authSchema, ..
 const provided: Record<string, string> = {
   "vite-hub/env": "export const useServerEnv = () => recentPasskeyTest.env",
   "vite-hub/database": "export const { db, schema } = recentPasskeyTest",
+  "vite-hub/rate-limit": "export const useRateLimit = () => ({ check: async () => [null, {}] })",
   "nuxt/server": "export const useRuntimeConfig = () => ({ everyplaceHosted: false })",
   "#vitehub/auth/definition": `export { default, default as definition } from ${JSON.stringify(new URL("../server/auth.ts", import.meta.url).href)}; export const getAuthApp = () => undefined`,
 }

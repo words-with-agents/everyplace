@@ -42,6 +42,9 @@ export const visibleText = (text: string) => text.replace(
   character => `\\u{${character.codePointAt(0)!.toString(16)}}`,
 )
 
+/** The names of services in a sentence. */
+export const nameList = (names: string[]) => new Intl.ListFormat("en").format(names.map(visibleText))
+
 /** A value as the service will receive it. Text shows without quotes unless it could be taken for something else. */
 export const visibleValue = (value: unknown) => visibleText(typeof value === "string" && value.trim() === value && value && !isJson(value) ? value : JSON.stringify(value, null, 2))
 

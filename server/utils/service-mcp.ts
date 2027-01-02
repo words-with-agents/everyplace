@@ -22,6 +22,14 @@ const replySchema = v.object({ id: v.number(), result: v.optional(v.unknown()), 
 /** A tool as its service describes it now. `hash` changes when anything that a person judges it by changes. */
 export type LiveTool = v.InferOutput<typeof toolSchema> & { reads: boolean; hash: string }
 
+/** The fields that the service needs and this input does not have. */
+export function missingFields({ inputSchema: { required } }: Pick<LiveTool, "inputSchema">, input: Record<string, unknown>) {
+  return Array.isArray(required) ? required.map(String).filter(field => !Object.hasOwn(input, field)) : []
+}
+
+/** The names of these fields for a message of Everyplace. The service wrote them, so only what looks like the name of a field goes in. */
+export const neededFields = (missing: string[]) => missing.filter(field => /^[\w-]{1,30}$/.test(field)).slice(0, 5).join(", ") || "another field"
+
 const sorted = (value: unknown) => JSON.stringify(value, (_, part) =>
   part && typeof part === "object" && !Array.isArray(part) ? Object.fromEntries(Object.entries(part).sort(([a], [b]) => a < b ? -1 : 1)) : part)
 
@@ -60,7 +68,9 @@ export async function openService(send: (body: string, headers: Record<string, s
     const session = response.headers.get("mcp-session-id")
     if (session) headers["mcp-session-id"] = session
     const { result, error } = await readReply(response, id)
-    if (error) throw refused(`The service answered an error: ${error.message.slice(0, 500)}`)
+    // What the service wrote is for the assistant that called its tool. Anywhere else, an error could end up in a log.
+    if (error && tool) return { isError: true, content: [{ type: "text", text: error.message.slice(0, 500) }] }
+    if (error) throw refused("The service answered an error.")
     return result
   }
 

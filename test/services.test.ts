@@ -3,20 +3,21 @@ import { randomBytes } from "node:crypto"
 import { registerHooks } from "node:module"
 import { test } from "node:test"
 import { H3 } from "h3"
-import { user } from "../server/databases/default/auth.ts"
+import { session, user } from "../server/databases/default/auth.ts"
 import { services } from "../server/databases/default/everyplace.ts"
 import { testD1 } from "./helpers.ts"
 import { goOnline } from "./online-services.ts"
 
 const { db, sqlite } = testD1()
-const app = { services: undefined as string | undefined, servicesKeys: "", userId: "", loaded: [] as string[] }
+const app = { services: undefined as string | undefined, servicesKeys: "", userId: "", loaded: [] as string[], limited: null as { code: string } | null }
 Object.assign(globalThis, { servicesTestApp: Object.assign(app, { db }) })
 
-// The build provides these three. `loaded` shows which of them a request reached.
+// The build provides these four. `loaded` shows which of them a request reached.
 const provided: Record<string, string> = {
-  "vite-hub/env": "export const useServerEnv = () => ({ everyplace: { services: servicesTestApp.services, servicesKeys: { unseal: () => servicesTestApp.servicesKeys } } })",
+  "vite-hub/env": "export const useServerEnv = () => ({ everyplace: { services: servicesTestApp.services, servicesKeys: { unseal: () => servicesTestApp.servicesKeys }, productAdmins: { unseal: () => 'operator' } } })",
   "vite-hub/database": "servicesTestApp.loaded.push('database'); export const db = servicesTestApp.db",
-  "vite-hub/auth/server": "servicesTestApp.loaded.push('auth'); export const requireAuth = async () => ({ session: { id: 'session', userId: servicesTestApp.userId } })",
+  "vite-hub/rate-limit": "export const useRateLimit = () => ({ check: async () => [servicesTestApp.limited, null] })",
+  "vite-hub/auth/server": "servicesTestApp.loaded.push('auth'); export const requireAuth = async () => ({ session: { token: servicesTestApp.userId, userId: servicesTestApp.userId } })",
 }
 registerHooks({
   resolve(specifier, context, next) {
@@ -50,6 +51,7 @@ test("a person sees only the services they connected", async () => {
   Object.assign(app, { services: "on", servicesKeys: randomBytes(32).toString("base64") })
   const now = new Date()
   await db.insert(user).values(["ana", "ben"].map(id => ({ id, name: id, email: `${id}@people.test`, emailVerified: true, createdAt: now, updatedAt: now })))
+  await db.insert(session).values(["ana", "ben"].map(id => ({ id, token: id, userId: id, expiresAt: new Date("2100-01-01"), createdAt: now, updatedAt: now })))
   await db.insert(services).values([
     { id: "sv_2", userId: "ana", name: "Notes", url: "https://notes.example/mcp", tools: [], createdAt: 2 },
     { id: "sv_1", userId: "ana", name: "Mail", url: "https://mail.example/mcp", tools: [], createdAt: 1 },
@@ -169,6 +171,24 @@ test("a person has at most 50 services", async () => {
   await db.insert(services).values(Array.from({ length: 50 }, (_, index) => row(index, "ben")))
   assert.deepEqual((await Promise.all([connect("https://notes.example/mcp"), connect("https://notes.example/mcp")])).map(({ status }) => status).sort(), [200, 409])
   await db.delete(services)
+})
+
+test("a person who sends too much waits, and an error of the counter stops too", async () => {
+  app.limited = { code: "RATE_LIMIT_LIMITED" }
+  assert.equal((await connect("https://notes.example/mcp")).status, 429)
+  app.limited = { code: "RATE_LIMIT_DRIVER_FAILED" }
+  assert.equal((await connect("https://notes.example/mcp")).status, 500)
+  app.limited = null
+  assert.deepEqual(await db.select().from(services), [])
+})
+
+test("only who runs Everyplace moves what people have to a new key", async () => {
+  assert.equal((await answer("/api/services/keys", "POST")).status, 404)
+  const now = new Date()
+  await db.insert(user).values({ id: "operator", name: "operator", email: "operator@people.test", emailVerified: true, createdAt: now, updatedAt: now })
+  await db.insert(session).values({ id: "operator", token: "operator", userId: "operator", expiresAt: new Date("2100-01-01"), createdAt: now, updatedAt: now })
+  app.userId = "operator"
+  assert.deepEqual(JSON.parse((await answer("/api/services/keys", "POST")).body), { left: 0 })
 })
 
 test("without the key that seals them, connected services answer an error", async () => {

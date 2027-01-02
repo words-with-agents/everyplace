@@ -1,4 +1,6 @@
-/** The permission to ask for changes in online services. An assistant only gets the tools for it when the person says so. */
+/** The permission to read what the person allowed in their online services. */
+export const READ_SCOPE = "services:read"
+/** The permission to ask for changes in online services, which includes reading. An assistant only gets the tools for it when the person says so. */
 export const ASK_SCOPE = "services:write"
 
 /** What the client asked for, without the permission that the person kept. */

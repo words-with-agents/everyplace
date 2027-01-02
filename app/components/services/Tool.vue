@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { problemText, visibleText } from "~/utils/services"
+import { nameList, problemText, visibleText } from "~/utils/services"
 
-interface Tool { name: string; description: string; reads: boolean; hash: string; allowed: boolean; changed: boolean; service: { name: string; account: string | null } }
+interface Tool { name: string; description: string; reads: boolean; hash: string; allowed: boolean; changed: boolean; alsoReads: string[]; service: { name: string; account: string | null } }
 const { service, name } = defineProps<{ service: string; name: string }>()
 const emit = defineEmits<{ decided: [] }>()
 const page = `/api/services/${encodeURIComponent(service)}/tools/${encodeURIComponent(name)}`
@@ -44,6 +44,7 @@ async function decide(allowed: boolean) {
     <p v-if="tool.changed" role="status">This is new, or the service changed it since you last saw it. Your assistant can’t use it until you decide.</p>
     <p v-if="tool.reads">If you allow it, your assistant can use it without asking you each time. The service says that it only reads, and we can’t check that.</p>
     <p v-else>Your assistant has to ask you every time. You see exactly what it wants to send before anything happens.</p>
+    <p v-if="tool.reads && !tool.allowed && tool.alsoReads.length">Your assistants can already read from {{ nameList(tool.alsoReads) }}. What they read in one service can end up in what they ask another one.</p>
     <p v-if="saved" role="status">{{ saved }}</p>
     <p v-if="failure" role="alert">{{ failure }}</p>
     <div class="flex justify-end">
