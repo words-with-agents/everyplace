@@ -15,5 +15,6 @@
   "20261227072350_d1_tags_row_version_and_actions_idx": "0013_d1_tags_row_version_and_actions_idx.sql",
   "20261228122721_services": "0014_services.sql",
   "20261231080304_d1_covering_indexes_overflow_trap": "0015_d1_covering_indexes_overflow_trap.sql",
-  "20270101215618_skill_links": "0016_skill_links.sql"
+  "20270102095853_auth_unique_indexes": "0016_auth_unique_indexes.sql",
+  "20270102102302_skill_links": "0017_skill_links.sql"
 }

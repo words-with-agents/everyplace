@@ -31,7 +31,11 @@ async function readReply(response: Response, id: number) {
     await response.body?.cancel()
     throw refused(`The service answered ${response.status}.`)
   }
-  if (!response.headers.get("content-type")?.includes("text/event-stream")) return v.parse(replySchema, await response.json())
+  if (!response.headers.get("content-type")?.includes("text/event-stream")) {
+    const reply = v.parse(replySchema, await response.json())
+    if (reply.id !== id) throw refused("The service answered a different request.")
+    return reply
+  }
   let event = "", end = ""
   // Leaving the loop cancels the stream, which a service may keep open.
   for await (const chunk of response.body!.pipeThrough(new TextDecoderStream())) {

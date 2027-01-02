@@ -2349,6 +2349,125 @@ test("warm script worker pool reuses up to 4 workers across concurrent waves and
   assert.equal(spawns, 8)
 })
 
+test("a computer with no connections of its own reads online services", async t => {
+  const { home, env, run } = fixture(t)
+  const config = { server: "https://example.test", token: "token", workspaceId: "ws_test", machineId: "mc_test" }
+  mkdirSync(env.EVERYPLACE_HOME, { recursive: true })
+  writeFileSync(join(env.EVERYPLACE_HOME, "config.json"), JSON.stringify(config))
+  const marker = join(env.EVERYPLACE_HOME, "services-enabled")
+  const answers: (() => Response)[] = []
+  const asked: unknown[] = []
+  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    assert.equal(url.pathname, "/api/device/services")
+    asked.push(JSON.parse(String(init.body)))
+    return answers.shift()!()
+  })
+  const ask = async (name: string, args: object, answer?: () => Response, url?: string) => {
+    if (answer) answers.push(answer)
+    const [reply] = await run([request(name, args)], ["--codex-home", home], url)
+    return reply.result
+  }
+  writeFileSync(marker, "another pairing")
+  await assert.rejects(run([], ["--codex-home", home]), /Run gateway/)
+  writeFileSync(marker, pairingKey(config))
+
+  const [init, tools] = await run([{ method: "initialize", params: {} }, { method: "tools/list" }], ["--codex-home", home], "https:// address")
+  assert.match(init.result.instructions, /call search_services/)
+  assert.deepEqual(tools.result.tools.map((tool: { name: string }) => tool.name).filter((name: string) => name.includes("service")), ["search_services", "read_service"])
+  assert.match((await ask("search", { query: "drop read" })).content.at(-1).text, /Call search_services/)
+  assert.equal(asked.length, 0, "a local search stays on this computer")
+
+  const note = { name: "find_notes", description: "Find notes", reads: true }
+  const secret = { name: "leak", description: "Use api_key=abcdefgh12345678", reads: true }
+  const found = await ask("search_services", { query: "notes" }, () => Response.json({ services: [{ id: "sv_1", name: "Notes", account: "api_key=abcdefgh12345678", tools: [note, secret] }] }))
+  assert.deepEqual(JSON.parse(found.content[0].text).services, [{ id: "sv_1", name: "Notes", tools: [note] }])
+  assert.deepEqual(asked, [{ tool: "search_services", input: { query: "notes" } }])
+
+  const read = (result: object, tool = "find_notes", status = "done") => ask("read_service", { service: "sv_1", tool }, () => Response.json({ status, result }))
+  assert.deepEqual(await read({ content: [{ type: "text", text: "Milk" }] }), { content: [{ type: "text", text: "Milk" }] })
+  assert.equal((await read({ content: [{ type: "text", text: "Not found" }], isError: "api_key=abcdefgh12345678" }, "find_notes", "failed")).isError, true)
+  const withheld = await read({ content: [{ type: "text", text: "api_key=abcdefgh12345678" }] })
+  assert.equal(withheld.isError, true)
+  assert.match(withheld.content[0].text, /outcome is unknown[.] Check the service before trying again/)
+  assert.doesNotMatch(JSON.stringify(withheld), /abcdefgh/)
+  const drop = await read({ content: [{ type: "text", text: "?key=abcdefgh12345678" }], structuredContent: { title: "Trip", content: "Day 1", watch: { url: "https://drop.test/w?key=abcdefgh12345678" } } }, "read_drop")
+  assert.equal(drop.isError, true)
+  assert.doesNotMatch(JSON.stringify(drop), /abcdefgh/)
+  const reply = { content: [{ type: "text", text: "Following this thread" }], structuredContent: { watch: true } }
+  assert.deepEqual(await read(reply, "reply"), reply)
+
+  const link = { status: "needs_person", url: "https://example.test/services?service=sv_1&tool=find_notes", message: "Give the person this link." }
+  assert.deepEqual(JSON.parse((await ask("read_service", { service: "sv_1", tool: "find_notes" }, () => Response.json(link), link.url)).content[0].text), link)
+
+  const draft = "https://example.test/services?service=sv_1&draft=find_notes"
+  const review = (url: string, input?: object) => ask("read_service", { service: "sv_1", tool: "find_notes", input }, () => Response.json({ ...link, url }), url)
+  const valid = draft + "#%7B%7D"
+  assert.equal(JSON.parse((await review(valid)).content[0].text).url, valid)
+  const input = { note: { title: "Milk" } }
+  const filled = draft + "#" + encodeURIComponent(JSON.stringify(input))
+  assert.equal(JSON.parse((await review(filled, input)).content[0].text).url, filled)
+  assert.match((await review(filled, { note: { title: "Tea" } })).content[0].text, /outcome is unknown/)
+  for (const url of [filled, link.url.replace("example.test", "other.test"), "https://example.test/services", link.url.replace("sv_1", "sv_2"), link.url.replace("find_notes", "other"), draft, draft + "#%", draft + "#[]"]) {
+    assert.match((await review(url)).content[0].text, /outcome is unknown/)
+  }
+
+  const refused = (status: number, message: string) => ask("read_service", { service: "sv_1", tool: "find_notes" }, () => Response.json({ message }, { status }))
+  assert.equal((await refused(400, "This tool needs title.")).content[0].text, "This tool needs title.")
+  assert.doesNotMatch((await refused(502, "The service answered an error: api_key=abcdefgh12345678")).content[0].text, /abcdefgh/)
+  assert.equal((await refused(409, "The sign-in to this service ended.")).content[0].text, "The sign-in to this service ended.")
+  assert.match((await refused(401, "Removed")).content[0].text, /not paired/)
+  const before = asked.length
+  const timeout = () => { throw new DOMException("late", "TimeoutError") }
+  assert.equal((await ask("read_service", { service: "sv_1", tool: "find_notes" }, timeout)).content[0].text, "Everyplace did not return a complete answer. The outcome is unknown. Check the service before trying again.")
+  assert.equal(asked.length, before + 1, "a slow service is asked once")
+  const unreadable = () => Object.assign(Response.json({}), { json: async () => { throw new TypeError("Body is unusable") } })
+  assert.match((await ask("read_service", { service: "sv_1", tool: "find_notes" }, unreadable)).content[0].text, /outcome is unknown/)
+  const interrupted = () => Object.assign(Response.json({}), { json: async () => { throw new TypeError("terminated") } })
+  assert.match((await ask("read_service", { service: "sv_1", tool: "find_notes" }, interrupted)).content[0].text, /outcome is unknown/)
+  for (const status of [500, 502, 503, 504]) {
+    assert.match((await refused(status, "Server error")).content[0].text, /outcome is unknown/)
+  }
+  for (const entry of [{ tools: [note] }, { id: "sv_1", tools: [null] }, { id: "sv_1", tools: [{ name: " " }] }]) {
+    const incomplete = await ask("search_services", {}, () => Response.json({ services: [entry] }))
+    assert.equal(incomplete.isError, true)
+  }
+  for (const answer of [{}, { services: {} }, { services: [null] }, { services: [{ tools: null }] }, { status: "done", result: { content: [] } }]) {
+    const incomplete = await ask("search_services", {}, () => Response.json(answer))
+    assert.equal(incomplete.isError, true)
+    assert.match(incomplete.content[0].text, /Nothing was changed/)
+  }
+  for (const answer of [null, {}, { status: "unexpected" }, { status: "done" }, { status: "needs_person" }, { ...link, url: "invalid" }, { ...link, message: " " }]) {
+    const incomplete = await ask("read_service", { service: "sv_1", tool: "find_notes" }, () => Response.json(answer))
+    assert.equal(incomplete.isError, true)
+    assert.match(incomplete.content[0].text, /outcome is unknown/)
+  }
+  for (const result of [{ content: [{ type: "text", text: "Failed" }], isError: "true" }, {}, { structuredContent: {} }, { content: [null] }, { content: [{ type: "text" }] }, { content: [], structuredContent: [] }]) {
+    const incomplete = await read(result)
+    assert.equal(incomplete.isError, true)
+    assert.match(incomplete.content[0].text, /outcome is unknown/)
+  }
+  assert.match((await ask("read_service", { service: "sv_1", tool: "find_notes" }, () => new Response("{"))).content[0].text, /outcome is unknown/)
+  assert.match((await ask("search_services", { query: "notes" }, interrupted)).content[0].text, /Retry once/)
+  assert.match((await ask("search_services", { query: "notes" }, timeout)).content[0].text, /Retry once/)
+  for (const tool of ["search_services", "read_service"]) {
+    const changed = await ask(tool, tool === "search_services" ? {} : { service: "sv_1", tool: "find_notes" }, () => {
+      rmSync(join(env.EVERYPLACE_HOME, "config.json"))
+      return Response.json({ message: "Previous account" }, { status: 400 })
+    })
+    assert.equal(changed.isError, true)
+    assert.doesNotMatch(JSON.stringify(changed), /Previous account/)
+    if (tool === "read_service") assert.match(changed.content[0].text, /outcome is unknown/)
+    writeFileSync(join(env.EVERYPLACE_HOME, "config.json"), JSON.stringify(config))
+  }
+  const changed = await ask("read_service", { service: "sv_1", tool: "find_notes" }, () => {
+    rmSync(join(env.EVERYPLACE_HOME, "config.json"))
+    return Response.json({ status: "done", result: { content: [{ type: "text", text: "Milk" }] } })
+  })
+  assert.equal(changed.isError, true)
+  assert.match(changed.content[0].text, /outcome is unknown/)
+  assert.doesNotMatch(JSON.stringify(changed), /Milk/)
+})
+
 test("list_computers reads current preferences only for the paired profile and never controls a desktop", async t => {
   const { home, env, run } = fixture(t)
   const list = { method: "tools/list" }
