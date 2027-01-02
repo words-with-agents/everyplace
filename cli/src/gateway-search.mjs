@@ -1,7 +1,7 @@
 import fs from "node:fs"
 import { isAbsolute, join } from "node:path"
 import { parse as parseToml } from "smol-toml"
-import { configStamp, fileStamp, publicDocs } from "./connections.mjs"
+import { fileStamp, publicDocs, signInStamp } from "./connections.mjs"
 import { hash, writeFile } from "./files.mjs"
 import { containsSecret } from "./redaction.mjs"
 
@@ -15,7 +15,7 @@ function privateEntry(path) {
 }
 
 function revision(data, home, paths, aliases) {
-  const stamp = configStamp(home)
+  const { identity } = signInStamp(home)
   const { mcp_servers: servers } = parseToml(fs.readFileSync(join(home, "config.toml"), "utf8"), { integersAsBigInt: "asNeeded" })
   const scripts = []
   for (const alias of aliases) {
@@ -26,7 +26,7 @@ function revision(data, home, paths, aliases) {
         || !script || !isAbsolute(script) || !fs.lstatSync(script).isFile()) return
     scripts.push(fileStamp(script))
   }
-  return hash(JSON.stringify([data, home, paths, stamp, fileStamp(join(data, "config.json")), scripts]))
+  return hash(JSON.stringify([data, home, paths, identity, fileStamp(join(data, "config.json")), scripts]))
 }
 
 export function preparedSearch(data, home, paths, aliases, prepare) {
