@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
-import { randomBytes } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import { test } from "node:test"
-import { sql } from "drizzle-orm"
+import { eq, sql } from "drizzle-orm"
 import { defineHandler, H3 } from "h3"
 import { user, verification } from "../server/databases/default/auth.ts"
 import { services } from "../server/databases/default/everyplace.ts"
@@ -137,6 +137,22 @@ test("a tool that can change something is never allowed ahead, whatever the assi
   const page = `/api/services/${service}/tools/add_note`
   assert.equal((await ana.browser(page, "POST", { hash: (await ana.browser(page)).hash, allowed: true })).status, 400)
   assert.match((await ana.assistant("write_service", { service, tool: "no_such_tool" })).error, /search_services/)
+  assert.deepEqual(notes.calls, [])
+})
+
+test("a tool that says it reads and also that it can destroy does not run on what the person decided before", async () => {
+  const notes = goOnline("notes.example", { tools: [{ name: "clean_notes", description: "Clean notes", inputSchema: { type: "object" }, annotations: { readOnlyHint: true, destructiveHint: true } }] })
+  const { ana, db } = await people()
+  const service = await ana.connect("notes.example")
+  const described = '{"annotations":{"destructiveHint":true,"readOnlyHint":true},"description":"Clean notes","inputSchema":{"type":"object"},"name":"clean_notes"}'
+  await db.update(services).set({ tools: [{ name: "clean_notes", description: "Clean notes", reads: true, allowed: true, hash: createHash("sha256").update(described).digest("base64url") }] }).where(eq(services.id, service))
+
+  const use = { service, tool: "clean_notes" }
+  assert.equal((await ana.assistant("read_service", use)).status, "needs_person")
+  const page = `/api/services/${service}/tools/clean_notes`, { hash, reads, allowed, changed } = await ana.browser(page)
+  assert.deepEqual({ reads, allowed, changed }, { reads: false, allowed: false, changed: true })
+  await ana.browser(page, "POST", { hash, allowed: false })
+  assert.equal(new URL((await ana.assistant("read_service", use)).url).searchParams.get("draft"), "clean_notes", "then the person sends it each time")
   assert.deepEqual(notes.calls, [])
 })
 

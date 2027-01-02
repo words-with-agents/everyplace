@@ -158,7 +158,12 @@ export function serveServices(event: H3Event, db: Db, session: { id: string; use
 
   return new H3()
     .get("/api/services", async () => ({ services: await listConnected(db, vault, userId) }))
-    .post("/api/services", async event => ({ url: await connect(db, vault, userId, new URL((await readBody(event, v.object({ address: serviceAddress }))).address).href, event.url.origin) }))
+    .post("/api/services", async event => {
+      const url = new URL((await readBody(event, v.object({ address: serviceAddress }))).address)
+      if (url.hostname.replace(/\.+$/, "") === event.url.hostname) throw new HTTPError({ status: 400, message: "This is the address of Everyplace itself. Enter the address of another service." })
+      await requireRecentPasskey(db, session)
+      return { url: await connect(db, vault, userId, url.href, event.url.origin) }
+    })
     .delete("/api/services", async () => disconnect(db, vault, userId, await db.select().from(services).where(eq(services.userId, userId))))
     .get("/api/services/approvals/:approval", async event => {
       const found = await approval(event)

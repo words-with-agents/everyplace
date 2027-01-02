@@ -182,7 +182,7 @@ async function approveInBrowser(skillsOnly: boolean) {
     watchEffect: vue.watchEffect, useMounted: () => vue.ref(true), useRequestURL: () => new URL(link),
     useAuthClient: () => ({ device: async ({ query }: { query: { user_code: string } }) => ({ data: await auth.api.deviceVerify({ query, headers }) }) }),
     useFetch: async () => ({ data: vue.ref({ workspaces: [{ id, name: "Work" }] }) }),
-    $fetch: async (_path: string, options: typeof approvals[number]) => { approvals.push(options) },
+    useDecision: () => ({ send: async (_path: string, body: typeof approvals[number]["body"]) => { approvals.push({ body }) }, noPasskey: vue.ref(false) }),
   }
   const page = component("../account/DeviceApproval.vue", globals, { "../../../shared/device-pairing": devicePairing }, false) as { setup: (props: object, context: object) => Promise<object> }
   const opened = Promise.withResolvers<{ request: string, skillsOnly: boolean, approve: () => Promise<void> }>()

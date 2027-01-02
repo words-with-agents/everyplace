@@ -14,7 +14,7 @@ import { component, render } from "./vue-sfc.ts"
 // What Nuxt gives the composable without an import.
 Object.assign(globalThis, { ref: vue.ref, useAuthClient: () => ({}), passkeyDeviceName: () => "Passkey on Linux" })
 const { useDecision } = await import("../app/composables/useDecision.ts")
-const modules = { "~/utils/services": serviceUtils }
+const modules = { "~/utils/services": serviceUtils, "#shared/service-scope": serviceScope }
 const Account = component("../services/Account.vue", {}, modules)
 const page = async (file: string, props: object, data: unknown, error?: unknown) => {
   const globals = { useFetch: async () => ({ data: vue.ref(data), error: vue.ref(error) }), useMounted: () => vue.ref(true), useDecision }
@@ -112,27 +112,57 @@ test("a click on Approve asks for the passkey when the server wants it, and then
   assert.deepEqual(await first.click(), [["send", "add passkey", "send"], "done", "", "Approve once"])
 })
 
+test("the page that adds a computer asks for the passkey when the server wants it, and explains the first one before it", async () => {
+  type Page = { workspaceId: vue.Ref<string>; finished: vue.Ref<string | undefined>; problem: vue.Ref<string>; approve: () => Promise<void> }
+  const click = async (wanted: "check" | "add", clicks = 1) => {
+    const did: string[] = [], prompt = (what: string) => async () => { did.push(what); wanted = undefined! }
+    Object.assign(globalThis, {
+      useAuthClient: () => ({ signIn: { passkey: prompt("use passkey") }, passkey: { addPasskey: prompt("add passkey") } }),
+      $fetch: async () => {
+        did.push("send")
+        if (wanted) throw Object.assign(new Error(), { data: { message: "Use a passkey first.", data: { passkey: wanted } } })
+      },
+    })
+    const globals = { useFetch: async () => ({ data: vue.ref({ workspaces: [{ id: "ws_1", name: "Work" }] }), error: vue.ref(), refresh() {} }), useMounted: () => vue.ref(true), useRequestURL: () => new URL("https://everyplace.test/device"), watchEffect: vue.watchEffect, useDecision, problemText: serviceUtils.problemText }
+    const Device = component("../account/DeviceApproval.vue", globals, { "../../../shared/device-pairing": {} }, false) as { setup: (props: object, context: object) => Promise<Page> }
+    const problems: string[] = []
+    let page!: Page
+    await render({ async setup() { page = await Device.setup({ email: "ana@people.test" }, { expose() {} }); return () => null } })
+    page.workspaceId.value = "ws_1"
+    while (clicks--) { await page.approve(); problems.push(page.problem.value) }
+    return [did, problems, page.finished.value]
+  }
+  assert.deepEqual(await click("check"), [["send", "use passkey", "send"], [""], "approved"])
+  assert.deepEqual(await click("add", 2), [["send", "send", "add passkey", "send"], ["Use a passkey first.", ""], "approved"])
+})
+
 test("the page of a request that is not theirs tells a person nothing about it", async () => {
   assert.match(await page("Approval.vue", { id: "1" }, null, { statusCode: 404 }), /another Everyplace account.*nothing was sent/)
 })
 
 /** The page where the person lets a client in, and what their click sends. */
-function consent(services: boolean, scope: string, setup: (page: Record<string, vue.Ref>) => void = () => {}) {
+function consent(services: boolean, scope: string, setup: (page: Record<string, vue.Ref>) => void = () => {}, wanted?: "check" | "add", workspaces: object[] = []) {
+  const listed = vue.ref(structuredClone({ workspaces }))
   const sent: object[] = []
+  const use = (what: string) => async () => { sent.push({ passkey: what }); wanted = undefined }
+  const passkeys = { signIn: { passkey: use("used") }, passkey: { addPasskey: use("made") } }
   const globals = {
-    useAuthClient: () => ({ oauth2: { consent: async (answer: object) => { sent.push(answer); return { data: { url: "https://agent.example/cb" } } } } }),
+    useAuthClient: () => ({ oauth2: { consent: async (answer: object) => {
+      sent.push(answer)
+      return wanted ? { data: null, error: { status: 403, message: "Use a passkey first.", passkey: wanted } } : { data: { url: "https://agent.example/cb" } }
+    } } }),
     useRequestURL: () => new URL(`https://everyplace.test/oauth?${new URLSearchParams({ client_id: "client-1", redirect_uri: "https://agent.example/cb", sig: "x", scope })}`),
-    useFetch: async () => ({ data: vue.ref({ workspaces: [] }), status: vue.ref("success"), refresh() {} }), useMounted: () => vue.ref(true),
+    useFetch: async () => ({ data: listed, status: vue.ref("success"), async refresh() { listed.value = structuredClone({ workspaces }) } }), useMounted: () => vue.ref(true), useDecision,
   }
-  const load = (inline: boolean) => component("../account/AgentConsent.vue", globals, { "~/utils/consent-access": consentAccess, "#shared/service-scope": serviceScope }, inline) as { setup: (props: object, context: object) => Promise<Record<string, vue.Ref> & { answer: (accept: boolean) => Promise<void> }> }
+  const load = (inline: boolean) => component("../account/AgentConsent.vue", globals, { "~/utils/consent-access": consentAccess, "#shared/service-scope": serviceScope, "~/utils/services": serviceUtils, "@better-auth/passkey/client": { passkeyClient() {} }, "vite-hub/auth/vue": { createAuthClient: () => passkeys } }, inline) as { setup: (props: object, context: object) => Promise<Record<string, vue.Ref> & { answer: (accept: boolean) => Promise<void> }> }
   const props = { email: "ana@people.test", services }
   return {
     text: async () => (await render({ render: () => vue.h(vue.Suspense, null, { default: () => vue.h(load(true) as unknown as vue.Component, props) }) })).replace(/<!--.*?-->/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " "),
-    async allow() {
+    async allow(clicks = 1) {
       await render({ async setup() {
         const page = await load(false).setup(props, { expose() {} })
         setup(page)
-        await page.answer(true)
+        while (clicks--) await page.answer(true)
         return () => null
       } })
       return sent
@@ -147,6 +177,36 @@ test("a person decides whether their assistant may ask for changes", async () =>
   assert.deepEqual(await consent(true, scope).allow(), [{ accept: true }])
   assert.deepEqual(await consent(true, scope, page => { page.onlyRead!.value = true }).allow(), [{ accept: true, scope: "openid" }])
   assert.match(await consent(true, "openid").text(), /It can only read your online services\. You send any change yourself\./)
+})
+
+test("the page that lets an assistant in asks for the passkey, and explains the first one before it", async () => {
+  const scope = "openid services:write", asked: string[] = []
+  const see = (page: Record<string, vue.Ref>) => { vue.watch(page.passkeyFirst!, text => { if (text) asked.push(text) }, { flush: "sync" }) }
+  assert.deepEqual(await consent(true, scope, see, "check").allow(), [{ accept: true }, { passkey: "used" }, { accept: true }])
+  assert.deepEqual(asked, [])
+  assert.deepEqual(await consent(true, scope, see, "add").allow(2), [{ accept: true }, { accept: true }, { passkey: "made" }, { accept: true }])
+  assert.deepEqual(asked.splice(0), ["Use a passkey first. Nothing happened yet."])
+
+  const workspaces = [{ id: "ws_1", name: "Personal", access: "off" }], saved: unknown[] = []
+  Object.assign(globalThis, { $fetch: async (path: string, { body }: { body: unknown }) => { saved.push([path, body]) } })
+  await consent(true, scope, page => { see(page); page.choices!.value = { ws_1: "read" } }, "add", workspaces).allow()
+  assert.deepEqual([saved, asked], [[["/api/workspaces/ws_1/access", { access: "read" }]], ["Use a passkey first. Your assistant is not connected yet, but the profile access you chose is already saved."]])
+})
+
+test("a person who takes back a profile choice after a refused passkey gets what the page shows", async () => {
+  const workspaces = [{ id: "ws_1", name: "Personal", access: "off" }]
+  Object.assign(globalThis, { $fetch: async (_path: string, { body }: { body: { access: string } }) => { workspaces[0]!.access = body.access } })
+  await consent(true, "openid services:write", page => {
+    page.choices!.value = { ws_1: "publish" }
+    vue.watch(page.passkeyFirst!, text => { if (text) page.choices!.value = { ws_1: "off" } }, { flush: "sync" })
+  }, "add", workspaces).allow(2)
+  assert.equal(workspaces[0]!.access, "off")
+})
+
+test("the page that lets an assistant in says which button saves the choices", async () => {
+  const workspaces = [{ id: "ws_1", name: "Personal", access: "off" }]
+  assert.match(await consent(true, "openid", undefined, undefined, workspaces).text(), /save when you click Connect\./)
+  assert.match(await consent(false, "openid", undefined, undefined, workspaces).text(), /save when you click Allow access\./)
 })
 
 test("a write-only request cannot submit an empty scope", async () => {

@@ -14,6 +14,7 @@ const problem = ref("")
 const finished = ref<"approved" | "denied">()
 const workspaceId = ref("")
 const skillsOnly = ref(false)
+const { send, noPasskey } = useDecision()
 // The computer keeps to skills once it asked for that, whatever is approved here, so the box only shows it.
 const asked = ref(false)
 const { data: listed, error: listFailed, refresh } = await useFetch<{ workspaces: ConsentWorkspace[] }>("/api/workspaces/access")
@@ -36,7 +37,7 @@ async function approve() {
   pending.value = true
   problem.value = ""
   try {
-    await $fetch("/api/device/approve", { method: "POST", body: { userCode, workspaceId: workspaceId.value, skillsOnly: skillsOnly.value } })
+    await send("/api/device/approve", { userCode, workspaceId: workspaceId.value, skillsOnly: skillsOnly.value })
     finished.value = "approved"
   } catch (error) {
     problem.value = problemText(error)
@@ -92,7 +93,7 @@ async function deny() {
       <p v-if="problem" role="alert">{{ problem }}</p>
       <div class="flex justify-end gap-2">
         <UiButton label="Deny" variant="outline" :disabled="!mounted || pending || request !== 'ready'" @click="deny" />
-        <UiButton label="Approve" :disabled="!mounted || pending || request !== 'ready' || !workspaceId" :loading="pending" @click="approve" />
+        <UiButton :label="noPasskey && !skillsOnly ? 'Add a passkey and approve' : 'Approve'" :disabled="!mounted || pending || request !== 'ready' || !workspaceId" :loading="pending" @click="approve" />
       </div>
     </template>
     <a class="underline" href="/">Back to Everyplace</a>
