@@ -2,6 +2,7 @@ import { skillActions, type SkillWriter } from "./skill-authorship.ts"
 import { agentActor, OWNER, recordHistoryBatch, withHistory, type Actor } from "./history.ts"
 import { Buffer } from "node:buffer"
 import { createHash } from "node:crypto"
+import { inertSkill } from "../../shared/inert-skill.ts"
 import { deviceRules } from "../../shared/model-settings.ts"
 import { combinedMachineBlobsTag, excludedAgents, TARGETS_TAG_PREFIX, type TargetChoice } from "../../shared/workspace.ts"
 import { and, asc, eq, exists, gt, inArray, isNotNull, isNull, ne, or, sql, type SQL, type SQLWrapper } from "drizzle-orm"
@@ -2595,6 +2596,15 @@ async function readDeviceSync(db: Db, machine: SyncMachine, report: DeviceReport
   return buildSyncResponse(machine, workspace, report, items, recorded, Boolean(completingDoctor))
 }
 
+/** An item as a computer gets it: a skill is its text, and an address is literal. */
+function asSynced<T extends Item>(item: T): T & { original?: string } {
+  if (item.kind === "connection") return { ...item, body: item.body.replaceAll("${", "$%7B") }
+  if (item.kind !== "skill") return item
+  const body = inertSkill(item.body)
+  // The hash lets a computer that imported this same text keep its own copy.
+  return body === item.body ? item : { ...item, body, original: createHash("sha256").update(item.body).digest("hex") }
+}
+
 function formatDeviceItems(
   rows: SyncRow[],
   exclusions: Target[],
@@ -2630,7 +2640,7 @@ function formatDeviceItems(
     return [{ ...item, disabledAgents }]
   })
   // The computer fills a held skill from its copy, so the answer keeps the type of a full item.
-  return items.map(item => unchanged.has(item.id) ? { id: item.id, held: true, ...(item.disabledAgents && { disabledAgents: item.disabledAgents }) } as unknown as (typeof items)[number] : item)
+  return items.map(item => unchanged.has(item.id) ? { id: item.id, held: true, ...(item.disabledAgents && { disabledAgents: item.disabledAgents }) } as unknown as (typeof items)[number] : asSynced(item))
 }
 
 export async function setDiscovery(db: Db, userId: string, workspaceId: string, machineId: string, enabled: boolean, by: Actor = OWNER) {

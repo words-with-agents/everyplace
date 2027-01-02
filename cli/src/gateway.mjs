@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { isAbsolute, join, resolve } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { isRecord } from "./files.mjs"
-import { configStamp, configuredMcpServers, CONNECTION_WAIT_MS, createCodexMcpSession, fileStamp, isExecutorUrl, REQUEST_TIMEOUT_MS, signInStamp } from "./connections.mjs"
+import { configuredMcpServers, CONNECTION_WAIT_MS, createCodexMcpSession, fileStamp, isExecutorUrl, REQUEST_TIMEOUT_MS, signInStamp } from "./connections.mjs"
 import { codexHome, codexServers } from "./connection-commands.mjs"
 import { liveFault, missingStep, registrationKeys, setupCommand } from "./connection-state.mjs"
 import { recordRequest, requestsFile } from "./access-requests.mjs"
@@ -1120,13 +1120,12 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
       }
       const writing = name === "write"
       const initialGrants = grantsStamp
-      let calls, query, exact, stamp, signIns
-      const changed = (current = signInStamp(home)) => initialGrants !== grantsStamp || initialGrants !== stampGrants() || signIns.identity !== current.identity
+      let calls, query, exact, stamp
+      const changed = () => initialGrants !== grantsStamp || initialGrants !== stampGrants() || stamp !== signInStamp(home).identity
       const retrySearch = () => failure("The gateway grants or Codex home changed during search. Search again.")
       if (name === "search") {
         if (args.query !== undefined && typeof args.query !== "string") return invalid
-        stamp = configStamp(home)
-        signIns = signInStamp(home)
+        stamp = signInStamp(home).identity
         if (!allowed.length) return search([], args.query, steps, undefined, await setupEntries([], stamp))
         if (firstRequest) {
           firstRequest = false
@@ -1207,11 +1206,7 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
             const faults = connectorFaults(servers, aliases)
             const nextIndex = index(entries, stamp, { live: servers, faults, refused, exact, publicSearch })
             const setup = exact ? [] : await setupEntries(servers, stamp, nextIndex)
-            const finalStamp = configStamp(home)
-            const current = signInStamp(home)
-            if (changed(current)) return retrySearch()
-            // A rotated refresh token can also mean a new account on the same client. Rediscover on the next search.
-            if (signIns.grants === current.grants) nextIndex.stamp = finalStamp
+            if (changed()) return retrySearch()
             searchIndex = nextIndex
             if (exact) return search(entries, exact, steps, faults, undefined, false, refused)
             if (prepared && publicSearch) {

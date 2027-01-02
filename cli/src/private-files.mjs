@@ -3,6 +3,7 @@ import { join } from "node:path"
 import { sshRun, standardPlaces } from "fleethosts"
 import { nameKey, skillBudget } from "skillrc/io"
 import { sidecarRequirement } from "./apply.mjs"
+import { inertSkill } from "./inert-skill.mjs"
 import { hash, lexists, manifestFile, SKILL_NAME, writeFile } from "./files.mjs"
 import { pairingOrigin } from "./origin.mjs"
 import { PRIVATE_KEY, SENSITIVE_FILE } from "./redaction.mjs"
@@ -40,9 +41,9 @@ export async function sendPrivateFiles(where, config, workspace, input, output) 
   let remaining = 64 * 1024 * 1024 - 1024 // Leave room for the SSH response envelope.
   for (const { name, body, digest } of request.skills) {
     if (!SKILL_NAME.test(name) || !digest || manifest.sidecarRequirements?.[name] !== digest) continue
-    if (manifest.files["skills/" + name + "/SKILL.md"] !== body) continue
     const source = verifiedSkill(manifest, name, where.sidecars, where.store)
-    if (!source || source.files.some(([file, bytes]) => !transferable(file, bytes))) continue
+    // The request names the synced text. This computer may hold the skill as it was imported.
+    if (!source || hash(inertSkill(source.body.toString())) !== body || source.files.some(([file, bytes]) => !transferable(file, bytes))) continue
     if (source.files.reduce((sum, [, bytes]) => sum + bytes.length, 0) * 4 / 3 > remaining) continue
     const serialized = JSON.stringify({ name, body, files: source.files.map(([file, bytes, mode]) => [file, bytes.toString("base64"), mode]) })
     const size = serialized.length + 1
@@ -81,7 +82,7 @@ export async function fetchPrivateFiles(where, config, items, log, adopt) {
   for (const item of items) {
     if (item.kind !== "skill" || item.files || !SKILL_NAME.test(item.name) || !sidecarRequirement(item.source)) continue
     if (item.disabledAgents?.includes("codex") && item.disabledAgents.includes("claude")) continue
-    if (!lexists(join(where.sidecars, item.name))) missing.set(item.name, item)
+    if (!lexists(join(where.sidecars, item.name))) missing.set(item.name, { ...item, body: inertSkill(item.body) })
   }
   if (!missing.size) return
   const workspace = identity(config)

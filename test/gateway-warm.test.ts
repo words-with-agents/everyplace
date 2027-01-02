@@ -722,13 +722,12 @@ test("renewing a token can reorder saved sign-ins and scopes", t => {
     writeFileSync(join(home, ".credentials.json"), JSON.stringify(rows))
     return signInStamp(home)
   }
-  const docs = { client_id: "docs", scopes: ["read", "write"], access_token: "old" }
-  const mail = { client_id: "mail" }
+  const docs = { server_name: "docs", client_id: "docs", scopes: ["read", "write"], access_token: "old" }
+  const mail = { server_name: "mail", client_id: "mail" }
   const original = stamp({ docs, mail })
-  assert.deepEqual(stamp({ mail, docs: { ...docs, scopes: ["write", "read"], access_token: "new" } }), original)
-  const rotated = stamp({ docs: { ...docs, refresh_token: "rotated" }, mail })
-  assert.equal(rotated.identity, original.identity)
-  assert.notEqual(rotated.grants, original.grants)
+  assert.notEqual(stamp({ account: { id: "A" } }).identity, stamp({ account: { id: "other" } }).identity)
+  assert.equal(stamp({ mail, docs: { ...docs, scopes: ["write", "read"], access_token: "new" } }).identity, original.identity)
+  assert.equal(stamp({ docs: { ...docs, refresh_token: "rotated" }, mail }).identity, original.identity)
   assert.notEqual(stamp({ docs: { ...docs, account_id: "other" }, mail }).identity, original.identity)
   assert.notEqual(stamp({ docs }).identity, original.identity)
   assert.notEqual(stamp({ docs: { ...docs, scopes: ["read"] }, mail }).identity, original.identity)
