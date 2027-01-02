@@ -27,7 +27,7 @@ const MESSAGE_TYPES = new Set([USER_INPUT, PLANNER_RESPONSE, SYSTEM_MESSAGE, GEN
 const stepsWhere = (column, values) => [...values].map(value => `SELECT idx FROM steps WHERE ${column} = ${value}`)
 // Even an unrelated step stops the transcript while it is being written.
 const MESSAGE_STEPS_SQL = `${[...stepsWhere("step_type", MESSAGE_TYPES), ...stepsWhere("status", UNFINISHED)].join(" UNION ")} ORDER BY idx`
-const TAIL_STEPS_SQL = `${stepsWhere("step_type", MESSAGE_TYPES).map(steps => `${steps} AND idx <= ?1`).join(" UNION ALL ")} ORDER BY idx DESC`
+const TAIL_STEPS_SQL = `${stepsWhere("step_type", MESSAGE_TYPES).map(steps => `${steps} AND idx <= :lastIdx`).join(" UNION ALL ")} ORDER BY idx DESC`
 // Only read finished message payloads.
 const STEP_SQL = `SELECT step_type AS type, status,
   CASE WHEN status IN (${UNFINISHED_SQL}) THEN NULL ELSE step_payload END AS payload
@@ -696,7 +696,7 @@ function finishedSummary(db, stopIdx) {
 
 function readTailMessages(db, id, context, lastIdx, cap) {
   const collected = []
-  for (const row of readSteps(db, db.prepare(TAIL_STEPS_SQL).iterate(lastIdx))) {
+  for (const row of readSteps(db, db.prepare(TAIL_STEPS_SQL).iterate({ ":lastIdx": lastIdx }))) {
     const message = decodeMessage(id, context, row, row.payload ?? new Uint8Array())
     if (message) {
       collected.push(message)
