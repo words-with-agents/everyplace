@@ -32,7 +32,11 @@ async function drainEvent(event: WideEvent) {
           $process_person_profile: false, $geoip_disable: true,
         },
       }),
-    }).then(response => { if (!response.ok) throw new Error("Pageview refused") }))
+    }).then(async (response) => {
+      // An unread body keeps its connection open.
+      await response.body?.cancel().catch(() => {})
+      if (!response.ok) throw new Error("Pageview refused")
+    }))
   }
   const results = await Promise.allSettled(requests)
   if (results.some(result => result.status === "rejected")) console.warn("[everyplace] PostHog delivery failed")

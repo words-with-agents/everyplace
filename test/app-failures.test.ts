@@ -15,7 +15,6 @@ import * as skillSlug from "../shared/skill-slug.ts"
 import * as itemRules from "../shared/item-rules.ts"
 import * as readPreferences from "../shared/read-preference.ts"
 import * as claudeFallback from "../packages/teleproxy/src/claude-fallback.ts"
-import * as dropConnect from "../app/utils/drop-connect.ts"
 import * as entryRoute from "../app/utils/entry-route.ts"
 import * as linkEmbed from "../shared/link-embed.ts"
 import * as valibot from "valibot"
@@ -246,7 +245,7 @@ for (const path of ["/", "/dashboard"]) test(`a failed session check shows a ret
   const page = loaded("../../app.vue", {
     useHead() {}, useRequestURL: () => new URL("https://everyplace.test" + path), useRouter: () => ({}), useResponseHeader: () => vue.ref(), defineAsyncComponent: vue.defineAsyncComponent,
     useEveryplaceSession: async () => ({ data: vue.ref(), error: vue.ref(failure(500, "Server error")), refresh() {} }),
-  }, { "./utils/entry-route": entryRoute, "../shared/link-embed": linkEmbed, "../shared/device-pairing": devicePairing, "./utils/drop-connect": dropConnect })
+  }, { "./utils/entry-route": entryRoute, "../shared/link-embed": linkEmbed, "../shared/device-pairing": devicePairing })
   const text = await show(page, {}, { UiApp: { render(this: vue.ComponentPublicInstance) { return this.$slots.default!() } }, LazyAccountSignIn: { render: () => "Sign in" }, LazyEveryplaceLoadError: { props: ["title"], render(this: { title: string }) { return this.title } } })
   assert.equal(text.trim(), "Couldn’t check whether you’re signed in")
 })

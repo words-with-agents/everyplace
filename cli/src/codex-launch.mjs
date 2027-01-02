@@ -19,8 +19,8 @@ const loadToml = () => {
   return url ? import(url) : import("smol-toml")
 }
 const loadShadow = () => {
-  const url = resolveRewritten(() => { /* from "../../packages/ai-harnesses/src/codex-shadow.ts" */ return 0 })
-  return url ? import(url) : import("../../packages/ai-harnesses/src/codex-shadow.ts")
+  const url = resolveRewritten(() => { /* from "../../shared/codex-shadow.ts" */ return 0 })
+  return url ? import(url) : import("../../shared/codex-shadow.ts")
 }
 
 /** The Codex shadow account this computer is fixed to in `selection.json`, or nothing for Auto. */

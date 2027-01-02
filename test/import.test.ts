@@ -1,7 +1,9 @@
 import assert from "node:assert/strict"
-import { createHash } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
+import { createServer, type RequestListener } from "node:http"
 import { createRequire } from "node:module"
-import { test } from "node:test"
+import type { AddressInfo } from "node:net"
+import { test, type TestContext } from "node:test"
 import { gzipSync } from "node:zlib"
 import { createTar, parseTar } from "nanotar"
 import { importFailure, importIndex, importSkills, indexCandidates, saveSkillBatch } from "../app/utils/skill-import.ts"
@@ -84,6 +86,70 @@ test("npm imports read only the registry, and refuse a tarball elsewhere", async
   } finally {
     globalThis.fetch = real
   }
+})
+
+/** Sends npm downloads to a local server. */
+async function downloadServer(t: TestContext, answer: RequestListener) {
+  const server = createServer(answer)
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve))
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const { port } = server.address() as AddressInfo
+  const send = globalThis.fetch
+  t.mock.method(globalThis, "fetch", (url: string, init?: RequestInit) => send(`http://127.0.0.1:${port}${new URL(url).pathname}`, init))
+}
+
+const manifest = (name: string) => JSON.stringify({ dist: { tarball: `https://registry.npmjs.org/${name}/-/${name}-1.0.0.tgz` } })
+// Random text keeps the archive larger than the part that arrives.
+const largeArchive = () => gzipSync(tar({ "package/skills/cli/SKILL.md": skill("cli", randomBytes(90_000).toString("base64")) }))
+
+test("an npm download that stops answering fails as unreachable, before or inside its body", { timeout: 10_000 }, async t => {
+  const archive = largeArchive()
+  const half = archive.subarray(0, archive.byteLength / 2)
+  const timeout = AbortSignal.timeout
+  const short = t.mock.method(AbortSignal, "timeout", () => timeout.call(AbortSignal, 200))
+  await downloadServer(t, ({ url }, res) => {
+    if (url === "/silent/latest") return
+    if (url === "/half-manifest/latest") return void res.write('{"dist":')
+    if (url?.endsWith("/latest")) return void res.end(manifest(url.split("/")[1]!))
+    if (url?.startsWith("/silent-tarball/")) return
+    if (url?.startsWith("/first-byte/")) return void res.write(archive.subarray(0, 1))
+    if (url?.startsWith("/plain-tar/")) return void res.write(Buffer.from("package/"))
+    if (url?.startsWith("/dropped/")) return void res.write(half, () => res.destroy())
+    res.write(half)
+  })
+  for (const name of ["silent", "half-manifest", "silent-tarball", "first-byte", "plain-tar", "half-tarball", "dropped"])
+    await assert.rejects(importNpm({ kind: "npm", name, path: "" }), { status: 502, message: `Couldn't reach npm package ${name}. Try again in a minute.` }, name)
+  assert.deepEqual([...new Set(short.mock.calls.map(call => call.arguments[0]))], [15_000, 30_000])
+})
+
+// The timeouts stay real here, so only a cancelled body can close the connection in time.
+for (const [answered, status, message] of [[404, 404, "doesn't exist or isn't public."], [500, 502, "answered 500."], [302, 502, "answered 302."]] as const) {
+  test(`an npm download refused with ${answered} closes its connection without reading the answer`, { timeout: 5_000 }, async t => {
+    const closed = Promise.withResolvers<void>()
+    await downloadServer(t, (_req, res) => {
+      res.on("close", closed.resolve)
+      res.writeHead(answered)
+      res.write("An answer that never ends")
+    })
+    await assert.rejects(importNpm({ kind: "npm", name: "gone", path: "" }), { status, message: `npm package gone ${message}` })
+    await closed.promise
+  })
+}
+
+test("an npm download that arrives in pieces imports, and one over the limit is refused", async t => {
+  const archive = largeArchive()
+  const big = gzipSync(createTar([{ name: "package/big.bin", data: randomBytes(LIMITS.download + 1024) }]), { level: 0 })
+  await downloadServer(t, async ({ url }, res) => {
+    if (url?.endsWith("/latest")) return void res.end(manifest(url.split("/")[1]!))
+    if (url?.startsWith("/big/")) return void res.end(big)
+    for (let at = 0; at < archive.byteLength; at += 40_000) {
+      res.write(archive.subarray(at, at + 40_000))
+      await new Promise(resolve => setTimeout(resolve, 5))
+    }
+    res.end()
+  })
+  assert.deepEqual((await importNpm({ kind: "npm", name: "slow", path: "" })).map(s => s.source), ["npm:slow/skills/cli"])
+  await assert.rejects(importNpm({ kind: "npm", name: "big", path: "" }), { status: 413, message: /^npm package big is larger than 16 MB/ })
 })
 
 test("GitHub imports read one codeload tarball and narrow to the path", async () => {

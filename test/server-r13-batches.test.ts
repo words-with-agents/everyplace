@@ -8,7 +8,7 @@ import * as v from "valibot"
 import { apikey, user } from "../server/databases/default/auth.ts"
 import { everyplaceMachines, skillExclusions, teleproxyActions, teleproxyReaders, webhookDeliveries, webhooks } from "../server/databases/default/everyplace.ts"
 import { history } from "../server/databases/default/history.ts"
-import { saveActions } from "../server/utils/actions.ts"
+import { saveActionsFromToken } from "../server/utils/actions.ts"
 import { setAgentAccess } from "../server/utils/agent-library.ts"
 import { agentMcp } from "../server/utils/agent-mcp.ts"
 import { claudeFallback, deviceClaudeFallback } from "../server/utils/claude-fallback.ts"
@@ -30,15 +30,15 @@ import {
   unpairMachineFromToken,
   type Db,
 } from "../server/utils/everyplace.ts"
-import { saveLimitations } from "../server/utils/limitations.ts"
+import { saveLimitationsFromToken } from "../server/utils/limitations.ts"
 import { createTask, deleteTask, listTasks, runTask, TaskBody, TaskUpdate, updateTask } from "../server/utils/tasks.ts"
 import { changeActionsAccess } from "../server/utils/teleproxy-actions.ts"
 import { proxyEndpoint } from "../server/utils/teleproxy-endpoint.ts"
 import { manageReader } from "../server/utils/teleproxy-reader.ts"
-import { saveUsage, setAgentUsageAccess } from "../server/utils/usage.ts"
+import { saveUsageFromToken, setAgentUsageAccess } from "../server/utils/usage.ts"
 import { createWebhook, deleteWebhook, rotateWebhookToken, setWebhookEnabled, WebhookBody } from "../server/utils/webhooks.ts"
-import { saveWorkflows } from "../server/utils/workflows.ts"
-import { pairComputer, testDb } from "./helpers.ts"
+import { saveWorkflowsFromToken } from "../server/utils/workflows.ts"
+import { pairComputer, testDb, byId } from "./helpers.ts"
 
 function createD1Tracker() {
   const authDb = testDb()
@@ -130,12 +130,12 @@ test("7 MCP read tools take 1 D1 trip when id is provided and preserve exact acc
   const { machineId } = await pairComputer(authDb, "owner", ws.id, "Laptop")
   const now = Date.now()
   const day = new Date(now).toISOString().slice(0, 10)
-  await saveUsage(d1, machineId, { day, updatedAt: now, rows: [] }, now)
-  await saveActions(d1, machineId, {
+  await saveUsageFromToken(d1, byId(machineId), { day, updatedAt: now, rows: [] }, now)
+  await saveActionsFromToken(d1, byId(machineId), {
     epoch: 0,
     actions: [{ id: "00000000-0000-4000-8000-000000000001", at: now, kind: "revive", actor: "recovery", subjectKind: "thread", subject: "0".repeat(64), outcome: "ok" }],
   }, now)
-  await saveWorkflows(d1, machineId, {
+  await saveWorkflowsFromToken(d1, byId(machineId), {
     day,
     updatedAt: now,
     workflows: {
@@ -147,7 +147,7 @@ test("7 MCP read tools take 1 D1 trip when id is provided and preserve exact acc
       }],
     },
   }, now)
-  await saveLimitations(d1, machineId, {
+  await saveLimitationsFromToken(d1, byId(machineId), {
     day,
     updatedAt: now,
     limitations: { version: 1, rows: [{ server: "docs", tool: "read", feedback_type: "issue", reports: 1, completed: 1, blocked: 0 }] },

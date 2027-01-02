@@ -9,11 +9,11 @@ import { history } from "../server/databases/default/history.ts"
 import { agentLibrary, setAgentAccess } from "../server/utils/agent-library.ts"
 import { agentMcp } from "../server/utils/agent-mcp.ts"
 import { createWorkspace, getWorkspace, machineFromToken, saveItem, type Db } from "../server/utils/everyplace.ts"
-import { deviceLimitationsResponse, fleetCounts, fleetLimitationsResponse, saveLimitations, workspaceLimitations } from "../server/utils/limitations.ts"
+import { deviceLimitationsResponse, fleetCounts, fleetLimitationsResponse, saveLimitationsFromToken, workspaceLimitations } from "../server/utils/limitations.ts"
 import { skillLibrary } from "../server/utils/skill-library.ts"
 import { scanModelSummary, scanPluginSummary, scanSkillSummary, setAgentUsageAccess, workspaceUsageResponse } from "../server/utils/usage.ts"
 import { limitationReport } from "../cli/src/usage/limitations.mjs"
-import { pairComputer, testDb } from "./helpers.ts"
+import { pairComputer, testDb, byId } from "./helpers.ts"
 
 function getSqlText(item: unknown): string | undefined {
   if (!item || typeof item !== "object" || !("toSQL" in item) || typeof item.toSQL !== "function") return undefined
@@ -330,7 +330,7 @@ test("limitations raw-string pre-filter: skips JSON.parse on non-matching/empty 
   assert.equal(wsLim.rows[0].reports, 7)
 
   // Ensure saveLimitations still works end-to-end with raw TEXT readback
-  await saveLimitations(d1, laptop.machineId, {
+  await saveLimitationsFromToken(d1, byId(laptop.machineId), {
     day: "2026-12-17",
     updatedAt: now,
     limitations: { version: 1, rows: [{ server: "drop", tool: "publish", feedback_type: "issue", reports: 1, completed: 1, blocked: 0 }] },

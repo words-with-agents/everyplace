@@ -8,9 +8,9 @@ import { initializeWorkspaces, machineFromToken, removeMachine, type Db } from "
 import { UsageBody, UsageRouteQuery } from "../server/utils/everyplace-schemas.ts"
 import { scrubEvent } from "../server/utils/telemetry.ts"
 import { agentLibrary, setAgentAccess } from "../server/utils/agent-library.ts"
-import { saveUsage, scanModelSummary, scanPluginSummary, scanSkillSummary, setAgentUsageAccess, usagePage, workspaceUsage, workspaceUsageResponse } from "../server/utils/usage.ts"
+import { saveUsageFromToken, scanModelSummary, scanPluginSummary, scanSkillSummary, setAgentUsageAccess, usagePage, workspaceUsage, workspaceUsageResponse } from "../server/utils/usage.ts"
 import { expandUsageSnapshots, summarize, type SkillUsageSummary, type ModelUsageSummary, type PluginUsageSummary, type UsageSnapshot } from "../shared/usage-view.ts"
-import { privateWorkspaces, testDb, pairComputer } from "./helpers.ts"
+import { privateWorkspaces, testDb, pairComputer, byId } from "./helpers.ts"
 
 const now = Date.parse("2026-12-12T12:00:00Z")
 const tool = { kind: "tool", name: "Bash", server: "", calls: 4, errors: 1, timed: 3, durationMs: 900 } as const
@@ -66,11 +66,11 @@ test("a retry or stale snapshot changes nothing and a newer one replaces the who
   const db = testDb()
   const [ws] = await initializeWorkspaces(db, "owner")
   const machine = await pair(db, "owner", ws!.id, "Laptop")
-  assert.deepEqual(await saveUsage(db, machine.id, day([tool], now - 1000), now), { stored: true })
-  assert.deepEqual(await saveUsage(db, machine.id, day([tool], now - 1000), now), { stored: false })
-  assert.deepEqual(await saveUsage(db, machine.id, day([{ ...tool, calls: 99 }], now - 2000), now), { stored: false })
+  assert.deepEqual(await saveUsageFromToken(db, byId(machine.id), day([tool], now - 1000), now), { stored: true })
+  assert.deepEqual(await saveUsageFromToken(db, byId(machine.id), day([tool], now - 1000), now), { stored: false })
+  assert.deepEqual(await saveUsageFromToken(db, byId(machine.id), day([{ ...tool, calls: 99 }], now - 2000), now), { stored: false })
   assert.equal((await workspaceUsage(db, "owner", ws!.id, now)).rows[0]!.calls, 4)
-  assert.deepEqual(await saveUsage(db, machine.id, day([mcp], now), now), { stored: true })
+  assert.deepEqual(await saveUsageFromToken(db, byId(machine.id), day([mcp], now), now), { stored: true })
   assert.deepEqual((await workspaceUsage(db, "owner", ws!.id, now)).rows, [{ ...mcp, day: "2026-12-12", machineId: machine.id }])
   assert.equal((await workspaceUsage(db, "owner", ws!.id, now, 7)).rows.length, 1)
 })
@@ -80,9 +80,9 @@ test("only the last 90 UTC days are accepted, shown in Usage and kept", async ()
   const [ws] = await initializeWorkspaces(db, "owner")
   const machine = await pair(db, "owner", ws!.id, "Laptop")
   const first = Date.parse("2026-09-14")
-  await saveUsage(db, machine.id, day([tool], first, "2026-09-14"), now)
+  await saveUsageFromToken(db, byId(machine.id), day([tool], first, "2026-09-14"), now)
   for (const body of [day([tool], first - 1, "2026-09-13"), day([tool], now, "2026-12-13"), day([tool], now + 10 * 60_000), day([tool], first)]) {
-    await assert.rejects(saveUsage(db, machine.id, body, now), { status: 422 })
+    await assert.rejects(saveUsageFromToken(db, byId(machine.id), body, now), { status: 422 })
   }
   assert.deepEqual((await workspaceUsage(db, "owner", ws!.id, now)).rows.map(r => r.day), ["2026-09-14"])
   assert.deepEqual((await workspaceUsage(db, "owner", ws!.id, now, 7)).rows, [])
@@ -93,7 +93,7 @@ test("only the last 90 UTC days are accepted, shown in Usage and kept", async ()
   const later = now + 86_400_000
   assert.deepEqual((await workspaceUsage(db, "owner", ws!.id, later)).rows, [])
   const other = await pair(db, "owner", ws!.id, "Office")
-  await saveUsage(db, other.id, day([tool], later, "2026-12-13"), later)
+  await saveUsageFromToken(db, byId(other.id), day([tool], later, "2026-12-13"), later)
   assert.deepEqual((await db.select({ day: everyplaceUsage.day }).from(everyplaceUsage)).map(r => r.day), ["2026-12-13"])
 })
 
@@ -105,7 +105,7 @@ test("usage stays with its own user, workspace and computer, and leaves with the
   const office = await pair(db, "owner", ws!.id, "Office")
   const elsewhere = await pair(db, "owner", work!.id, "Work")
   const theirs = await pair(db, "stranger", strangerWs!.id, "Theirs")
-  for (const m of [laptop, office, elsewhere, theirs]) await saveUsage(db, m.id, day([{ ...tool, calls: m.name.length }]), now)
+  for (const m of [laptop, office, elsewhere, theirs]) await saveUsageFromToken(db, byId(m.id), day([{ ...tool, calls: m.name.length }]), now)
 
   // The same day from two computers is two snapshots, not one overwritten by the other.
   const mine = (await workspaceUsage(db, "owner", ws!.id, now)).rows
@@ -143,8 +143,8 @@ test("Console and OAuth page through shared summaries under their own permission
   const [ws] = await initializeWorkspaces(db, "owner")
   const id = ws!.id
   const machine = await pair(db, "owner", id, "Studio")
-  await saveUsage(db, machine.id, day([tool], now, "2026-12-11"), now)
-  await saveUsage(db, machine.id, day([mcp]), now)
+  await saveUsageFromToken(db, byId(machine.id), day([tool], now, "2026-12-11"), now)
+  await saveUsageFromToken(db, byId(machine.id), day([mcp]), now)
   await assert.rejects(usagePage(db, "owner", { id }, "oauth", now), { status: 404 })
   const first = await usagePage(db, "owner", { id }, "console", now)
   assert.equal(first.nextPage, 2)
@@ -195,7 +195,7 @@ test("usage summaries and snapshots match full-row aggregation across empty, mod
     kind: "model", source: "claude", name: "claude-sonnet-4-5", server: "", calls: 10, errors: 0, timed: 0, durationMs: 0,
     tokens: { input: 100, cacheRead: 200, cacheWrite: 50, output: 30 },
   } as const
-  await saveUsage(db, laptop.id, day([model], now - 2000, "2026-12-12"), now)
+  await saveUsageFromToken(db, byId(laptop.id), day([model], now - 2000, "2026-12-12"), now)
   const modelOnlyFull = await workspaceUsage(db, "owner", id, now)
   const modelOnlyClient = summarize(modelOnlyFull.rows, { range: 30, now, skillNames: ["review", "notes"] })
   const modelOnlySummary = await workspaceUsageResponse(db, "owner", id, { summary: "skills", days: 30 }, null, now)
@@ -211,9 +211,9 @@ test("usage summaries and snapshots match full-row aggregation across empty, mod
   const modelOld = { ...model, name: "gpt-5.3-codex", source: "codex" as const }
   const mcpGithub = { kind: "mcp", name: "issues", server: "github", calls: 5, errors: 2, timed: 5, durationMs: 500 } as const
 
-  await saveUsage(db, laptop.id, day([model, skillReview, mcp], now - 1000, "2026-12-12"), now)
-  await saveUsage(db, laptop.id, day([skillReview, skillNotes, modelOld], Date.parse("2026-10-01T12:00:00Z"), "2026-10-01"), now)
-  await saveUsage(db, office.id, day([skillReview, tool, mcp, mcpGithub], now - 500, "2026-12-11"), now)
+  await saveUsageFromToken(db, byId(laptop.id), day([model, skillReview, mcp], now - 1000, "2026-12-12"), now)
+  await saveUsageFromToken(db, byId(laptop.id), day([skillReview, skillNotes, modelOld], Date.parse("2026-10-01T12:00:00Z"), "2026-10-01"), now)
+  await saveUsageFromToken(db, byId(office.id), day([skillReview, tool, mcp, mcpGithub], now - 500, "2026-12-11"), now)
 
   const full = await workspaceUsage(db, "owner", id, now)
 
@@ -275,7 +275,7 @@ test("usage summaries and snapshots match full-row aggregation across empty, mod
   await assert.rejects(workspaceUsageResponse(db, "stranger", id, {}, full1.etag, now), { status: 404 })
 
   // Updating an older day whose updatedAt is BELOW the workspace MAX(updated_at) STILL invalidates ETag!
-  await saveUsage(db, laptop.id, day([skillReview, skillNotes, modelOld], Date.parse("2026-10-01T13:00:00Z"), "2026-10-01"), now)
+  await saveUsageFromToken(db, byId(laptop.id), day([skillReview, skillNotes, modelOld], Date.parse("2026-10-01T13:00:00Z"), "2026-10-01"), now)
   const afterOlderUpdate = await workspaceUsageResponse(db, "owner", id, {}, full1.etag, now)
   assert.equal(afterOlderUpdate.status, 200)
   assert.notEqual(afterOlderUpdate.etag, full1.etag)
@@ -298,7 +298,7 @@ test("usagePage preserves exact (day, machineId) pagination order across multipl
   const days = ["2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-12"]
   for (const [mi, m] of [m1, m2].entries()) {
     for (const [di, d] of days.entries()) {
-      await saveUsage(db, m.id, day([{ ...tool, calls: mi * 10 + di + 1 }], now, d), now)
+      await saveUsageFromToken(db, byId(m.id), day([{ ...tool, calls: mi * 10 + di + 1 }], now, d), now)
     }
   }
   const orderedMachines = [m1.id, m2.id].sort()

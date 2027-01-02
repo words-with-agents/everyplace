@@ -67,8 +67,11 @@ const TOKENS = ["input", "cache_read", "cache_write", "output"]
 
 const dbPath = (data) => join(data, "usage", "usage.db")
 
+// Version 1 could leave later days unattributed when a project arrived out of order.
+const DAILY_CACHE_VERSION = "2"
+
 export function isDailyCacheOk(db) {
-  return db.prepare("SELECT value FROM meta WHERE key = 'daily_cache_ok'").get()?.value === "1"
+  return db.prepare("SELECT value FROM meta WHERE key = 'daily_cache_ok'").get()?.value === DAILY_CACHE_VERSION
 }
 
 export function dailyCacheReady(db) {
@@ -82,7 +85,7 @@ export function clearDailyCacheOk(db) {
 }
 
 export function setDailyCacheOk(db) {
-  db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('daily_cache_ok', '1')").run()
+  db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('daily_cache_ok', ?)").run(DAILY_CACHE_VERSION)
 }
 
 export function open(data, { create = true } = {}) {

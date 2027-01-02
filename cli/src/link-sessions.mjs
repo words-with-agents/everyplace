@@ -8,7 +8,7 @@ import { locations } from "./agent-files.mjs"
 import { absent, antigravitySource, antigravitySummaries, readAntigravityHead } from "./antigravity-sessions.mjs"
 import { mapConcurrent } from "./map-concurrent.mjs"
 import { t3Threads } from "./t3-threads.mjs"
-import { claudePool } from "./files.mjs"
+import { claudePool, ownPrefix } from "./files.mjs"
 
 // The agent sessions on this computer as `everyplace link serve` shows them to paired devices.
 
@@ -30,7 +30,7 @@ const LEGACY_SESSION = /^\s*\{\s*"session"\s*:\s*(\{[^{}]*\})/u
 const TAIL_CHUNK_START = 256 * 1024
 const TAIL_CHUNK_MAX = 4 * 1024 * 1024
 const NEWLINE = 10
-const cut = (text, max) => (text.length > max ? text.slice(0, max - 1) + "…" : text)
+const cut = (text, max) => (text.length > max ? ownPrefix(text, max - 1) + "…" : text)
 const safeId = id => typeof id === "string" && id.length > 0 && !id.includes("/") && !id.includes("\\") && id !== "." && id !== ".."
 
 const lineSources = new Map()
@@ -1086,8 +1086,11 @@ const IO_CONCURRENCY = 12
 /** A source over one session file's folder, so finding the session does not walk every account. An Antigravity conversation reads only its own file already. */
 const near = (tool, file) => tool === "antigravity" ? antigravitySource(dirname(dirname(file.path))) : createSource(tool, { paths: [dirname(file.path)] })
 
-/** The title and folder a listing shows, from the library's summary of the session's first messages. */
-const summary = session => ({ title: session.title ?? session.snippet ?? null, folder: session.cwd ?? null })
+/**
+ * The title and folder a listing shows, from the library's summary of the session's first messages.
+ * Cloned because the library's title can be a slice that keeps the whole first prompt in memory.
+ */
+const summary = session => structuredClone({ title: session.title ?? session.snippet ?? null, folder: session.cwd ?? null })
 
 /** Session files, not the subagent transcripts Claude Code keeps beside them. */
 const sessionFile = file => basename(file.path).includes(file.sessionId) && basename(dirname(file.path)) !== "subagents"

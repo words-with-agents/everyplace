@@ -48,6 +48,15 @@ export function manifestFile(store) {
   return join(store, ".everyplace-manifest.json")
 }
 
+/**
+ * The first `max` characters of a text, as a string of their own. V8 keeps the whole text alive while
+ * a slice of it is in use. Unlike a UTF-8 round trip, a UTF-16 copy preserves a surrogate pair cut in half.
+ */
+export function ownPrefix(text, max) {
+  if (text.length <= max) return text
+  return Buffer.from(text.slice(0, max), "utf16le").toString("utf16le")
+}
+
 export const hash = (text) => createHash("sha256").update(text).digest("hex")
 export const pairingKey = config => hash(JSON.stringify([config.server, config.workspaceId, config.machineId, config.token]))
 export const workflowFolder = (where, config) => join(where.data, "workflows", config ? pairingKey(config) : "local")

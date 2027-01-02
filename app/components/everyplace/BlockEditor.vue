@@ -1,12 +1,22 @@
 <script setup lang="ts">
-const MarkdownEditor = defineAsyncComponent(() => import("vite-hub/ui/markdown-editor").then(m => m.MarkdownEditor))
+const emit = defineEmits<{ ready: [], unavailable: [] }>()
+const MarkdownEditor = defineAsyncComponent({
+  loader: () => import("vite-hub/ui/markdown-editor").then(m => m.MarkdownEditor),
+  errorComponent: {
+    mounted() { emit("unavailable") },
+    render: () => null,
+  },
+})
 const content = defineModel<string>({ required: true })
 </script>
 
 <template>
   <p role="status" class="everyplace-editor-note hidden text-sm text-warning">This editor can't save some of this text without changing it. Use Markdown to edit.</p>
   <ClientOnly>
-    <MarkdownEditor v-model="content" class="everyplace-editor min-h-72 py-2 pr-2 pl-6" />
+    <MarkdownEditor v-model="content" class="everyplace-editor min-h-72 py-2 pr-2 pl-6">
+      <!-- The slot mounts alongside EditorView, after the editor instance exists. -->
+      <span hidden @vue:mounted="emit('ready')" />
+    </MarkdownEditor>
     <template #fallback><p role="status" class="text-sm text-muted">Opening editor…</p></template>
   </ClientOnly>
 </template>

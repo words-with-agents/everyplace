@@ -11,10 +11,8 @@ import { webhookDeliveries, webhooks } from "../server/databases/default/everypl
 import { deviceSync, machineFromToken } from "../server/utils/everyplace.ts"
 import { sha256 } from "../server/utils/tokens.ts"
 import { createTask, deleteTask, listTasks, runTask, TaskBody, TaskUpdate, updateTask } from "../server/utils/tasks.ts"
-import {
-  claimDeliveries, createWebhook, deleteWebhook, listWebhooks, receiveWebhook, reportDelivery, setWebhookEnabled, WebhookBody,
-} from "../server/utils/webhooks.ts"
-import { privateWorkspaces, testDb, pairComputer } from "./helpers.ts"
+import { claimDeliveriesFromToken, createWebhook, deleteWebhook, listWebhooks, receiveWebhook, reportDeliveryFromToken, setWebhookEnabled, WebhookBody } from "../server/utils/webhooks.ts"
+import { privateWorkspaces, testDb, pairComputer, byId } from "./helpers.ts"
 import { component } from "./vue-sfc.ts"
 
 const at = (iso: string) => Date.parse(iso)
@@ -86,7 +84,7 @@ async function setup(logger?: Parameters<typeof testDb>[0]) {
   const runRows = (taskId: string) => db.select().from(webhookDeliveries).where(eq(webhookDeliveries.webhookId, taskId))
   const next = async (taskId: string) => (await db.select({ next: webhooks.nextRunAt }).from(webhooks).where(eq(webhooks.id, taskId)))[0]!.next
   /** A computer that takes runs asks for work. That is what queues a due run. */
-  const take = (machine: typeof laptop, now: number) => claimDeliveries(db, machine, runners, now)
+  const take = (machine: typeof laptop, now: number) => claimDeliveriesFromToken(db, byId(machine), runners, now)
   return { db, ws: ws!, pair, laptop, create, update, runRows, next, take }
 }
 
@@ -103,7 +101,7 @@ test("an edit after eligibility leaves the slot due for a capable computer", asy
   })
   const task = await create()
   edit = () => db.update(webhooks).set({ worktreeBase: "main" }).where(eq(webhooks.id, task.id)).run()
-  await claimDeliveries(db, laptop, { t3: false, claude: true, codex: false }, SLOT)
+  await claimDeliveriesFromToken(db, byId(laptop), { t3: false, claude: true, codex: false }, SLOT)
   assert.equal(edit, undefined)
   assert.equal((await runRows(task.id)).length, 0)
   assert.equal(await next(task.id), SLOT)
@@ -213,16 +211,16 @@ test("a computer claims and reports a scheduled run like any delivery", async ()
   // The sync poll says something is waiting and queues nothing: a computer that takes no runs must not use up the slot.
   assert.equal((await deviceSync(db, laptop, { since: -1, applied: -1 })).hooks, true)
   // Nor does a computer without a runner for this provider.
-  assert.deepEqual((await claimDeliveries(db, laptop, { t3: false, claude: false, codex: true })).deliveries, [])
+  assert.deepEqual((await claimDeliveriesFromToken(db, byId(laptop), { t3: false, claude: false, codex: true })).deliveries, [])
   assert.deepEqual([(await runRows(task.id)).length, await next(task.id)], [0, slot])
-  const { deliveries: [claimed, ...rest] } = await claimDeliveries(db, laptop, runners)
+  const { deliveries: [claimed, ...rest] } = await claimDeliveriesFromToken(db, byId(laptop), runners)
   assert.equal(rest.length, 0)
   assert.deepEqual(claimed, {
     ...claimed, webhook: { id: task.id, name: "Morning review" }, task: true, payload: "", prompt: "Review open pull requests.",
     provider: "claudeAgent", options: { effort: "high" },
   })
-  assert.deepEqual(await reportDelivery(db, laptop, { action: "report", id: claimed!.id, status: "started", runner: "t3", sessionId: "thread-1" }), { recorded: true })
-  assert.deepEqual(await reportDelivery(db, laptop, { action: "report", id: claimed!.id, status: "finished" }), { recorded: true })
+  assert.deepEqual(await reportDeliveryFromToken(db, byId(laptop), { action: "report", id: claimed!.id, status: "started", runner: "t3", sessionId: "thread-1" }), { recorded: true })
+  assert.deepEqual(await reportDeliveryFromToken(db, byId(laptop), { action: "report", id: claimed!.id, status: "finished" }), { recorded: true })
 
   const [listed] = (await listTasks(db, "owner", ws.id)).tasks
   assert.ok(listed!.nextRunAt! > Date.now())

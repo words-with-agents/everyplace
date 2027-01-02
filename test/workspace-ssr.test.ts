@@ -27,6 +27,7 @@ async function page(path: string, items: Item[], apps: { slug: string, accounts:
   const route = { path, query: {} }
   const globals = {
     defineAsyncComponent: vue.defineAsyncComponent, nextTick: vue.nextTick, onBeforeUnmount: vue.onBeforeUnmount, onScopeDispose: vue.onScopeDispose, shallowRef: vue.shallowRef,
+    useNuxtApp: () => ({}),
     useRoute: () => route,
     useRouter: () => ({ replace() {}, resolve: (to: { path: string }) => ({ href: to.path }) }),
     useRequestFetch: () => () => assert.fail("the page already has its data"),

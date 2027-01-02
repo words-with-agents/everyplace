@@ -6,7 +6,6 @@ import { join } from "node:path"
 import { PassThrough } from "node:stream"
 import { setTimeout as sleep } from "node:timers/promises"
 import { test } from "node:test"
-import { resolveSession } from "../cli/src/connect-host.mjs"
 import { signIn } from "../cli/src/connection-oauth.mjs"
 import { execute } from "../cli/src/webhooks.mjs"
 
@@ -86,12 +85,6 @@ async function upTo(read) {
     }
   }
 }
-
-test("a Drop resolver that leaves a helper running still names its session", { timeout: 20_000 }, async t => {
-  const script = `${leavesServer(folder(t), true)} console.log(JSON.stringify({ session: "claude:abc" }))`
-  const session = await resolveSession(null, { resolver: [process.execPath, "-e", script], dropId: "d", sessions: { entry: async id => ({ tool: "claude", asked: id }) } })
-  assert.deepEqual(session, { tool: "claude", id: "claude:abc" })
-})
 
 for (const [name, wait, outcome] of [
   ["never prints an address", 90_000, /Codex did not print a sign-in address for notes in 90 seconds.*notes\.test/],

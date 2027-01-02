@@ -9,7 +9,7 @@ import { activitySessions, closeUsagePool, collect, localUsage, recent, sharedSu
 // @ts-expect-error plain JavaScript package
 import { claudeLine, codexLine, codexOutput, label } from "../cli/src/usage/parse.mjs"
 // @ts-expect-error plain JavaScript package
-import { dailyCacheReady, dailyModelCostsQuery, dailySummaryQuery, dailyTokensQuery, groupedModelCostsQuery, hasher, open as openUsage, skillSamplesQuery, summaryQuery, tokensQuery } from "../cli/src/usage/store.mjs"
+import { dailyCacheReady, dailyModelCostsQuery, dailySummaryQuery, dailyTokensQuery, groupedModelCostsQuery, hasher, open as openUsage, rebuildDailyCacheInTx, skillSamplesQuery, summaryQuery, tokensQuery } from "../cli/src/usage/store.mjs"
 // @ts-expect-error plain JavaScript package
 import { aggregateUsage } from "../cli/src/usage/model-library.mjs"
 // @ts-expect-error plain JavaScript package
@@ -837,9 +837,10 @@ test("daily_summary and daily_tokens match raw events across ranges, mutations, 
   await collect({ home, data, now: NOW })
   assertParity("after-day-move")
 
-  // External INSERT, UPDATE, and DELETE on events each invalidate daily_cache_ok via trigger,
+  // Legacy cache versions and external event mutations invalidate the daily cache,
   // read-only queries seamlessly fall back to raw events, and next write-open rebuilds.
   for (const [op, mutation] of [
+    ["legacy-attribution", "DELETE FROM daily_summary; UPDATE meta SET value = '1' WHERE key = 'daily_cache_ok'"],
     ["insert-null-server-and-null-tokens", `
       INSERT INTO events (id, source, kind, name, server, ts, end_ts, duration_ms, error)
         VALUES ('ext-tool', 'proxy', 'tool', 'Instant', NULL, ${d2 + 3000}, ${d2 + 3500}, NULL, 1);
@@ -851,7 +852,7 @@ test("daily_summary and daily_tokens match raw events across ranges, mutations, 
   ] as const) {
     const ext = new DatabaseSync(dbPath)
     ext.exec(mutation)
-    assert.equal(dailyCacheReady(ext), false, `trigger must clear daily_cache_ok on ${op}`)
+    assert.equal(dailyCacheReady(ext), false, `cache must be invalid on ${op}`)
     ext.close()
     assertParity(`external-${op}-readonly-fallback`)
     // Next write-mode open rebuilds and re-enables the cache.
@@ -1579,7 +1580,7 @@ test("usageCosts matches raw events across all groupBy modes, mutations, trigger
   for (const [labelTag, sqlText] of mutations) {
     const ext = new DatabaseSync(dbPath)
     ext.exec(sqlText)
-    assert.equal(dailyCacheReady(ext), false, `trigger must clear daily_cache_ok on ${labelTag}`)
+    assert.equal(dailyCacheReady(ext), false, `cache must be invalid on ${labelTag}`)
     ext.close()
     await checkAllModes(`readonly-fallback-${labelTag}`, true)
     openUsage(data).close()
@@ -1673,6 +1674,118 @@ test("usageCosts matches raw events across all groupBy modes, mutations, trigger
   } finally {
     afterPrune.close()
   }
+})
+
+// Collects a session step by step and compares the daily tables with a full rebuild after each one.
+async function projectSession(t: TestContext) {
+  const { DatabaseSync } = await import("node:sqlite")
+  const { home, data } = setup(t)
+  t.after(() => closeUsagePool())
+  const DAY = 86_400_000
+  const today = Math.floor(NOW / DAY) * DAY
+  const projects = join(home, ".claude", "projects")
+  mkdirSync(projects, { recursive: true })
+  for (const name of ["alpha", "beta"]) mkdirSync(join(home, name, ".git"), { recursive: true })
+  const date = (daysAgo: number) => new Date(today - daysAgo * DAY).toISOString().slice(0, 10)
+  let calls = 0
+  const add = (file: string, daysAgo: number, { project, tool = false, count = 1 }: { project?: string, tool?: boolean, count?: number } = {}) => {
+    const lines = Array.from({ length: count }, () => {
+      const n = ++calls
+      return {
+        type: "assistant", sessionId: "s-long", ...(project && { cwd: join(home, project) }),
+        timestamp: new Date(today - daysAgo * DAY + n).toISOString(),
+        message: {
+          id: `m${n}`, model: "claude-haiku-4-5", usage: { input_tokens: 100 + n, output_tokens: n },
+          content: tool ? [{ type: "tool_use", id: `t${n}`, name: "Read" }] : [],
+        },
+      }
+    })
+    appendFileSync(join(projects, `${file}.jsonl`), jsonl(lines))
+  }
+  const tables = ["daily_summary", "daily_tokens", "daily_model_costs"]
+  const read = (db: any) => tables.map(table => db.prepare(`SELECT * FROM ${table} ORDER BY 1, 2, 3, 4`).all())
+  /** Returns how often the collection rebuilt every day, and the calls per day and project. */
+  const check = async () => {
+    const exec = t.mock.method(DatabaseSync.prototype, "exec")
+    await collect({ home, data, now: NOW })
+    const rebuilds = exec.mock.calls.filter(call => call.arguments[0].startsWith("DELETE FROM daily_summary")).length
+    exec.mock.restore()
+    const db = new DatabaseSync(join(data, "usage", "usage.db"))
+    try {
+      assert.equal(dailyCacheReady(db), true)
+      const actual = read(db)
+      // Rolled back, so the next collection still starts from the tables this one wrote.
+      db.exec("BEGIN IMMEDIATE")
+      rebuildDailyCacheInTx(db)
+      assert.deepEqual(actual, read(db))
+      db.exec("ROLLBACK")
+      const days = Object.fromEntries(actual[2].map((row: any) => [`${row.day} ${row.project}`, row.calls]))
+      return { rebuilds, days }
+    } finally {
+      db.close()
+    }
+  }
+  return { add, check, date }
+}
+
+test("appending to a 30-day session with a known project refreshes only the changed days", async t => {
+  const { add, check, date } = await projectSession(t)
+  for (const daysAgo of [30, 12, 1]) add("a", daysAgo, { project: "alpha", tool: true })
+  await check()
+
+  add("a", 0, { project: "alpha", tool: true })
+  const appended = await check()
+  assert.equal(appended.rebuilds, 0)
+  assert.deepEqual(appended.days, { [`${date(30)} alpha`]: 1, [`${date(12)} alpha`]: 1, [`${date(1)} alpha`]: 1, [`${date(0)} alpha`]: 1 })
+
+  // An earlier start moves the session's own row to another day, and 600 lines take several batches.
+  add("b", 40, { project: "alpha", tool: true, count: 600 })
+  const earlier = await check()
+  assert.equal(earlier.rebuilds, 0)
+  assert.equal(earlier.days[`${date(40)} alpha`], 600)
+})
+
+test("a project found late reaches the session's later days", async t => {
+  for (const tool of [false, true]) {
+    const { add, check, date } = await projectSession(t)
+    add("a", 3, { tool })
+    await check()
+    add("b", 1, { tool })
+    await check()
+    add("c", 2, { project: "alpha", tool })
+    const { days, rebuilds } = await check()
+    assert.equal(rebuilds, 0)
+    assert.deepEqual(days, { [`${date(3)} alpha`]: 1, [`${date(2)} alpha`]: 1, [`${date(1)} alpha`]: 1 })
+  }
+})
+
+test("the first project of a session longer than 14 days reaches all its days", async t => {
+  // The line with the project is the last, the first, or between the two stored ones.
+  for (const daysAgo of [0, 40, 15]) {
+    const { add, check, date } = await projectSession(t)
+    add("a", 30)
+    add("a", 1)
+    await check()
+    add("b", daysAgo, { project: "alpha", count: 300 })
+    const { days } = await check()
+    assert.deepEqual(days, { [`${date(30)} alpha`]: 1, [`${date(1)} alpha`]: 1, [`${date(daysAgo)} alpha`]: 300 })
+  }
+
+  const { add, check, date } = await projectSession(t)
+  add("other", 0)
+  await check()
+  for (const daysAgo of [30, 1]) add("new", daysAgo, { project: "alpha" })
+  assert.equal((await check()).days[`${date(30)} alpha`], 1)
+})
+
+test("a session keeps its first project when another one arrives", async t => {
+  const { add, check, date } = await projectSession(t)
+  for (const daysAgo of [30, 2]) add("a", daysAgo, { project: "alpha" })
+  await check()
+  for (const daysAgo of [20, 0]) add("b", daysAgo, { project: "beta" })
+  const { rebuilds, days } = await check()
+  assert.equal(rebuilds, 0)
+  assert.deepEqual(days, { [`${date(30)} alpha`]: 1, [`${date(20)} alpha`]: 1, [`${date(2)} alpha`]: 1, [`${date(0)} alpha`]: 1 })
 })
 
 test("skillSamplesQuery matches window-function reference on wrapper invocation_ids, ties, MCP labels, and narrowed ranges", async t => {

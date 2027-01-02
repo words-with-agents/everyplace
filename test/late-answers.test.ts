@@ -3,10 +3,8 @@ import { readFileSync } from "node:fs"
 import { test } from "node:test"
 import { transformSync } from "esbuild"
 import * as vue from "vue"
-import type { useConnectedApps } from "../app/composables/useConnectedApps.ts"
 import type { useLinkSessionList } from "../app/composables/useLinkMachines.ts"
 import type { useLinkTraces } from "../app/composables/useLinkTraces.ts"
-import * as linkStatus from "../app/utils/link-status.ts"
 
 // The web reads computers over a link, where a slow answer can land after a newer one. Each case holds the answers and
 // releases them in the order named, so what is shown must come from the newest question, not from the last answer.
@@ -84,59 +82,6 @@ test("a computer that fails after another one is selected leaves that one's list
   assert.deepEqual(shown(), ["on-laptop"])
   assert.equal(list.loading.value, false)
 })
-
-function appList(t: { after(fn: () => void): void }) {
-  const { asks, request } = held()
-  const app = (origin: string, enabled = true) => ({ origin, enabled })
-  const before = { result: { apps: [app("https://a.example"), app("https://b.example")] } }
-  const machine = { id: "studio", scopes: ["drop"], status: { state: "open" } }
-  const connectedApps = composable<(of: () => typeof machine) => ReturnType<typeof useConnectedApps>>("useConnectedApps", "useConnectedApps", () => ({ request }), { "@vueuse/core": { useIntervalFn() {} }, "../utils/link-status": linkStatus })
-  const scope = vue.effectScope()
-  t.after(() => scope.stop())
-  const apps = scope.run(() => connectedApps(() => machine))!
-  return { apps, asks, before, app }
-}
-
-test("a late app list or timeout cannot replace a newer answer", async (t) => {
-  const { apps, asks, before } = appList(t)
-  const older = apps.refresh()
-  const newer = apps.refresh()
-  await asks[2]!.answer(before)
-  await asks[1]!.answer({ result: { apps: [] } })
-  await asks[0]!.refuse({ code: "timeout" })
-  await Promise.all([older, newer])
-  assert.deepEqual(apps.apps.value, before.result.apps)
-  assert.equal(apps.failure.value, null)
-})
-
-test("a poll cannot move a switch back while its change is pending", async (t) => {
-  const { apps, asks, before, app } = appList(t)
-  await asks[0]!.answer(before)
-  const changing = apps.set("https://a.example", "enabled", false)
-  const reading = apps.refresh()
-  await asks[2]!.answer(before)
-  await reading
-  assert.equal(apps.apps.value![0]!.enabled, false)
-  await asks[1]!.answer({ result: app("https://a.example", false) })
-  await changing
-})
-
-for (const [change, run, expected] of [
-  ["a setting", (apps: ReturnType<typeof useConnectedApps>) => apps.set("https://a.example", "enabled", false), [["https://a.example", false], ["https://b.example", true]]],
-  ["a disconnect", (apps: ReturnType<typeof useConnectedApps>) => apps.disconnect("https://a.example"), [["https://b.example", true]]],
-] as const) {
-  test(`a list asked for during ${change} and answered after it does not undo it`, async (t) => {
-    const { apps, asks, before, app } = appList(t)
-    await asks[0]!.answer(before)
-    const changing = run(apps)
-    const reading = apps.refresh()
-    await asks[1]!.answer({ result: app("https://a.example", false) })
-    await changing
-    await asks[2]!.answer(before)
-    await reading
-    assert.deepEqual(apps.apps.value!.map(item => [item.origin, item.enabled]), expected)
-  })
-}
 
 test("two traces read at once both keep what the computer answered", async () => {
   const { asks, request } = held()

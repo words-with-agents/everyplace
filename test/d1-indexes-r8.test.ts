@@ -4,13 +4,11 @@ import { test } from "node:test"
 import type { DatabaseSync, SQLInputValue } from "node:sqlite"
 import { drizzle } from "drizzle-orm/node-sqlite"
 import { user } from "../server/databases/default/auth.ts"
-import { bindDevice, createWorkspace, deleteMachine, deviceSyncFromToken, type Db } from "../server/utils/everyplace.ts"
+import { bindDevice, createWorkspace, unpairMachineFromToken, deviceSyncFromToken, type Db } from "../server/utils/everyplace.ts"
 import { sweepExpiredSessions } from "../server/utils/sessions.ts"
 import { publicIndex } from "../server/utils/skill-catalog.ts"
-import { claimDeliveries, claimDeliveriesFromToken, createWebhook, waitingDeliveries } from "../server/utils/webhooks.ts"
-import { pairComputer, seededDb } from "./helpers.ts"
-import { eq } from "drizzle-orm"
-import { everyplaceMachines } from "../server/databases/default/everyplace.ts"
+import { claimDeliveriesFromToken, createWebhook, waitingDeliveries } from "../server/utils/webhooks.ts"
+import { pairComputer, seededDb, byId } from "./helpers.ts"
 
 const MIGRATION_DIR = "20261226193102_webhook_public_session_indexes"
 
@@ -155,7 +153,7 @@ test("all five D1 index groups eliminate full-table and cross-tenant scans both 
 
     // 1b & 1c. claimDeliveries (reset stale claimed + expireQueued + queuedQuery)
     logged.length = 0
-    await claimDeliveries(db, machine, { t3: true, claude: true, codex: true }, now)
+    await claimDeliveriesFromToken(db, byId(machine), { t3: true, claude: true, codex: true }, now)
     const claimQueries = logged.filter((q) => /^(select|update)/i.test(q.sql) && q.sql.includes('"webhook_deliveries"'))
     assert.equal(claimQueries.length, 3, `${phase}: expected 3 webhook_deliveries queries in claimDeliveries`)
     for (const q of claimQueries) {
@@ -245,7 +243,7 @@ test("all five D1 index groups eliminate full-table and cross-tenant scans both 
   // 1. Other workspace's 1000 pending deliveries do not leak into owner's waitingDeliveries or claimDeliveries.
   const [waitRow] = await db.select({ waiting: waitingDeliveries(db, machine, now) }).from(user)
   assert.equal(Number(waitRow?.waiting ?? 0), 0)
-  const emptyClaim = await claimDeliveries(db, machine, { t3: true, claude: true, codex: true }, now)
+  const emptyClaim = await claimDeliveriesFromToken(db, byId(machine), { t3: true, claude: true, codex: true }, now)
   assert.deepEqual(emptyClaim.deliveries, [])
 
   // 2. Owner's queued delivery is claimed and expired deliveries in owner's workspace are expired without touching otherWs.
@@ -253,7 +251,7 @@ test("all five D1 index groups eliminate full-table and cross-tenant scans both 
     .run("wd_owner_expired", hook.id, now - 7_200_000)
   sqlite.prepare("INSERT INTO webhook_deliveries (id, webhook_id, at, outcome, state, payload) VALUES (?, ?, ?, 'accepted', 'queued', '{}')")
     .run("wd_owner_live", hook.id, now - 1000)
-  const claimed = await claimDeliveries(db, machine, { t3: true, claude: true, codex: true }, now)
+  const claimed = await claimDeliveriesFromToken(db, byId(machine), { t3: true, claude: true, codex: true }, now)
   assert.deepEqual(claimed.deliveries.map((d) => d.id), ["wd_owner_live"])
   const expiredRow = sqlite.prepare("SELECT outcome, state FROM webhook_deliveries WHERE id = 'wd_owner_expired'").get()
   assert.equal(expiredRow?.outcome, "expired")
@@ -271,7 +269,7 @@ test("all five D1 index groups eliminate full-table and cross-tenant scans both 
   assert.ok(countRows(sqlite, "pairings") >= 1960)
 
   // 5. Deleting otherMachine clears webhook_deliveries.machine_id via FK ON DELETE SET NULL.
-  await deleteMachine(db, eq(everyplaceMachines.id, otherMachineId))
+  await unpairMachineFromToken(db, byId(otherMachineId))
   const danglingMachineRefs = Number(sqlite.prepare("SELECT count(*) AS n FROM webhook_deliveries WHERE machine_id = ?").get(otherMachineId)?.n ?? 0)
   assert.equal(danglingMachineRefs, 0)
 })

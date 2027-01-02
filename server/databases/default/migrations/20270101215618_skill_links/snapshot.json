@@ -3,7 +3,7 @@
   "dialect": "sqlite",
   "id": "fd3b253a-843b-47fe-a441-568429fc683c",
   "prevIds": [
-    "23843ded-6346-489e-98eb-8fb0afc0558b"
+    "8ef2fffa-09f3-4f75-abcf-d5610dd1b16b"
   ],
   "ddl": [
     {
@@ -5215,40 +5215,6 @@
       "entityType": "indexes"
     },
     {
-      "table": "items",
-      "name": "items_workspace_targets_idx",
-      "columns": [
-        {
-          "value": "workspace_id",
-          "isExpression": false
-        },
-        {
-          "value": "kind",
-          "isExpression": false
-        },
-        {
-          "value": "name",
-          "isExpression": false
-        },
-        {
-          "value": "id",
-          "isExpression": false
-        },
-        {
-          "value": "opt_in",
-          "isExpression": false
-        },
-        {
-          "value": "target_defaults",
-          "isExpression": false
-        }
-      ],
-      "isUnique": false,
-      "where": null,
-      "origin": "manual",
-      "entityType": "indexes"
-    },
-    {
       "table": "limitation_days",
       "name": "limitation_days_day_idx",
       "columns": [
@@ -6235,28 +6201,6 @@
       ],
       "isUnique": true,
       "where": "\"webhook_deliveries\".\"outcome\" = 'accepted' AND \"webhook_deliveries\".\"replay_key\" IS NOT NULL",
-      "origin": "manual",
-      "entityType": "indexes"
-    },
-    {
-      "table": "webhook_deliveries",
-      "name": "webhook_deliveries_webhook_pending_idx",
-      "columns": [
-        {
-          "value": "webhook_id",
-          "isExpression": false
-        },
-        {
-          "value": "state",
-          "isExpression": false
-        },
-        {
-          "value": "at",
-          "isExpression": false
-        }
-      ],
-      "isUnique": false,
-      "where": "\"webhook_deliveries\".\"state\" IN ('queued', 'claimed')",
       "origin": "manual",
       "entityType": "indexes"
     },
@@ -7871,6 +7815,268 @@
       ],
       "nameExplicit": false,
       "entityType": "uniques"
+    },
+    {
+      "table": "items",
+      "name": "items_workspace_targets_idx",
+      "columns": [
+        {
+          "value": "workspace_id",
+          "isExpression": false
+        },
+        {
+          "value": "kind",
+          "isExpression": false
+        },
+        {
+          "value": "name",
+          "isExpression": false
+        },
+        {
+          "value": "id",
+          "isExpression": false
+        },
+        {
+          "value": "opt_in",
+          "isExpression": false
+        },
+        {
+          "value": "target_defaults",
+          "isExpression": false
+        },
+        {
+          "value": "version",
+          "isExpression": false
+        },
+        {
+          "value": "updated_at",
+          "isExpression": false
+        },
+        {
+          "value": "following",
+          "isExpression": false
+        },
+        {
+          "value": "grant_id",
+          "isExpression": false
+        },
+        {
+          "value": "digest",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "limitation_days",
+      "name": "limitation_days_machine_day_updated_idx",
+      "columns": [
+        {
+          "value": "machine_id",
+          "isExpression": false
+        },
+        {
+          "value": "day",
+          "isExpression": false
+        },
+        {
+          "value": "updated_at",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "usage_days",
+      "name": "usage_days_machine_day_updated_idx",
+      "columns": [
+        {
+          "value": "machine_id",
+          "isExpression": false
+        },
+        {
+          "value": "day",
+          "isExpression": false
+        },
+        {
+          "value": "updated_at",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "workspaces",
+      "name": "workspaces_user_list_idx",
+      "columns": [
+        {
+          "value": "user_id",
+          "isExpression": false
+        },
+        {
+          "value": "created_at",
+          "isExpression": false
+        },
+        {
+          "value": "name",
+          "isExpression": false
+        },
+        {
+          "value": "id",
+          "isExpression": false
+        },
+        {
+          "value": "import_profile",
+          "isExpression": false
+        },
+        {
+          "value": "agent_access",
+          "isExpression": false
+        },
+        {
+          "value": "agent_usage_access",
+          "isExpression": false
+        },
+        {
+          "value": "revision",
+          "isExpression": false
+        },
+        {
+          "value": "primary_machine_id",
+          "isExpression": false
+        },
+        {
+          "value": "logo_tag",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "skill_releases",
+      "name": "skill_releases_meta_idx",
+      "columns": [
+        {
+          "value": "item_id",
+          "isExpression": false
+        },
+        {
+          "value": "version",
+          "isExpression": false
+        },
+        {
+          "value": "created_at",
+          "isExpression": false
+        },
+        {
+          "value": "digest",
+          "isExpression": false
+        },
+        {
+          "value": "publisher",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "webhook_deliveries",
+      "name": "webhook_deliveries_webhook_pending_idx",
+      "columns": [
+        {
+          "value": "webhook_id",
+          "isExpression": false
+        },
+        {
+          "value": "state",
+          "isExpression": false
+        },
+        {
+          "value": "at",
+          "isExpression": false
+        },
+        {
+          "value": "claimed_at",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": "\"webhook_deliveries\".\"state\" IN ('queued', 'claimed')",
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "webhooks",
+      "name": "webhooks_workspace_dispatch_idx",
+      "columns": [
+        {
+          "value": "workspace_id",
+          "isExpression": false
+        },
+        {
+          "value": "enabled",
+          "isExpression": false
+        },
+        {
+          "value": "machine_id",
+          "isExpression": false
+        },
+        {
+          "value": "any_computer",
+          "isExpression": false
+        },
+        {
+          "value": "next_run_at",
+          "isExpression": false
+        },
+        {
+          "value": "id",
+          "isExpression": false
+        },
+        {
+          "value": "provider",
+          "isExpression": false
+        },
+        {
+          "value": "schedule",
+          "isExpression": false
+        },
+        {
+          "value": "row_version",
+          "isExpression": false
+        },
+        {
+          "value": "project",
+          "isExpression": false
+        },
+        {
+          "value": "worktree_base",
+          "isExpression": false
+        },
+        {
+          "value": "options",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": "\"webhooks\".\"enabled\" = 1",
+      "origin": "manual",
+      "entityType": "indexes"
     }
   ],
   "renames": []
