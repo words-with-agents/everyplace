@@ -51,6 +51,7 @@ const notes = { name: "notes", runtimeStatus: "connected", environmentId: "scope
   brief,
   other: { ...brief, name: "other" },
   write: { ...brief, name: "write", annotations: { readOnlyHint: false } },
+  undeclared: { ...brief, name: "undeclared", annotations: undefined },
   numeric: { ...brief, name: "numeric", inputSchema: { type: "object", properties: { id: { type: "number" } }, required: ["id"] } },
   secret: { ...brief, name: "secret", description: "token=private-schema-value" },
 } }
@@ -130,7 +131,7 @@ while (!require("node:fs").existsSync(${JSON.stringify(ready)})) Atomics.wait(ne
 
 test("ungranted, writable, masked, secret and unfillable tools are never listed or called", async t => {
   const { home, env, calls } = profile(t, [notes, masked])
-  const granted = ["notes.write", "notes.numeric", "notes.secret", "masked.brief", "notes.absent"]
+  const granted = ["notes.write", "notes.undeclared", "notes.numeric", "notes.secret", "masked.brief", "notes.absent"]
   const replies = await run(env, home, granted.flatMap(path => ["--prompt", path]), [
     { method: "prompts/list" }, { method: "prompts/list" }, ...[...granted, "notes.other", "notes.brief"].map(name => get(name, { topic: "x", id: "1" })),
   ])

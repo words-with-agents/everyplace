@@ -51,7 +51,11 @@ everyplace connections grant google_calendar list_events
 everyplace connections revoke google_calendar --reads
 ```
 
-`--reads` grants exactly the tools the server lists with `readOnlyHint: true` and no `destructiveHint`. It needs a signed-in connection. Name tools to grant fewer. `revoke` takes the grants back, by name or all with `--reads`.
+`--reads` grants exactly the tools the server lists with `readOnlyHint: true` and no `destructiveHint`. It needs a signed-in connection. Name tools to grant fewer.
+
+Some connections send neither hint for a tool. `--reads` skips such a tool, but you can grant it by name: you vouch that it only reads, and the command says that the server does not. A tool the server declares as a write, with `readOnlyHint: false` or `destructiveHint: true`, is refused as a read.
+
+`revoke` takes the grants back, by name or all with `--reads`.
 
 A write is granted one tool at a time, tied to the connection's address and to the input it may carry:
 

@@ -11,6 +11,14 @@ const PATH = /^(?!executor\.)[a-z0-9_-]+\.[a-z0-9_-]+$/i
 export const grantsFile = data => join(data, "gateway", "grants.json")
 /** A path the gateway accepts as a grant. One path it refuses would stop it from serving the whole file. */
 export const isToolPath = path => typeof path === "string" && PATH.test(path) && !containsSecret(path)
+
+/** What a server says a tool does: "read", "write" when either hint rules a read out, or undefined when it sends neither hint. */
+export function declaredKind({ annotations }) {
+  const { readOnlyHint, destructiveHint } = annotations ?? {}
+  if (readOnlyHint == null && destructiveHint == null) return
+  return readOnlyHint === true && !destructiveHint ? "read" : "write"
+}
+
 export const emptyGrants = () => ({ version: GRANTS_VERSION, reads: [], prompts: [], writes: {} })
 
 /**

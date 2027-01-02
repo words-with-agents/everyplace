@@ -61,7 +61,7 @@ const baseDocs = {name:"my-docs",runtimeStatus:"connected",environmentId:"scope"
   reply:{...tool,name:"reply",annotations:{readOnlyHint:false,destructiveHint:false}},
   remove:{...tool,name:"remove",annotations:{readOnlyHint:false,destructiveHint:true}},
   publish:{...tool,name:"publish",annotations:{readOnlyHint:false,destructiveHint:true}},
-  missing:{...tool,name:"missing",annotations:undefined},
+  destructive:{...tool,name:"destructive",annotations:{destructiveHint:true}},
   ambiguous:{...tool,name:"ambiguous",annotations:{readOnlyHint:true,destructiveHint:true}},
   secret:{...tool,name:"secret",description:"private"},
 }}
@@ -156,7 +156,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
 `, { mode: 0o700 })
   const setEndpoint = (url = "") => writeFileSync(join(home, "docs-url"), url)
   setEndpoint()
-  const paths = [read.path, "my-docs.write", "my-docs.missing", "my-docs.ambiguous", "offline.get-page", "logged-out.get-page", "masked.get-page", "repeated.get-page"]
+  const paths = [read.path, "my-docs.write", "my-docs.destructive", "my-docs.ambiguous", "offline.get-page", "logged-out.get-page", "masked.get-page", "repeated.get-page"]
   const run = async (requests: object[], flags = ["--codex-home", home, ...paths.flatMap(p => ["--allow", p])], expectedUrl?: string) => {
     const input = Readable.from(requests.map((r, id) => JSON.stringify({ jsonrpc: "2.0", id, ...r }) + "\n"))
     const output = new PassThrough()
@@ -859,7 +859,7 @@ test("a search that finds nothing says what the gateway holds, apart from connec
 test("exact search checks only its granted connector and never supplies a partial list for a word search", async t => {
   const { run, checks } = fixture(t)
   const exact = request("search", { query: ` ${read.path} ` })
-  const [hit, repeat, all, missing] = await run([exact, exact, request("search"), request("search", { query: "my-docs.missing" })])
+  const [hit, repeat, all, missing] = await run([exact, exact, request("search"), request("search", { query: "my-docs.destructive" })])
   assert.equal(value(hit.result)[0].path, read.path)
   assert.deepEqual(repeat.result, hit.result)
   assert.match(all.result.content[1].text, /offline/)
@@ -872,7 +872,7 @@ test("search retries incomplete discovery and keeps the cache local to one clien
   const { home, env, run, starts, checks } = fixture(t)
   const search = request("search", {})
   const exact = request("search", { query: read.path })
-  const paths = [read.path, "my-docs.write", "my-docs.missing", "my-docs.ambiguous", "offline.get-page", "logged-out.get-page", "masked.get-page", "repeated.get-page"]
+  const paths = [read.path, "my-docs.write", "my-docs.destructive", "my-docs.ambiguous", "offline.get-page", "logged-out.get-page", "masked.get-page", "repeated.get-page"]
   const allFlags = ["--codex-home", home, ...paths.flatMap(p => ["--allow", p])]
   const input = new PassThrough()
   const output = new PassThrough()
@@ -1086,7 +1086,7 @@ test("bad profile selection, hidden tools and invalid scripts never dispatch", a
     ...["executor.search", "my-docs.*", "a.b.c"].map(name => ["--codex-home", home, "--allow", name])]) {
     await assert.rejects(run([], flags), /gateway/)
   }
-  const hidden = ["my-docs.secret", "my-docs.write", "my-docs.missing", "my-docs.ambiguous", "masked.get-page", "offline.get-page", "logged-out.get-page", "repeated.get-page"]
+  const hidden = ["my-docs.secret", "my-docs.write", "my-docs.destructive", "my-docs.ambiguous", "masked.get-page", "offline.get-page", "logged-out.get-page", "repeated.get-page"]
   const replies = await run([
     ...hidden.map(path => request("execute", one(path, read.input))),
     request("execute", { ...one(read.path, read.input), profile: "Work" }), request("execute", one(read.path, [])), request("execute", { code: "run()" }),

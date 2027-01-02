@@ -8,7 +8,7 @@ import { configuredMcpServers, CONNECTION_WAIT_MS, createCodexMcpSession, fileSt
 import { codexHome, codexServers } from "./connection-commands.mjs"
 import { liveFault, missingStep, registrationKeys, setupCommand } from "./connection-state.mjs"
 import { recordRequest, requestsFile } from "./access-requests.mjs"
-import { checkWriteGrant, gatewayGrants, isToolPath } from "./gateway-grants.mjs"
+import { checkWriteGrant, declaredKind, gatewayGrants, isToolPath } from "./gateway-grants.mjs"
 import { preparedSearch } from "./gateway-search.mjs"
 import { MAX_READS, MAX_SOURCE, prewarmWorker, runScript } from "./gateway-code.mjs"
 import { serveTools } from "./mcp-stdio.mjs"
@@ -352,7 +352,8 @@ function writeRefusal(server, name, tool, grant) {
   if (tool.annotations.destructiveHint !== false && !grant.destructive) return 'the tool may be destructive and the grant lacks "destructive": true'
 }
 
-// `refused` collects the writes writeRefusal stops, by path.
+// `refused` collects the writes writeRefusal stops, by path. `paths` name tools exactly, so the owner vouches for a read
+// whose server declares nothing. A path that comes from a server's own list must be a declared read before it gets here.
 function catalog(servers, paths, writes, refused) {
   const available = new Map()
   if (!paths.length) return available
@@ -380,7 +381,7 @@ function catalog(servers, paths, writes, refused) {
         refused?.set(path, why)
         continue
       }
-    } else if (tool?.name !== name || tool.annotations?.readOnlyHint !== true || tool.annotations.destructiveHint) continue
+    } else if (tool?.name !== name || declaredKind(tool) === "write") continue
     let serverCache = screenedTools.get(server)
     if (!serverCache) {
       serverCache = new Map()
@@ -404,7 +405,7 @@ function catalog(servers, paths, writes, refused) {
       if (grant) refused?.set(path, "the tool metadata failed the gateway's safety checks")
       continue
     }
-    available.set(path, { server, name, ...screened, grant })
+    available.set(path, { server, name, ...screened, grant, kind: declaredKind(tool) })
   }
   return available
 }
@@ -822,7 +823,7 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
       return await session.use(async (servers, invoke) => {
         const listed = new Map()
         for (const [entryPath, target] of catalog(servers, paths)) {
-          if (!target.watch && !promptGrantSet.has(entryPath)) continue
+          if (target.kind !== "read" || (!target.watch && !promptGrantSet.has(entryPath))) continue
           const prompt = toolPrompt(entryPath, target)
           if (prompt) listed.set(entryPath, { target, prompt })
         }

@@ -99,6 +99,52 @@ test("grant --reads skips a listed tool whose name a gateway would not serve", {
   assert.equal((await box.cli(["connections", "grants"])).code, 0, "the file stays readable")
 })
 
+test("a read granted by name is served when the server declares nothing, and refused when it declares a write", { timeout: 60_000 }, async t => {
+  const box = sandbox(t)
+  box.register("google_calendar", CALENDAR_URL)
+  box.signIn("google_calendar")
+  const declared = {
+    plain: undefined, empty: {}, titled: { title: "Search" }, listed: { readOnlyHint: true },
+    writes: { readOnlyHint: false }, destroys: { destructiveHint: true }, both: { readOnlyHint: true, destructiveHint: true }, unclear: { destructiveHint: false },
+  }
+  const list = (tools: object) => box.status({ google_calendar: { tools: Object.fromEntries(Object.entries(tools).map(([name, annotations]) =>
+    [name, { name, description: `Tool ${name}`, inputSchema: { type: "object" }, annotations }])) } })
+  list(declared)
+  const grant = (...tools: string[]) => box.cli(["connections", "grant", "google_calendar", ...tools])
+
+  assert.equal((await grant("--reads")).code, 0)
+  assert.deepEqual(box.grants().reads, ["google_calendar.listed"], "--reads takes only what the server marks as a read")
+  for (const tool of ["writes", "destroys", "both", "unclear"]) {
+    const refused = await grant("plain", tool)
+    assert.notEqual(refused.code, 0, tool)
+    assert.doesNotMatch(refused.stdout, /Granted/)
+    assert.match(refused.stderr, new RegExp(`The server says google_calendar\\.${tool} can change data, so it cannot be granted as a read\\. Nothing was granted\\.`))
+  }
+  assert.deepEqual(box.grants().reads, ["google_calendar.listed"])
+  const granted = await grant("listed", "plain", "empty", "titled")
+  assert.equal(granted.code, 0, granted.stderr)
+  assert.deepEqual(granted.stdout.trim().split("\n"), [
+    "Granted google_calendar.listed, google_calendar.plain, google_calendar.empty, google_calendar.titled.",
+    ...["plain", "empty", "titled"].map(tool => `The server does not say whether google_calendar.${tool} only reads.`),
+  ])
+
+  const served = async (flags: string[]) => {
+    const gateway = box.gateway(flags)
+    const entries = await gateway.search()
+    await gateway.close()
+    return entries.map((entry: { path: string }) => entry.path.split(".")[1]).sort()
+  }
+  const gateway = box.gateway(["--grants-from", box.grantsFile])
+  const read = await gateway.script('return await call("google_calendar.plain", {})')
+  assert.ok(read.result && !read.result.isError, JSON.stringify(read))
+  assert.equal(box.toolCalls().length, 1)
+  await gateway.close()
+  assert.deepEqual(await served(Object.keys(declared).flatMap(tool => ["--allow", `google_calendar.${tool}`])), ["empty", "listed", "plain", "titled"])
+  // The owner vouched for a tool that said nothing. One that later declares a write is not that tool.
+  list({ ...declared, plain: { readOnlyHint: false } })
+  assert.deepEqual(await served(["--grants-from", box.grantsFile]), ["empty", "listed", "titled"])
+})
+
 test("grants import keeps the match of a write the file already holds", { timeout: 30_000 }, async t => {
   const box = sandbox(t)
   box.register("google_calendar", CALENDAR_URL)
