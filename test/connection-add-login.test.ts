@@ -90,6 +90,22 @@ test("a failed, cancelled or mismatched sign-in reports failure and stores no si
   assert.equal(readFileSync(box.config, "utf8"), before)
 })
 
+test("a sign-in that the browser finishes on its own is reported as signed in, and one that Codex gives up is not", { timeout: 30_000 }, async t => {
+  const box = sandbox(t)
+  box.register("google_calendar", CALENDAR_URL)
+  const file = join(box.bin, "codex")
+  for (const [code, said] of [[0, /Signed in to google_calendar/], [1, /Codex stopped waiting for the sign-in/]] as const) {
+    // Codex prints the address, and its own listener gets the answer while the command waits for a paste.
+    writeFileSync(file, `#!${process.execPath}\nconsole.log("https://accounts.example/authorize?state=s&redirect_uri=http%3A%2F%2F127.0.0.1%3A1%2Fcallback")\nprocess.stdin.resume()\nsetTimeout(() => process.exit(${code}), 300)\n`)
+    chmodSync(file, 0o755)
+    const login = box.startCli(["connections", "login", "google_calendar"])
+    await login.waitFor(/input hidden\): /)
+    const result = await login.result()
+    assert.equal(result.code, code, result.stderr)
+    assert.match(result.stdout + result.stderr, said)
+  }
+})
+
 test("codex output never reaches the terminal when the sign-in fails", { timeout: 30_000 }, async t => {
   const box = sandbox(t)
   box.register("google_calendar", CALENDAR_URL)

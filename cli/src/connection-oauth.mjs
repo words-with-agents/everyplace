@@ -150,6 +150,8 @@ export async function signIn(key, { url: serverUrl, oauth }, { access, writes = 
     exited.then(() => undefined, () => undefined),
   ])
   waiting.abort()
+  // Codex also listens on the redirect address, so a browser on this computer can finish the sign-in without a paste.
+  if (codex.exitCode === 0) return
   if (codex.exitCode !== null || codex.signalCode !== null) throw new Error("Codex stopped waiting for the sign-in. Run the command again.")
   if (!pasted) return stop("Sign-in cancelled. Nothing was sent.")
   const reply = answer(pasted, redirect, state)
