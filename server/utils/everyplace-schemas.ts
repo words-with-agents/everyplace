@@ -263,6 +263,7 @@ const PrimaryId = v.nullable(Id("mc_"))
 export const AccessBody = v.object({ access: v.picklist(["off", "read", "publish"]) })
 export const UsageAccessBody = v.strictObject({ enabled: v.boolean() })
 export const ShareSessionsBody = v.strictObject({ enabled: v.boolean() })
+export const AgentMemoryBody = v.strictObject({ enabled: v.boolean() })
 /** Without `enabled` the computer only reads the switch, for `everyplace status`. */
 export const DeviceShareSessionsBody = v.strictObject({ enabled: v.optional(v.boolean()) })
 export const PrimaryBody = v.object({ machineId: PrimaryId, previous: PrimaryId })

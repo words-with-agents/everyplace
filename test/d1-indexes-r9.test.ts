@@ -82,7 +82,7 @@ test("migration metadata, idempotency, upgrade path, and dead automatic row clea
   }
 
   // Upgrade from pre-migration database with populated auth rows and opt-in items.
-  const { db, migrate } = seededDb(MIGRATION_DIR)
+  const { db, migrate } = seededDb(MIGRATION_DIR, ["20270102103722_agent_memory"])
   const sqlite = db.$client
   const now = Date.now()
   await db.insert(user).values([

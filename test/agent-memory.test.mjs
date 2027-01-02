@@ -1,0 +1,134 @@
+import assert from "node:assert/strict"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join } from "node:path"
+import { test } from "node:test"
+import { setTimeout as sleep } from "node:timers/promises"
+import { main, paths } from "../cli/src/main.mjs"
+import { withStoreLock } from "../cli/src/sync-revision.mjs"
+
+function computer(t, files) {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-memory-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data"), HOME: home, PATH: "" }
+  const where = paths(env)
+  const write = (file, text) => {
+    mkdirSync(dirname(join(home, file)), { recursive: true })
+    writeFileSync(join(home, file), text)
+  }
+  write("data/.keep", "")
+  writeFileSync(where.config, JSON.stringify({ server: "https://example.test", token: "m".repeat(40), workspaceId: "ws_test", workspaceName: "Test", machineId: "mc_test" }))
+  for (const [file, text] of Object.entries(files)) write(file, text)
+  let reply = {}
+  t.mock.method(globalThis, "fetch", async url => Response.json(String(url).endsWith("/unpair") ? { ok: true } : { revision: 1, items: [], ...reply }))
+  const lines = []
+  const run = command => main([command], { env, log: line => lines.push(line), minIntervalMs: 20 })
+  return {
+    home, where, write, lines, run,
+    sync: answer => { reply = answer; return run("sync") },
+    read: () => Object.fromEntries(Object.keys(files).map(file => [file, readFileSync(join(home, file), "utf8")])),
+    receipt: join(where.data, "agent-memory.json"),
+  }
+}
+
+const off = { agentMemory: false }
+const account = name => `.local/share/everyplace/accounts/claude/${name}/settings.json`
+const mixed = {
+  ".codex/config.toml": "[features]\nmemories = true # mine\n\n[memories]\nuse_memories = true\n",
+  ".claude/settings.json": '{\n  "theme": "dark"\n}\n',
+  [account("on")]: '{\n  "autoMemoryEnabled": true\n}\n',
+  [account("off")]: '{\n  "autoMemoryEnabled": false\n}\n',
+}
+const claude = text => JSON.parse(text).autoMemoryEnabled
+
+test("the switch turns memory off on a computer and gives back what each file said", async t => {
+  const pc = computer(t, mixed)
+  assert.equal(await pc.sync({}), 0)
+  assert.deepEqual(pc.read(), mixed)
+  assert.ok(!existsSync(pc.receipt))
+
+  for (let times = 0; times < 2; times++) {
+    assert.equal(await pc.sync(off), 0)
+    const { ".codex/config.toml": codex, ...rest } = pc.read()
+    assert.equal(codex, mixed[".codex/config.toml"].replace("memories = true", "memories = false"))
+    assert.deepEqual(Object.values(rest).map(claude), [false, false, false])
+  }
+
+  assert.equal(await pc.sync({}), 0)
+  assert.deepEqual(pc.read(), mixed)
+  assert.ok(!existsSync(pc.receipt))
+})
+
+test("unpairing gives each file its own memory setting back", async t => {
+  const pc = computer(t, mixed)
+  await pc.sync(off)
+  assert.notDeepEqual(pc.read(), mixed)
+  assert.equal(await pc.run("unpair"), 0)
+  assert.deepEqual(pc.read(), mixed)
+})
+
+test("unpair stays unfinished until every file has its memory setting back", async t => {
+  const pc = computer(t, mixed)
+  await pc.sync(off)
+  const turnedOff = pc.read()[".codex/config.toml"]
+  pc.write(".codex/config.toml", "features = [\n")
+  await assert.rejects(pc.run("unpair"), /give agent memory back[\s\S]*run unpair again[\s\S]*config\.toml/)
+  assert.ok(existsSync(pc.where.config))
+  pc.write(".codex/config.toml", turnedOff)
+  assert.equal(await pc.run("unpair"), 0)
+  assert.deepEqual(pc.read(), mixed)
+  assert.ok(!existsSync(pc.where.config))
+})
+
+test("a sync waits for another process and leaves memory alone when that one unpaired", async t => {
+  const pc = computer(t, mixed)
+  let syncing
+  await withStoreLock(pc.where.data, async () => {
+    syncing = pc.sync(off)
+    await sleep(1000)
+    assert.deepEqual(pc.read(), mixed)
+    rmSync(pc.where.config)
+  })
+  assert.equal(await syncing, 1)
+  assert.deepEqual(pc.read(), mixed)
+  assert.ok(!existsSync(pc.receipt))
+})
+
+test("every spelling of the Codex switch follows, and a config without it is left alone", async t => {
+  for (const [before, after] of [
+    ["features = { memories = true, apps = false }\n", "features = { memories = false, apps = false }\n"],
+    ["features.memories = true\n", "features.memories = false\n"],
+    ['["features"]\n"memories" = true\n', '["features"]\n"memories" = false\n'],
+    ["# memories = true\n[other]\nmemories = true\n[features]\nmemories=true\n", "# memories = true\n[other]\nmemories = true\n[features]\nmemories=false\n"],
+    ["features.apps = false\n", "features.apps = false\n"],
+    ["", ""],
+  ]) {
+    const pc = computer(t, { ".codex/config.toml": before })
+    await pc.sync(off)
+    assert.equal(pc.read()[".codex/config.toml"], after)
+    assert.ok(!existsSync(join(pc.home, ".claude")))
+    await pc.sync({})
+    assert.equal(pc.read()[".codex/config.toml"], before)
+    t.mock.restoreAll()
+  }
+})
+
+test("a file that cannot be read does not stop the others or the sync", async t => {
+  const pc = computer(t, { ".codex/config.toml": "features = [\n", ".claude/settings.json": "{}", [account("gone")]: "{}" })
+  assert.equal(await pc.sync(off), 0)
+  assert.equal(claude(pc.read()[".claude/settings.json"]), false)
+  assert.match(pc.lines.join("\n"), /Couldn't change agent memory[\s\S]*config\.toml/)
+  // A value set by hand and a removed account are not put back.
+  pc.write(".claude/settings.json", '{"autoMemoryEnabled":true}')
+  rmSync(join(pc.home, dirname(account("gone"))), { recursive: true })
+  await pc.sync({})
+  assert.equal(readFileSync(join(pc.home, ".claude/settings.json"), "utf8"), '{"autoMemoryEnabled":true}')
+  assert.ok(!existsSync(join(pc.home, dirname(account("gone")))))
+  assert.ok(!existsSync(pc.receipt))
+})
+
+test("a memory answer that is not a boolean is refused", async t => {
+  const pc = computer(t, mixed)
+  await assert.rejects(pc.sync({ agentMemory: "off" }), /does not read/)
+  assert.deepEqual(pc.read(), mixed)
+})

@@ -78,11 +78,7 @@ const reports = computed(() => machines.value.map(machine => {
           <option v-if="model.selected && !model.options.includes(model.selected)" :value="model.selected">{{ model.selected }} · No recent reports</option>
           <option v-for="id in model.options" :key="id" :value="id">{{ id }}</option>
         </select>
-        <button type="button" class="grid size-10 place-items-center" role="switch" :aria-checked="model.show" :aria-label="'Show ' + model.name + ' in pickers'" @click="toggle(model.key)">
-          <span class="flex h-5 w-9 rounded-full p-0.5" :class="model.show ? 'justify-end bg-inverted' : 'bg-accented'">
-            <span class="size-4 rounded-full bg-default" />
-          </span>
-        </button>
+        <UiSwitch :model-value="model.show" :aria-label="'Show ' + model.name + ' in pickers'" @update:model-value="toggle(model.key)" />
       </div>
     </section>
     <p v-if="skillsOnly" class="text-muted">This computer syncs skills only. Switch to All computers to edit shared model settings.</p>

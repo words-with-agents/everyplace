@@ -347,6 +347,7 @@ export function applyWorkspacePoll(previous: WorkspaceDetail, update: WorkspaceP
     && previous.agentAccess === rest.agentAccess
     && previous.agentUsageAccess === rest.agentUsageAccess
     && previous.shareSessions === rest.shareSessions
+    && previous.agentMemory === rest.agentMemory
     && previous.primaryMachineId === rest.primaryMachineId
     && sameInventory
     && Object.hasOwn(previous, "blobTags") === hasBlobTags

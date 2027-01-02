@@ -12,7 +12,7 @@ const template = "scripts/" + AGENT_SETTINGS
 const MAX_ENFORCE_CACHE = 64
 const enforceCache = new Map()
 
-function resolvedTargets(home, agentEnv = {}) {
+export function resolvedTargets(home, agentEnv = {}) {
   const accounts = join(claudePool(home, agentEnv), "claude")
   const launched = agentEnv.CLAUDE_CONFIG_DIR && inside(accounts, agentEnv.CLAUDE_CONFIG_DIR)
   const env = launched ? { ...agentEnv, CLAUDE_CONFIG_DIR: undefined } : agentEnv
@@ -105,31 +105,10 @@ function editTomlScalar(text, doc, key, value, nested = false) {
   check(false)
 }
 
-function setCodexFeature(text, name, enabled) {
-  const doc = readToml(text)
-  if (doc.features?.[name] === enabled) return text
-  const newline = text.includes("\r\n") ? "\r\n" : "\n"
-  const line = `${name} = ${enabled}`
-  if (!Object.hasOwn(doc, "features")) {
-    text += newline + "[features]" + newline + line + newline
-    doc.features = Object.create(null)
-  } else {
-    check(isRecord(doc.features))
-    if (typeof doc.features[name] === "boolean") {
-      doc.features[name] = enabled
-      return editTomlScalar(text, doc, name, enabled, true).text
-    }
-    check(!Object.hasOwn(doc.features, name))
-    text = text.replace(/^[ \t]*\[features\][ \t]*(?:#[^\r\n]*)?(?=\r?$)/m, "$&" + newline + line)
-  }
-  doc.features[name] = enabled
-  check(isDeepStrictEqual(readToml(text), doc))
-  return text
-}
-
 function enforceMcp(text, policy) {
   check(isDeepStrictEqual(policy, { apps: false, only: "everyplace", remove: ["node_repl", "cua_repl"] }))
-  const servers = readToml(text).mcp_servers
+  const doc = readToml(text)
+  const servers = doc.mcp_servers
   check(isRecord(servers?.everyplace) && (servers.everyplace.enabled ?? true) === true)
   for (const name of Object.keys(servers)) {
     if (name === policy.only) continue
@@ -137,8 +116,25 @@ function enforceMcp(text, policy) {
     const edit = setTomlTable(places, text, "mcp_servers", name, undefined)
     check(edit.text)
     text = edit.text
+    delete servers[name]
   }
-  return setCodexFeature(text, "apps", false)
+  if (doc.features?.apps === false) return text
+  const newline = text.includes("\r\n") ? "\r\n" : "\n"
+  if (!Object.hasOwn(doc, "features")) {
+    text += newline + "[features]" + newline + "apps = false" + newline
+    doc.features = Object.create(null)
+  } else {
+    check(isRecord(doc.features))
+    if (doc.features.apps === true) {
+      doc.features.apps = false
+      return editTomlScalar(text, doc, "apps", false, true).text
+    }
+    check(!Object.hasOwn(doc.features, "apps"))
+    text = text.replace(/^[ \t]*\[features\][ \t]*(?:#[^\r\n]*)?(?=\r?$)/m, "$&" + newline + "apps = false")
+  }
+  doc.features.apps = false
+  check(isDeepStrictEqual(readToml(text), doc))
+  return text
 }
 
 function keepClaudeHistory(settings, days, pin = 0) {
@@ -148,7 +144,7 @@ function keepClaudeHistory(settings, days, pin = 0) {
   settings.cleanupPeriodDays = Math.max(current ?? 0, days, pin)
 }
 
-function plan(file, agent, previous, desired, enrolling, policy, days, memory) {
+function plan(file, agent, previous, desired, enrolling, policy, days) {
   check(lstatSync(file).isFile())
   const before = readFileSync(file, "utf8")
   const parse = agent === "codex" ? readToml : readSettings
@@ -162,10 +158,7 @@ function plan(file, agent, previous, desired, enrolling, policy, days, memory) {
     next.general.sessionRetention.enabled = false
   } else {
     update(agent, next, previous, desired, days)
-    if (agent === "claude") {
-      keepClaudeHistory(next, days, desired.cleanupPeriodDays)
-      if (memory !== undefined) next.autoMemoryEnabled = memory
-    }
+    if (agent === "claude") keepClaudeHistory(next, days, desired.cleanupPeriodDays)
     if (agent === "codex" && days !== undefined) {
       check((current.history?.persistence ?? "save-all") === "save-all" && current.history?.max_bytes === undefined)
     }
@@ -175,7 +168,7 @@ function plan(file, agent, previous, desired, enrolling, policy, days, memory) {
       if (Object.hasOwn(editable.codex, key)) editTomlScalar(before, current, key, typeof value === "string" ? "" : 0)
     }
   }
-  if (policy === undefined && (agent !== "codex" || memory === undefined) && isDeepStrictEqual(current, next)) return
+  if (policy === undefined && isDeepStrictEqual(current, next)) return
   let after = before
   if (agent !== "codex") {
     after = editJsonText(before, current, next)
@@ -188,9 +181,8 @@ function plan(file, agent, previous, desired, enrolling, policy, days, memory) {
       after = result.text
       updated = result.doc
     }
-    check(isDeepStrictEqual(updated, next))
+    check(after && isDeepStrictEqual(updated, next))
     if (policy !== undefined) after = enforceMcp(after, policy)
-    if (memory !== undefined) after = setCodexFeature(after, "memories", memory)
   }
   if (before !== after) return { file, before, after, agent }
 }
@@ -247,7 +239,7 @@ function fill(target, previous, desired, allowed) {
 
 // A session the account launcher starts reads the settings.json in its account folder, not the enrolled one.
 // It gets the values an agent may change. One changed by hand in that folder is kept.
-function planAccount(file, previous, desired, firstSync, days, memory) {
+function planAccount(file, previous, desired, firstSync, days) {
   const before = readFileSync(file, "utf8")
   const current = readSettings(before)
   const next = structuredClone(current)
@@ -258,7 +250,6 @@ function planAccount(file, previous, desired, firstSync, days, memory) {
     previous = { ...previous, promptCacheTtl: "1h", subagentPromptCacheTtl: "1h" }
   fill(next, previous, desired, editable.claude)
   keepClaudeHistory(next, days, desired.cleanupPeriodDays)
-  if (memory !== undefined) next.autoMemoryEnabled = memory
   if (isRecord(desired.env) && Object.keys(desired.env).some(key => Object.hasOwn(editable.env, key))) {
     check(next.env === undefined || isRecord(next.env))
     next.env ??= {}
@@ -312,8 +303,6 @@ export function syncSettings({ data, store, home, agentEnv = {} }, config, mode 
     const profiles = readSettings(text)
     const days = profiles._historyDays
     check(days === undefined || (Number.isSafeInteger(days) && days >= 30 && days <= 3650))
-    const memory = profiles._memory
-    check(memory === undefined || typeof memory === "boolean")
     check(Object.hasOwn(profiles, key))
     const desired = profiles[key]
     check(isRecord(desired))
@@ -352,7 +341,7 @@ export function syncSettings({ data, store, home, agentEnv = {} }, config, mode 
       }
       const edit = mode === "enforce"
         ? plan(file, agent, {}, {}, false, policy)
-        : plan(file, agent, previous[agent], desired[agent], Boolean(profile), policy, days, memory)
+        : plan(file, agent, previous[agent], desired[agent], Boolean(profile), policy, days)
       if (agent === "claude") {
         share(file, agent, edit)
         continue
@@ -382,7 +371,7 @@ export function syncSettings({ data, store, home, agentEnv = {} }, config, mode 
         }
         const id = hash(file)
         accountFiles.push(id)
-        share(file, "claude", planAccount(file, previous.claude, desired.claude, !known.has(id), days, memory))
+        share(file, "claude", planAccount(file, previous.claude, desired.claude, !known.has(id), days))
       }
     }
     if (mode === "check" && edits.length) return "pending"

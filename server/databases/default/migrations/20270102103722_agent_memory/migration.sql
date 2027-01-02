@@ -1,0 +1,1 @@
+ALTER TABLE `workspaces` ADD `agent_memory` integer DEFAULT true NOT NULL;
