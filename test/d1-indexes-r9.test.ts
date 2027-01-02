@@ -219,7 +219,7 @@ test("all four auth D1 indexes eliminate scans both un-analyzed and post-ANALYZE
 
     // 2. account OAuth lookup by (provider_id, account_id)
     const accPlan = explain(sqlite, 'SELECT id, user_id FROM "account" WHERE "provider_id" = ? AND "account_id" = ?', ["github", "gh-100"])
-    assert.match(accPlan, /SEARCH account USING INDEX account_provider_account_idx \(provider_id=\? AND account_id=\?\)/, `${phase}: ${accPlan}`)
+    assert.match(accPlan, /SEARCH account USING INDEX account_providerId_accountId_uidx \(provider_id=\? AND account_id=\?\)/, `${phase}: ${accPlan}`)
     assert.doesNotMatch(accPlan, /SCAN account/, `${phase}: ${accPlan}`)
 
     // 3. device_code user_id lookup & user deletion FK cascade

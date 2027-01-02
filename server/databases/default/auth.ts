@@ -2,7 +2,7 @@ import { createAuthSqliteSchema } from "vite-hub/auth/schema"
 // Better Auth's tables (user, session, account, verification) and its passkey plugin's, in Drop's conventions:
 // snake_case columns, millisecond timestamps. The app's own tables sit beside these in the database's schema.
 import { sql } from "drizzle-orm"
-import { index, integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
+import { index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core"
 
 const now = sql`(cast(unixepoch('subsecond') * 1000 as integer))`
 
@@ -66,8 +66,8 @@ export const account = sqliteTable(
   },
   (table) => [
     index("account_userId_idx").on(table.userId),
-    // Seeks OAuth accounts by provider and external account id on sign-in without scanning account.
-    index("account_provider_account_idx").on(table.providerId, table.accountId),
+    // One sign-in identity belongs to one user. Sign-in also finds the account through this index.
+    uniqueIndex("account_providerId_accountId_uidx").on(table.providerId, table.accountId),
   ],
 )
 
@@ -108,7 +108,7 @@ export const passkey = sqliteTable(
     createdAt: integer("created_at", { mode: "timestamp_ms" }),
     aaguid: text("aaguid"),
   },
-  (table) => [index("passkey_userId_idx").on(table.userId), index("passkey_credentialID_idx").on(table.credentialID)],
+  (table) => [index("passkey_userId_idx").on(table.userId), uniqueIndex("passkey_credentialID_uidx").on(table.credentialID)],
 )
 
 /** Better Auth's device authorization plugin: one row per `everyplace pair` waiting for a person to approve it. */
