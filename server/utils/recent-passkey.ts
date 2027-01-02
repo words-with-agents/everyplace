@@ -1,6 +1,6 @@
 import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api"
 import type { PasskeyOptions } from "@better-auth/passkey"
-import { and, eq, gt, inArray, isNotNull, ne, sql } from "drizzle-orm"
+import { and, eq, gt, inArray, isNotNull, ne, sql, type SQL } from "drizzle-orm"
 import { HTTPError } from "h3"
 import { passkey, session as sessions, verification } from "../databases/default/auth.ts"
 import { services } from "../databases/default/everyplace.ts"
@@ -18,6 +18,11 @@ export async function keepPasskeyCheck(db: Db, sessionId: string) {
   const identifier = checkOf(sessionId), expiresAt = new Date(Date.now() + RECENT_MS)
   await db.insert(verification).values({ id: identifier, identifier, value: "", expiresAt })
     .onConflictDoUpdate({ target: verification.id, set: { expiresAt } })
+}
+
+/** Forgets the passkey checks of these sessions. Call it before the sessions go. */
+export async function forgetPasskeyChecks(db: Db, ofSessions: SQL | undefined) {
+  await db.delete(verification).where(inArray(verification.identifier, db.select({ identifier: sql<string>`${checkOf("")} || ${sessions.id}` }).from(sessions).where(ofSessions)))
 }
 
 /** What the person has to do with a passkey first, or `undefined` when they used one in this session in the last minutes. */
@@ -102,7 +107,7 @@ export const afterPasskeyChange = (db: Db) => createAuthMiddleware(async ctx => 
   const session = await getSessionFromCtx(ctx)
   if (!session) return
   const others = and(eq(sessions.userId, session.user.id), ne(sessions.id, session.session.id))
-  await db.delete(verification).where(inArray(verification.identifier, db.select({ identifier: sql<string>`${checkOf("")} || ${sessions.id}` }).from(sessions).where(others)))
+  await forgetPasskeyChecks(db, others)
   // With no passkey left, an old session could otherwise enroll a replacement without another sign-in.
   const [remaining] = await db.select({ id: passkey.id }).from(passkey).where(eq(passkey.userId, session.user.id)).limit(1)
   if (!remaining) await db.delete(sessions).where(others)

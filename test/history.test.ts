@@ -101,6 +101,7 @@ test("old rows upgrade on read, and rows this build can't read come back raw", (
 const unrecorded: Record<string, string> = {
   "api/console-link.post.ts": "links the account, not a workspace",
   "api/feedback.post.ts": "sends feedback",
+  "api/passkeys.delete.ts": "removes sign-in methods from the account, not a workspace",
   "api/telemetry.post.ts": "counts anonymous usage",
   "api/organizations/index.post.ts": "creates an organization, not a workspace change",
   "api/workspaces/[id]/organizations.post.ts": "acts on an organization",

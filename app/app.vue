@@ -26,6 +26,8 @@ if (entry === "redirect") await navigateTo("/dashboard" + url.search, { redirect
 
 const accountOpen = ref<"Account" | "Profile">()
 const accountMounted = ref(false)
+/** Somebody who lost their passkey is back from signing in again. */
+const lostPasskey = ref<"back" | "failed">()
 const workspace = ref<InstanceType<typeof Workspace>>()
 
 function openAccount(section: "Account" | "Profile" = "Account") {
@@ -42,8 +44,10 @@ onMounted(() => {
   if (error.value) return
   const url = new URL(location.href)
   if (!url.searchParams.has("account") && !url.searchParams.has("auth_error")) return
+  const failed = url.searchParams.has("auth_error")
+  if (url.searchParams.get("account") === "lost-passkey") lostPasskey.value = failed ? "failed" : "back"
   if (user.value && url.searchParams.has("account")) openAccount("Account")
-  if (url.searchParams.has("auth_error") && user.value)
+  if (failed && user.value && !lostPasskey.value)
     useToast().add({ title: "That account didn't connect. It may belong to another Everyplace user.", color: "error" })
   url.searchParams.delete("account")
   if (user.value) url.searchParams.delete("auth_error")
@@ -80,7 +84,7 @@ const preloadWorkspace = () => import("./components/Workspace.vue").catch(() => 
     <LazyServicesPage v-else-if="user && session?.services && path === '/services'" :email="user.email" />
     <template v-else-if="user">
       <LazyWorkspace ref="workspace" :user="user" :providers="providers" @account="openAccount($event ?? 'Account')" @logout="logout" />
-      <LazyAccountSettings v-if="accountMounted" :open="!!accountOpen" :initial-section="accountOpen" @update:open="accountOpen = undefined" :user="user" :providers="providers" @logout="logout" />
+      <LazyAccountSettings v-if="accountMounted" :open="!!accountOpen" :initial-section="accountOpen" :lost-passkey="lostPasskey" @update:open="accountOpen = undefined" :user="user" :providers="providers" @logout="logout" />
     </template>
     <main v-else-if="error">
       <LazyEveryplaceLoadError title="Couldn’t check whether you’re signed in" @retry="retrySession" />

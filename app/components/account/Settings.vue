@@ -7,7 +7,7 @@ import LoadError from "../everyplace/LoadError.vue"
 import { PASSKEY_CHECK_NEEDED } from "../../../shared/recent-passkey"
 
 const open = defineModel<boolean>("open", { default: false })
-const { user, providers, initialSection } = defineProps<{ user: SessionUser; providers?: AuthProviders | null; initialSection?: "Profile" | "Account" }>()
+const { user, providers, initialSection, lostPasskey } = defineProps<{ user: SessionUser; providers?: AuthProviders | null; initialSection?: "Profile" | "Account"; lostPasskey?: "back" | "failed" }>()
 const emit = defineEmits<{ logout: [] }>()
 
 const $auth = useAuthClient()
@@ -178,6 +178,10 @@ const added = (date?: string | Date | null) =>
               </UiTooltip>
             </li>
           </ul>
+          <AccountLostPasskey
+            v-if="passkeys.length && linked.some(provider => provider.connected)" class="mt-4"
+            :email="user.email" :providers="linked.filter(provider => provider.connected && provider.available)" :back="lostPasskey" @removed="refresh()"
+          />
         </section>
 
         <section class="mt-6">

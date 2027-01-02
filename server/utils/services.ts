@@ -73,6 +73,12 @@ async function disconnect(db: Db, vault: Vault, userId: string, rows: (Service &
   return { unconfirmed, failed }
 }
 
+/** Disconnects every service of this person, also one that they never finished connecting. */
+export async function disconnectAll(db: Db, userId: string, keys: () => string) {
+  const rows = await db.select().from(services).where(eq(services.userId, userId))
+  return rows.length ? disconnect(db, serviceVault(db, keys(), userId), userId, rows) : { unconfirmed: [], failed: [] }
+}
+
 const known = ({ name, description, reads, hash }: Pick<LiveTool, keyof ServiceTool & keyof LiveTool>): ServiceTool => ({ name, description: description.slice(0, 200), reads, hash })
 
 /** What the service says now about one tool, and whether the person knew it like that. */
@@ -164,7 +170,7 @@ export function serveServices(event: H3Event, db: Db, session: { id: string; use
       await requireRecentPasskey(db, session)
       return { url: await connect(db, vault, userId, url.href, event.url.origin) }
     })
-    .delete("/api/services", async () => disconnect(db, vault, userId, await db.select().from(services).where(eq(services.userId, userId))))
+    .delete("/api/services", async () => disconnectAll(db, userId, () => keys))
     .get("/api/services/approvals/:approval", async event => {
       const found = await approval(event)
       return { ...found, service: await shown(found.service) }

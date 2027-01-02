@@ -45,10 +45,11 @@ const { setAuthRuntimeEnvResolver } = await import("@vite-hub/auth/runtime/serve
 setAuthRuntimeEnvResolver(() => env)
 const { handleAuth } = await import("vite-hub/auth/server")
 const { default: middleware } = await import("../server/middleware/services.ts")
-const [{ default: approve }, { default: change }, { default: operations }, { default: mcp }] = await Promise.all([
+const [{ default: removeLost }, { default: approve }, { default: change }, { default: operations }, { default: mcp }] = await Promise.all([
+  import("../server/api/passkeys.delete.ts"),
   import("../server/api/device/approve.post.ts"), import("../server/api/workspaces/[id]/machines/[machineId].patch.ts"), import("../server/operations/everyplace.ts"), import("../server/routes/mcp.ts"),
 ])
-const app = new H3().use(middleware).all("/api/auth/**", event => handleAuth(event)).post("/api/device/approve", approve).patch("/api/workspaces/:id/machines/:machineId", change).all("/mcp", mcp)
+const app = new H3().use(middleware).all("/api/auth/**", event => handleAuth(event)).post("/api/device/approve", approve).patch("/api/workspaces/:id/machines/:machineId", change).delete("/api/passkeys", removeLost).all("/mcp", mcp)
 
 // GitHub, where the code of a sign-in is the name of the person.
 const others = globalThis.fetch
@@ -516,4 +517,58 @@ test("overlapping checks keep one verification per session", async () => {
   const { keepPasskeyCheck } = await import("../server/utils/recent-passkey.ts")
   await Promise.all([keepPasskeyCheck(db, "overlap"), keepPasskeyCheck(db, "overlap")])
   assert.equal(sqlite.prepare("SELECT count(*) AS checks FROM verification WHERE identifier = 'passkey-check:overlap'").get()!.checks, 1)
+})
+
+/** Somebody who says that they lost their passkeys. */
+const lost = ({ ask }: Person) => ask("/api/passkeys", undefined, "DELETE")
+/** How many the answer lists. `ask` spreads a list into its numbers. */
+const count = (answer: object) => Object.keys(answer).filter(key => /^\d+$/.test(key)).length
+const passkeys = async ({ ask }: Person) => count(await ask("/api/auth/passkey/list-user-passkeys"))
+
+test("somebody who lost their passkey signs in again and starts without it, and nothing that it let in stays", async context => {
+  const una = await person("una"), key = device(), vic = await person("vic")
+  await una.add(key)
+  await vic.add(device())
+  const notes = await connect(una, "una.example")
+  await connect(vic, "vic.example")
+  const chat = await assistant(una, "openid offline_access services:write")
+  await chat.consent()
+  const call = await chat.connect(), { approval } = await call("write_service", { service: notes.id, tool: "add_note", input: { title: "Milk" } })
+  context.mock.timers.enable({ apis: ["Date"], now: Date.now() + 6 * 60_000 })
+  const { status, data } = await lost(una)
+  assert.deepEqual([status, data, await passkeys(una)], [403, { signIn: true }, 1], "an old session")
+  assert.equal((await una.ask("/api/services")).services.length, 1)
+
+  const laptop = await person("una"), tablet = await person("una")
+  await tablet.use(key)
+  const answer = await lost(laptop)
+  assert.deepEqual([answer.status, answer.unconfirmed, answer.failed], [200, [], []])
+  assert.deepEqual([await passkeys(laptop), (await laptop.ask("/api/services")).services], [0, []])
+  assert.equal((await laptop.ask(`/api/services/approvals/${approval}`)).status, 404)
+  for (const browser of [una, tablet]) assert.equal((await browser.ask("/api/auth/passkey/list-user-passkeys")).code, "UNAUTHORIZED")
+  await assert.rejects(call(), "the assistant")
+  assert.deepEqual(count(await laptop.ask("/api/auth/oauth2/get-consents")), 0)
+  assert.deepEqual(notes.online.calls, [])
+  assert.deepEqual([await passkeys(vic), (await vic.ask("/api/services")).services.length], [1, 1], "another account")
+
+  assert.equal(await start(laptop, "una.example"), "add")
+  assert.notEqual((await laptop.use(key)).status, 200, "the lost passkey")
+  assert.equal((await laptop.add(device())).status, 200)
+  assert.match(await start(laptop, "una.example"), /^https:/)
+})
+
+test("an account keeps its passkeys while a service is still connected, and when they are the only way in", async context => {
+  const wes = await person("wes"), key = device()
+  await wes.add(key)
+  await connect(wes, "wes.example")
+  sqlite.exec("CREATE TEMP TRIGGER fail_disconnect BEFORE DELETE ON services BEGIN SELECT RAISE(ABORT, 'disconnect failed'); END")
+  context.after(() => { sqlite.exec("DROP TRIGGER IF EXISTS fail_disconnect") })
+  assert.deepEqual([(await lost(wes)).failed, await passkeys(wes)], [["wes.example"], 1])
+  sqlite.exec("DROP TRIGGER fail_disconnect")
+  assert.deepEqual([(await lost(wes)).failed, await passkeys(wes)], [[], 0])
+
+  const xan = await person("xan"), { user } = await xan.ask("/api/auth/get-session")
+  await xan.add(device())
+  sqlite.prepare("DELETE FROM account WHERE user_id = ?").run(user.id)
+  assert.deepEqual([(await lost(xan)).status, await passkeys(xan)], [409, 1])
 })
