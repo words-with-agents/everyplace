@@ -1003,20 +1003,36 @@ for (const timing of ["before", "after"]) test(`an aborted last listener finishe
   assert.equal(released!.takenAt, null)
 })
 
-for (const timing of ["before", "before with goodbye", "after", "after with goodbye", "stalled"]) test(`an aborted retry preserves a decline (timing: ${timing})`, async () => {
+for (const timing of ["before", "before with goodbye", "before retry lookup with goodbye", "after", "after with goodbye", "stalled"]) test(`an aborted retry preserves a decline (timing: ${timing})`, async () => {
   const controller = new AbortController()
   const store = memoryStore()
   const { channel, notices } = fakeChannel()
+  let abortOnFind = false
   const app = createConnectApp({
     channel: timing === "stalled" ? { ...channel, connections: () => new Promise<number>(() => {}) } : undefined,
     authenticate: () => "ada",
     store: {
       ...store,
+      async find(...args) {
+        const found = await store.find(...args)
+        if (abortOnFind) {
+          abortOnFind = false
+          await post(app, "bye", { id: "replacement" })
+          controller.abort()
+        }
+        return found
+      },
       async update(owner, match, patch) {
         if (patch.takenBy === "replacement") {
           const claimed = !timing.startsWith("before") ? await store.update(owner, match, patch) : undefined
           const result = await ack(app, { id: match.ids![0]!, status: "elsewhere", listener: "one" })
           assert.deepEqual(result.body, { recorded: true, status: "sent" })
+          if (timing === "before retry lookup with goodbye") {
+            const missed = await store.update(owner, match, patch)
+            assert.equal(missed.length, 0)
+            abortOnFind = true
+            return missed
+          }
           if (timing.endsWith("with goodbye") || timing === "stalled") await post(app, "bye", { id: "replacement" })
           controller.abort()
           if (claimed) return claimed

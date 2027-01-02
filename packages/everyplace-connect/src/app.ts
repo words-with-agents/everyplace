@@ -179,7 +179,9 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
     const expectedClaims = new Map(page.map((notice) => [notice.id, notice.claimId ?? null]))
     const taken = await store.update(owner, { ...due, ids, expectedClaims, notDeclinedBy: listener }, { takenAt: now, takenBy: listener, claimId })
     if (!taken.length && retry && !signal.aborted && page.some((notice) => notice.claimId)) {
-      return take(owner, listener, after, starts, signal, false)
+      const retried = await take(owner, listener, after, starts, signal, false)
+      // An aborted retry lookup leaves the original missed claims to reconcile below.
+      if (retried.length || !signal.aborted) return retried
     }
     if (signal.aborted) {
       // The store checks for intervening declines atomically when restoring a claim.
