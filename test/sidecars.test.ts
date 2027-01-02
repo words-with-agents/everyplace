@@ -227,6 +227,26 @@ test("a blocked update retains links to the previously validated file list", t =
   assert.ok(lstatSync(join(paths.home, ".agents/skills/pdf")).isSymbolicLink())
 })
 
+test("an update blocked by a local edit keeps the links of an older installation whose file list changed", t => {
+  const { paths, sync } = olderInstall(t)
+  const edited = join(paths.store, "skills/pdf/scripts/fill.sh")
+  const script = readFileSync(edited)
+  const links = [".agents", ".claude"].map(agent => join(paths.home, agent, "skills/pdf"))
+  writeFileSync(edited, "edited here")
+  writeFileSync(join(paths.from, "pdf/scripts/new.sh"), "new")
+  importSidecars({ ...paths, refresh: true })
+  const source = required(["assets/logo.png", "scripts/fill.sh", "scripts/new.sh"])
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const report = sync(source)
+    assert.match(report.conflicts[0], /local changes/)
+    assert.deepEqual([report.linked, report.removed], [[], []])
+    for (const link of links) assert.equal(readFileSync(join(link, "scripts/fill.sh"), "utf8"), "edited here")
+  }
+  writeFileSync(edited, script)
+  assert.deepEqual(sync(source).conflicts, [])
+  for (const link of links) assert.equal(readFileSync(join(link, "scripts/new.sh"), "utf8"), "new")
+})
+
 test("a broken index is unreadable and an index link is not followed", t => {
   const { paths, sync } = olderInstall(t)
   const current = join(paths.dir, "pdf/.everyplace-sidecars.json")

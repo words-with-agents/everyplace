@@ -391,8 +391,10 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
       }
       if (keptBlocked) report.kept.push(keptBlocked)
       preserveSkill(name, previous)
+      const tracked = attachments.map(rel => rel.slice(prefix.length))
+      // A local change leaves the folder as it was linked, so the files it had are the ones it needs.
       // Older manifests tracked installed files without recording sidecar requirements.
-      const requiredFiles = installedAttachments(attachments.map(rel => rel.slice(prefix.length)), oldRequirements[name], requirement)
+      const requiredFiles = keptBlocked ? tracked : installedAttachments(tracked, oldRequirements[name], requirement)
       const installed = requiredFiles?.length && previous.includes(skillPath)
         && requiredFiles.every(rel => regularFile(store, prefix + rel, storeDirs))
       if ((requirement === undefined || installed) && regularFile(store, skillPath, storeDirs)) keepLinks.add(name)
