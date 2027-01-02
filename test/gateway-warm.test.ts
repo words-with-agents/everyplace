@@ -8,6 +8,7 @@ import { join } from "node:path"
 import { PassThrough } from "node:stream"
 import test from "node:test"
 import { promisify } from "node:util"
+import { Worker } from "node:worker_threads"
 // @ts-expect-error plain JavaScript package
 import { serveGateway } from "../cli/src/gateway.mjs"
 // @ts-expect-error plain JavaScript package
@@ -721,13 +722,12 @@ test("renewing a token can reorder saved sign-ins and scopes", t => {
     writeFileSync(join(home, ".credentials.json"), JSON.stringify(rows))
     return signInStamp(home)
   }
-  const docs = { client_id: "docs", scopes: ["read", "write"], access_token: "old" }
-  const mail = { client_id: "mail" }
+  const docs = { server_name: "docs", client_id: "docs", scopes: ["read", "write"], access_token: "old" }
+  const mail = { server_name: "mail", client_id: "mail" }
   const original = stamp({ docs, mail })
-  assert.deepEqual(stamp({ mail, docs: { ...docs, scopes: ["write", "read"], access_token: "new" } }), original)
-  const rotated = stamp({ docs: { ...docs, refresh_token: "rotated" }, mail })
-  assert.equal(rotated.identity, original.identity)
-  assert.notEqual(rotated.grants, original.grants)
+  assert.notEqual(stamp({ account: { id: "A" } }).identity, stamp({ account: { id: "other" } }).identity)
+  assert.equal(stamp({ mail, docs: { ...docs, scopes: ["write", "read"], access_token: "new" } }).identity, original.identity)
+  assert.equal(stamp({ docs: { ...docs, refresh_token: "rotated" }, mail }).identity, original.identity)
   assert.notEqual(stamp({ docs: { ...docs, account_id: "other" }, mail }).identity, original.identity)
   assert.notEqual(stamp({ docs }).identity, original.identity)
   assert.notEqual(stamp({ docs: { ...docs, scopes: ["read"] }, mail }).identity, original.identity)
@@ -780,4 +780,70 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     assert.ok(result.isError)
     assert.match(result.content[0].text, /changed during search/)
   })
+})
+
+test("a script whose thread waits for a CPU keeps its running time and still ends at the request's deadline", async t => {
+  await closeWarm()
+  t.after(closeWarm)
+  if (!Worker.prototype.cpuUsage) return t.skip("Requires worker CPU sampling")
+  const code = `let sum = 0; for (let i = 0; i < 3; i++) sum += (await call("docs.read", { i })).i; return sum`
+  const echo = async (_path: string, input: object) => ({ result: input })
+  const post = Worker.prototype.postMessage
+  // The engine's thread gets each message late and uses no CPU meanwhile, as when other processes hold every core.
+  t.mock.method(Worker.prototype, "postMessage", function (this: Worker, message: unknown) {
+    setTimeout(() => post.call(this, message), 400)
+  })
+  assert.deepEqual(await runScript(code, echo, { runMs: 250 }), { text: "3" })
+
+  // A thread that never gets a CPU neither answers nor ends.
+  t.mock.method(Worker.prototype, "postMessage", () => {})
+  const terminate = Worker.prototype.terminate
+  t.mock.method(Worker.prototype, "terminate", function (this: Worker) {
+    void terminate.call(this)
+    return new Promise(() => {})
+  })
+  const starved = await runScript(code, echo, { runMs: 250, deadline: performance.now() + 600 })
+  assert.match(starved.stopped, /did not finish within the 45 seconds/)
+})
+
+test("a request that expires during worker startup reports the deadline", async t => {
+  await closeWarm()
+  t.after(closeWarm)
+  const result = await runScript("return 1", assert.fail, { deadline: performance.now() })
+  assert.match(result.stopped, /did not finish within the 45 seconds/)
+})
+
+test("a loop still stops on Node versions without worker CPU sampling", async t => {
+  await closeWarm()
+  t.after(closeWarm)
+  const descriptor = Object.getOwnPropertyDescriptor(Worker.prototype, "cpuUsage")
+  if (descriptor) {
+    Object.defineProperty(Worker.prototype, "cpuUsage", { value: undefined })
+    t.after(() => { Object.defineProperty(Worker.prototype, "cpuUsage", descriptor) })
+  }
+  const result = await runScript("while (true) {}", assert.fail, { runMs: 100 })
+  assert.match(result.stopped, /more than 2 seconds/)
+})
+
+test("a read the gateway makes itself ends with the request and is named", async t => {
+  const home = mkdtempSync(join(tmpdir(), "gateway-warm-local-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const helper = join(home, "actions")
+  writeFileSync(helper, `#!${process.execPath}\nsetTimeout(() => {}, 20_000)\n`, { mode: 0o700 })
+  const left: number[] = []
+  const timeout = AbortSignal.timeout
+  t.mock.method(AbortSignal, "timeout", (ms: number) => {
+    left.push(ms)
+    return timeout.call(AbortSignal, 300)
+  })
+  const input = new PassThrough()
+  const output = new PassThrough()
+  const done = serveGateway({ env: { PATH: home, CODEX_HOME: home, EVERYPLACE_ACTIONS_HELPER: helper }, home, input, output, allowed: ["everyplace.actions-access"] })
+  const code = 'return await call("everyplace.actions-access", { repository: "example/project" })'
+  input.end(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "execute", arguments: { code } } }) + "\n")
+  const { result } = JSON.parse(String((await once(output, "data"))[0]))
+  await done
+  assert.match(result.content[0].text, /^Read 1 \(everyplace\.actions-access\) ran out of time/)
+  assert.equal(left.length, 1)
+  assert.ok(left[0]! > 30_000 && left[0]! <= 45_000, `${left[0]} ms left`)
 })
