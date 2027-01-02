@@ -26,7 +26,8 @@ export const useEveryplaceSession = () =>
 /** A Better Auth client failure as one sentence, or null when the person closed the passkey prompt. */
 export function authErrorText(error: { code?: string; message?: string } | null | undefined, fallback: string) {
   if (!error) return null
-  if (error.code === "AUTH_CANCELLED" || error.code === "ERROR_CEREMONY_ABORTED") return null
+  // Browsers report a closed prompt and one that ran out of time as the same error, and the auth client passes it on with this code.
+  if (["AUTH_CANCELLED", "ERROR_CEREMONY_ABORTED", "ERROR_PASSTHROUGH_SEE_CAUSE_PROPERTY"].includes(error.code ?? "")) return null
   return error.message || fallback
 }
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { createRequire } from "node:module"
-import { test } from "node:test"
+import { test, type TestContext } from "node:test"
 import { transformSync } from "esbuild"
 import * as vue from "vue"
 import * as consentAccess from "../app/utils/consent-access.ts"
@@ -22,6 +22,7 @@ import * as teleproxy from "../shared/teleproxy.ts"
 import * as aiPlugins from "../packages/ai-plugins/src/index.ts"
 import { decodeCatalogSnapshot } from "../app/utils/connection-catalog.ts"
 import * as connectionMigration from "../app/utils/connection-migration.ts"
+import { getPasskeyActions } from "@better-auth/passkey/client"
 import { authErrorText } from "../app/composables/useSession.ts"
 import { problemText } from "../app/utils/services.ts"
 import { component, render } from "./vue-sfc.ts"
@@ -157,6 +158,38 @@ for (const [action, argument] of [["addPasskey"], ["removePasskey", "pk_1"], ["c
     await page[action]!(argument as never)
     assert.deepEqual([toasts.map(toast => toast.title), page.busy!.value], [[unreachable], null])
   })
+/** The real passkey client in a browser whose prompt the person closes. */
+const closedPrompt = (context: TestContext) => {
+  const close = async () => { throw new DOMException("The operation either timed out or was not allowed. See: https://www.w3.org/TR/webauthn-2/#sctn-privacy-considerations-client.", "NotAllowedError") }
+  const before = ["navigator", "PublicKeyCredential"].map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const)
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { credentials: { create: close, get: close } } })
+  Object.defineProperty(globalThis, "PublicKeyCredential", { configurable: true, value: class {} })
+  context.after(() => { for (const [name, value] of before) Object.defineProperty(globalThis, name, value ?? { configurable: true, value: undefined }) })
+  const options = { data: { challenge: "AAAA", user: { id: "AAAA" }, allowCredentials: [], excludeCredentials: [] } }
+  return getPasskeyActions((async () => options) as never, { $listPasskeys: vue.ref(), $store: { notify() {} } } as never)
+}
+test("closing the passkey prompt says that no passkey was added, and signing in says nothing", async context => {
+  const toasts: object[] = [], { signIn, passkey } = closedPrompt(context)
+  const page = await setup("../account/Settings.vue", { ...settingsGlobals({ signIn, passkey }, {}), passkeyDeviceName: () => "Mac", useToast: () => ({ add: (toast: never) => toasts.push(toast) }) }, { "../../../shared/recent-passkey": recentPasskey }, { user: { id: "1" } })
+  await page.addPasskey!()
+  assert.deepEqual([toasts, page.busy!.value], [[{ title: "No passkey was added. Try again." }], null])
+  assert.equal(authErrorText((await signIn.passkey())?.error as never, "That passkey didn't work."), null)
+})
+for (const [name, check, shown] of [
+  ["a check the server refuses shows its reason", { error: { code: "TOO_MANY_REQUESTS", message: "Too many requests. Please try again later." } }, "Too many requests. Please try again later."],
+  ["a check the person closes asks for the passkey again", { error: { code: "AUTH_CANCELLED", message: "Auth cancelled" } }, "Confirm this with one of your passkeys first."],
+] as const)
+  test(`removing a passkey: ${name}`, async () => {
+    const toasts: { title: string }[] = []
+    const client = { signIn: { passkey: async () => check }, passkey: { deletePasskey: async () => ({ error: { code: recentPasskey.PASSKEY_CHECK_NEEDED, message: "Confirm this with one of your passkeys first." } }) } }
+    const page = await setup("../account/Settings.vue", { ...settingsGlobals(client, {}), useToast: () => ({ add: (toast: never) => toasts.push(toast) }) }, { "../../../shared/recent-passkey": recentPasskey }, { user: { id: "1" } })
+    await page.removePasskey!("pk_1" as never)
+    assert.deepEqual(toasts.map(toast => toast.title), [shown])
+  })
+test("renaming a passkey without a connection says so", async () => {
+  const page = await setup("../account/Settings.vue", settingsGlobals({ passkey: { updatePasskey: offline } }, {}), { "../../../shared/recent-passkey": recentPasskey }, { user: { id: "1" } })
+  await assert.rejects((page.saveRename as unknown as (id: string, name: string) => Promise<unknown>)("pk_1", "Mac"), { message: unreachable })
+})
 test("an endpoint that did not load does not blame the primary server", async () => {
   const page = loaded("TeleproxyEndpoint.vue", { useFetch: () => ({ data: vue.ref(), status: vue.ref("error"), error: vue.ref(failure(500, "Server error")), refresh() {} }) }, { "../../../shared/teleproxy": teleproxy, valibot })
   assert.match(await show(page, { workspaceId: "ws", machine: { id: "m", name: "M" } }), /Couldn’t load the endpoint\. Server error/)
