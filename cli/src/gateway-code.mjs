@@ -160,6 +160,17 @@ export async function runScript(code, read, { runMs = RUN_MS, deadline = Infinit
   worker.on("error", onDead)
   worker.on("exit", onDead)
 
+  const withinDeadline = async pending => {
+    if (!Number.isFinite(deadline)) return pending
+    let timer
+    try {
+      return await Promise.race([pending, new Promise(resolve => {
+        timer = setTimeout(resolve, deadline - performance.now())
+      })])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
   const arrival = async ms => {
     if (inbox.length) return
     let timer
@@ -222,16 +233,7 @@ export async function runScript(code, read, { runMs = RUN_MS, deadline = Infinit
     let message = await turn(false)
     if (message.started) message = await turn(true)
     for (let reads = 1; message.read; reads++) {
-      let timer
-      let outcome
-      try {
-        const pending = read(message.read.path, message.read.input, reads)
-        outcome = await Promise.race([pending, new Promise(resolve => {
-          if (Number.isFinite(deadline)) timer = setTimeout(resolve, deadline - performance.now())
-        })])
-      } finally {
-        clearTimeout(timer)
-      }
+      const outcome = await withinDeadline(read(message.read.path, message.read.input, reads))
       if (!outcome || performance.now() >= deadline) return stop(EXPIRED)
       if (outcome.reply) {
         if (!broken) {
@@ -253,7 +255,6 @@ export async function runScript(code, read, { runMs = RUN_MS, deadline = Infinit
     worker.off("error", onDead)
     worker.off("exit", onDead)
     if (reusable && !broken) parkWarm(worker)
-    else if (performance.now() >= deadline) void worker.terminate()
-    else await worker.terminate()
+    else await withinDeadline(worker.terminate())
   }
 }

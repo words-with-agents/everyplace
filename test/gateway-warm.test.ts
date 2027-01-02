@@ -786,6 +786,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
 test("a script whose thread waits for a CPU keeps its running time and still ends at the request's deadline", async t => {
   await closeWarm()
   t.after(closeWarm)
+  if (!Worker.prototype.cpuUsage) return t.skip("Requires worker CPU sampling")
   const code = `let sum = 0; for (let i = 0; i < 3; i++) sum += (await call("docs.read", { i })).i; return sum`
   const echo = async (_path: string, input: object) => ({ result: input })
   const post = Worker.prototype.postMessage
@@ -818,9 +819,10 @@ test("a loop still stops on Node versions without worker CPU sampling", async t 
   await closeWarm()
   t.after(closeWarm)
   const descriptor = Object.getOwnPropertyDescriptor(Worker.prototype, "cpuUsage")
-  if (!descriptor) return
-  Object.defineProperty(Worker.prototype, "cpuUsage", { value: undefined })
-  t.after(() => { Object.defineProperty(Worker.prototype, "cpuUsage", descriptor) })
+  if (descriptor) {
+    Object.defineProperty(Worker.prototype, "cpuUsage", { value: undefined })
+    t.after(() => { Object.defineProperty(Worker.prototype, "cpuUsage", descriptor) })
+  }
   const result = await runScript("while (true) {}", assert.fail, { runMs: 100 })
   assert.match(result.stopped, /more than 2 seconds/)
 })

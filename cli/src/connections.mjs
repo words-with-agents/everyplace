@@ -568,6 +568,7 @@ export function createCodexMcpSession(env, cwd, {
     if (closed) throw new CodexError("Codex session closed", "CODEX_TRANSPORT")
     clearIdle()
     const deadline = performance.now() + timeoutMs
+    let pendingCalls = 0
     let { state, reused } = await ensure(deadline, waitFor, waitForSet, search, publicOnly, broad)
     const aliases = waitFor !== undefined ? [waitFor] : useTargetedSet(waitFor, waitForSet) ? [...waitForSet] : undefined
     let servers
@@ -632,6 +633,7 @@ export function createCodexMcpSession(env, cwd, {
       if (search) return await callback(servers, undefined, conn.publicSearch)
       const currentState = state
       return await callback(servers, async (server, tool, args) => {
+        pendingCalls++
         try {
           const result = await conn.callTool(server, tool, args, deadline)
           if (result?.isError || fresh) currentState.servers.delete(server.name)
@@ -639,6 +641,8 @@ export function createCodexMcpSession(env, cwd, {
         } catch (error) {
           currentState.servers.delete(server.name)
           throw error
+        } finally {
+          pendingCalls--
         }
       }, undefined, alias => currentState.servers.delete(alias))
     } catch (error) {
@@ -651,7 +655,9 @@ export function createCodexMcpSession(env, cwd, {
       }
       throw error
     } finally {
-      if (state?.conn.dead) await drop(state)
+      // A script deadline can end the callback before Codex reports its own timeout.
+      if (state && pendingCalls) void drop(state, { force: true })
+      else if (state?.conn.dead) await drop(state)
       else if (state) release(state)
     }
   }
