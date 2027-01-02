@@ -119,6 +119,34 @@ test("a synced file that a local hook or allow rule names by its full path keeps
   assert.equal(pc.read(CHECK), "one\n")
 })
 
+test("a hook can name the resolved path through a linked data directory", (t) => {
+  const pc = computer(t)
+  const data = join(pc.home, "actual")
+  mkdirSync(data, { recursive: true })
+  symlinkSync(data, join(pc.home, "data"), "junction")
+  pc.sync([script("one")])
+  pc.hook(`sh "${fs.realpathSync(join(pc.store, "scripts/guard.sh"))}"`)
+  assert.equal(pc.sync([script("two")]).waiting.length, 1)
+  assert.equal(pc.read("scripts/guard.sh"), "one")
+})
+
+test("a settings read error does not release a held script", (t) => {
+  const pc = computer(t)
+  pc.sync([script("one")])
+  pc.hook(`sh "${pc.store}/scripts/guard.sh"`)
+  const { readFileSync } = fs
+  const read = t.mock.method(fs, "readFileSync", (...args: Parameters<typeof readFileSync>) => {
+    if (args[0] === join(pc.home, ".claude/settings.json")) throw Object.assign(new Error("read failed"), { code: "EIO" })
+    return readFileSync(...args)
+  })
+  syncBuiltinESMExports()
+  try { assert.throws(() => pc.sync([script("two")]), /read failed/) } finally {
+    read.mock.restore()
+    syncBuiltinESMExports()
+  }
+  assert.equal(pc.read("scripts/guard.sh"), "one")
+})
+
 test("a file that no local hook or allow rule names by its full path syncs without a question", (t) => {
   const check = `~/.claude/skills/notes/scripts/check.sh`
   const forms: [string, (pc: Computer) => void][] = [

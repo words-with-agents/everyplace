@@ -101,7 +101,9 @@ const modeChanged = (stat, mode) => mode !== undefined && process.platform !== "
 const hookFiles = (home, env) => [["claude", "settings.json"], ["codex", "hooks.json"], ["codex", "config.toml"]].flatMap(([agent, file]) => {
   const accounts = join(claudePool(home, env), agent)
   let names = []
-  try { names = readdirSync(accounts) } catch {}
+  try { names = readdirSync(accounts) } catch (error) {
+    if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error
+  }
   return [join(home, `.${agent}`, file), ...names.map(name => join(accounts, name, file))]
 })
 
@@ -110,9 +112,14 @@ const texts = value => list(value).filter(entry => typeof entry === "string")
 
 /** The commands that a settings file runs or allows. An agent runs none from a file that nobody can parse. */
 function hookCommands(file) {
-  let settings
+  let text, settings
   try {
-    const text = readFileSync(file, "utf8").replace(/^\uFEFF/, "")
+    text = readFileSync(file, "utf8").replace(/^\uFEFF/, "")
+  } catch (error) {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return []
+    throw error
+  }
+  try {
     settings = file.endsWith(".toml") ? readToml(text) : JSON.parse(text)
   } catch { return [] }
   const groups = settings?.disableAllHooks === true ? [] : Object.values(settings?.hooks ?? {}).flatMap(list)
@@ -323,9 +330,10 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
   const named = rel => {
     if (!/^(scripts|skills)\//.test(rel) || rel.endsWith(".md")) return false
     commands ??= plain(hookFiles(home, env).flatMap(hookCommands).join("\n")).replace(/(~|\$HOME|\$\{HOME\})\//g, () => plain(join(home, "/")))
+    if (!commands) return false
     const links = rel.startsWith("skills/") ? destinations.map(([, dir]) => join(dir, rel.slice(7))) : []
     // The path counts only where it is not a part of a longer one.
-    return [join(store, rel), ...links].some(path => commands.split(plain(path))
+    return [join(store, rel), realpathSync(join(store, rel)), ...links].some(path => commands.split(plain(path))
       .some((after, i, parts) => i > 0 && !/[\w./-]$/.test(parts[i - 1]) && !/^[\w./~+@-]/.test(after)))
   }
   const waits = (rels, removed = false, desired, imported = false) => {
