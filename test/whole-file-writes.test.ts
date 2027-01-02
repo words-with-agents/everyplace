@@ -1,13 +1,15 @@
 import assert from "node:assert/strict"
-import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
 import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
-import { apply } from "../cli/src/apply.mjs"
+import { apply, checkInstallation, detach } from "../cli/src/apply.mjs"
 // @ts-expect-error plain JavaScript package
 import { createFile, unfinishedWrites } from "../cli/src/files.mjs"
+// @ts-expect-error plain JavaScript package
+import { importSidecars } from "../cli/src/sidecars.mjs"
 // @ts-expect-error plain JavaScript package
 import { teleproxyService } from "../cli/src/teleproxy-service.mjs"
 import { diskFull } from "./disk-full.ts"
@@ -267,4 +269,319 @@ test("a power cut at any step of an instruction sync loses no edit and invents n
     }
   }
   t.diagnostic(`${cases} syncs`)
+})
+
+test("the next sync replaces interrupted store writes and keeps subsequent edits", (t) => {
+  const root = folder(t)
+  for (const firstInstall of [true, false]) for (const edit of [true, false]) {
+    const home = join(root, `${firstInstall}-${edit}`)
+    const store = join(home, "workspace")
+    const manifest = join(store, ".everyplace-manifest.json")
+    const connection = join(store, "connections.json")
+    const reference = join(store, "skills", "backup", "reference.md")
+    const extra = join(store, "skills", "backup", "intermediate.md")
+    const script = join(store, "scripts", "intermediate")
+    const from = join(home, "import")
+    const sidecars = join(home, "sidecars")
+    const source = join(from, "local")
+    const executable = join(store, "skills", "local", "run.sh")
+    const localBody = "---\nname: local\ndescription: Local tools\n---\nRun the script."
+    mkdirSync(source, { recursive: true })
+    writeFileSync(join(source, "SKILL.md"), localBody)
+    const sync = (version: number) => {
+      writeFileSync(join(source, "run.sh"), `echo ${version}`, { mode: 0o755 })
+      assert.deepEqual(importSidecars({ from, home, store, dir: sidecars, refresh: true }).imported, ["local"])
+      return apply({ home, store, sidecars, items: [
+        { kind: "connection", name: "sample", body: `https://test.invalid/${version}` },
+        ...(version === 2 ? [{ kind: "script", name: "intermediate", body: "Version 2" }] : []),
+        { kind: "skill", name: "backup", body: `Save a copy, version ${version}.`, files: {
+          "reference.md": `Reference ${version}`,
+          ...(version === 2 ? { "intermediate.md": "Only in version 2" } : {}),
+        } },
+        { kind: "skill", name: "local", body: localBody },
+      ] })
+    }
+    if (!firstInstall) sync(1)
+    let replaced = false
+    const restore = watchDisk(t, ({ call, path }) => {
+      if (call !== "rename") return
+      if (path === connection) replaced = true
+      if (path === manifest && replaced) throw new Error("interrupted install")
+    })
+    try {
+      assert.throws(() => sync(2), /interrupted install/)
+    } finally {
+      restore()
+    }
+    assert.equal(readFileSync(reference, "utf8"), "Reference 2")
+    assert.equal(existsSync(extra), true)
+    assert.equal(statSync(executable).mode & 0o777, 0o755)
+    if (edit) for (const path of [reference, script]) writeFileSync(path, "My changes")
+    if (edit) chmodSync(executable, 0o644)
+
+    const report = sync(3)
+    assert.equal(JSON.parse(readFileSync(connection, "utf8"))[0].url, "https://test.invalid/3")
+    assert.deepEqual(report.kept, edit ? [reference, executable, script] : [])
+    assert.equal(readFileSync(reference, "utf8"), edit ? "My changes" : "Reference 3")
+    assert.equal(readFileSync(executable, "utf8"), edit ? "echo 2" : "echo 3")
+    assert.equal(statSync(executable).mode & 0o777, edit ? 0o644 : 0o755)
+    assert.equal(existsSync(extra), edit)
+    if (edit) assert.equal(readFileSync(script, "utf8"), "My changes")
+    else assert.equal(existsSync(script), false)
+  }
+})
+
+test("an interrupted install recovers when the filesystem does not track POSIX modes", (t) => {
+  const home = folder(t)
+  const store = join(home, "workspace")
+  const manifest = join(store, ".everyplace-manifest.json")
+  const connection = join(store, "connections.json")
+  const attachment = join(store, "skills", "backup", "reference.md")
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!
+  Object.defineProperty(process, "platform", { ...platform, value: "win32" })
+  t.after(() => { Object.defineProperty(process, "platform", platform) })
+  const lstat = fs.lstatSync
+  const stat = t.mock.method(fs, "lstatSync", (...args: Parameters<typeof lstat>) => {
+    const result = lstat(...args)
+    if (result?.isFile()) Object.assign(result, { mode: typeof result.mode === "bigint" ? 0o100666n : 0o100666 })
+    return result
+  })
+  syncBuiltinESMExports()
+  t.after(() => { stat.mock.restore(); syncBuiltinESMExports() })
+  const sync = (version: number) => apply({ home, store, items: [
+    { kind: "connection", name: "sample", body: `https://test.invalid/${version}` },
+    { kind: "skill", name: "backup", body: "Save a copy.", files: { "reference.md": `Reference ${version}` } },
+  ] })
+
+  sync(1)
+  let written = false
+  const restore = watchDisk(t, ({ call, path }) => {
+    if (call !== "rename") return
+    if (path === connection) written = true
+    if (path === manifest && written) throw new Error("interrupted install")
+  })
+  try { assert.throws(() => sync(2), /interrupted install/) } finally { restore() }
+
+  assert.deepEqual(sync(3).kept, [])
+  assert.equal(checkInstallation(store), 0)
+  assert.equal(readFileSync(attachment, "utf8"), "Reference 3")
+  assert.equal(JSON.parse(readFileSync(connection, "utf8"))[0].url, "https://test.invalid/3")
+})
+
+test("sync accepts a timestamp change and keeps a concurrent edit without stopping other writes", (t) => {
+  const home = folder(t)
+  const store = join(home, "workspace")
+  const script = (name: string) => join(store, "scripts", name)
+  const sync = (version: number) => apply({ home, store, items: ["touched", "edited", "other"].map(name => ({ kind: "script", name, body: `Version ${version}` })) })
+  sync(1)
+  const manifest = join(store, ".everyplace-manifest.json")
+  let touched = false
+  const restore = watchDisk(t, ({ call, path }) => {
+    if (call !== "rename" || path !== manifest || touched) return
+    touched = true
+    utimesSync(script("touched"), 0, 0)
+    writeFileSync(script("edited"), "My change")
+  })
+  try { assert.deepEqual(sync(2).kept, [script("edited")]) } finally { restore() }
+  assert.equal(readFileSync(script("touched"), "utf8"), "Version 2")
+  assert.equal(readFileSync(script("edited"), "utf8"), "My change")
+  assert.equal(readFileSync(script("other"), "utf8"), "Version 2")
+})
+
+test("an interrupted checkpoint leaves the old skill and attachment available", (t) => {
+  const home = folder(t)
+  const store = join(home, "workspace")
+  const manifest = join(store, ".everyplace-manifest.json")
+  const oldSkill = join(store, "skills", "old", "SKILL.md")
+  const oldFile = join(store, "skills", "backup", "old.md")
+  const sync = (name: string) => apply({ home, store, items: [
+    { kind: "skill", name, body: "Save a copy." },
+    { kind: "skill", name: "backup", body: "Save another copy.", files: { [`${name}.md`]: name } },
+  ] })
+  sync("old")
+  const restore = watchDisk(t, ({ call, path }) => {
+    if (call === "rename" && path === manifest) throw new Error("interrupted checkpoint")
+  })
+  try { assert.throws(() => sync("new"), /interrupted checkpoint/) } finally { restore() }
+  assert.ok(existsSync(oldSkill))
+  assert.ok(existsSync(oldFile))
+  assert.deepEqual(sync("new").kept, [])
+  assert.equal(existsSync(oldSkill), false)
+  assert.equal(existsSync(oldFile), false)
+})
+
+test("a skill changed while the checkpoint is saved stays whole", async (t) => {
+  const original = { "one.md": "One", "two.md": "Two" }
+  const cases: Record<string, { files?: Record<string, string>, change: (skill: string, outside: string) => void, check: (skill: string, outside: string) => void, kept: boolean }> = {
+    "an edited attachment": {
+      change: skill => writeFileSync(join(skill, "two.md"), "My change"),
+      check: skill => {
+        assert.equal(readFileSync(join(skill, "one.md"), "utf8"), "One")
+        assert.equal(readFileSync(join(skill, "two.md"), "utf8"), "My change")
+        assert.match(readFileSync(join(skill, "SKILL.md"), "utf8"), /Version 1/)
+      },
+      kept: true,
+    },
+    "an edit to an attachment the update leaves alone": {
+      files: { "one.md": "One, version 2", "two.md": "Two" },
+      change: skill => writeFileSync(join(skill, "two.md"), "My change"),
+      check: skill => {
+        assert.equal(readFileSync(join(skill, "one.md"), "utf8"), "One")
+        assert.equal(readFileSync(join(skill, "two.md"), "utf8"), "My change")
+        assert.match(readFileSync(join(skill, "SKILL.md"), "utf8"), /Version 1/)
+      },
+      kept: true,
+    },
+    "a folder replaced with a link": {
+      change: (skill, outside) => { fs.cpSync(skill, outside, { recursive: true }); fs.rmSync(skill, { recursive: true }); fs.symlinkSync(outside, skill) },
+      check: (skill, outside) => {
+        assert.ok(fs.lstatSync(skill).isSymbolicLink())
+        for (const [name, text] of Object.entries(original)) assert.equal(readFileSync(join(outside, name), "utf8"), text)
+        assert.match(readFileSync(join(outside, "SKILL.md"), "utf8"), /Version 1/)
+      },
+      kept: true,
+    },
+    "a folder replaced with a file": {
+      change: skill => { fs.rmSync(skill, { recursive: true }); writeFileSync(skill, "My file") },
+      check: skill => assert.equal(readFileSync(skill, "utf8"), "My file"),
+      kept: true,
+    },
+    "a deleted attachment": {
+      change: skill => fs.unlinkSync(join(skill, "two.md")),
+      check: skill => assert.equal(readFileSync(join(skill, "two.md"), "utf8"), "Two, version 2"),
+      kept: false,
+    },
+    "an attachment that becomes a folder": {
+      files: { "one.md": "One, version 2", "two.md/page.md": "Page" },
+      change: () => {},
+      check: skill => assert.equal(readFileSync(join(skill, "two.md", "page.md"), "utf8"), "Page"),
+      kept: false,
+    },
+  }
+  for (const [name, { files, change, check, kept }] of Object.entries(cases)) await t.test(name, (t) => {
+    const home = folder(t)
+    const store = join(home, "workspace")
+    const skill = join(store, "skills", "backup")
+    const outside = join(home, "outside")
+    const sync = (version: number, attachments: Record<string, string>) => apply({ home, store, items: [
+      { kind: "skill", name: "backup", body: `Version ${version}`, files: attachments },
+      { kind: "script", name: "other", body: `Version ${version}` },
+    ] })
+    const next = files ?? { "one.md": "One, version 2", "two.md": "Two, version 2" }
+    sync(1, original)
+    let changed = false
+    const restore = watchDisk(t, ({ call, path }) => {
+      if (call !== "rename" || path !== join(store, ".everyplace-manifest.json") || changed) return
+      changed = true
+      change(skill, outside)
+    })
+    let report
+    try { report = sync(2, next) } finally { restore() }
+    assert.ok(changed)
+    assert.equal(report.kept.length + report.conflicts.length > 0, kept)
+    assert.equal(readFileSync(join(store, "scripts", "other"), "utf8"), "Version 2")
+    check(skill, outside)
+    sync(2, next)
+    check(skill, outside)
+  })
+})
+
+test("renaming an attachment only by case works where names ignore case", (t) => {
+  const home = folder(t)
+  const store = join(home, "workspace")
+  const skill = join(store, "skills", "backup")
+  const sync = (name: string, text: string) => apply({ home, store, items: [{ kind: "skill", name: "backup", body: "Save a copy.", files: { [name]: text } }] })
+  sync("guide.md", "Guide 1")
+  // The old file answers to both names, as on macOS and Windows.
+  const { lstatSync } = fs
+  const stat = t.mock.method(fs, "lstatSync", (path: fs.PathLike, options?: fs.StatSyncOptions) =>
+    lstatSync(String(path) === join(skill, "Guide.md") && existsSync(join(skill, "guide.md")) ? join(skill, "guide.md") : path, options))
+  syncBuiltinESMExports()
+  t.after(() => { stat.mock.restore(); syncBuiltinESMExports() })
+
+  const report = sync("Guide.md", "Guide 2")
+  assert.deepEqual([report.kept, report.conflicts], [[], []])
+  assert.deepEqual(fs.readdirSync(skill).sort(), ["Guide.md", "SKILL.md"])
+  assert.equal(readFileSync(join(skill, "Guide.md"), "utf8"), "Guide 2")
+})
+
+test("an interrupted first install keeps edited skills whole and removes abandoned links", (t) => {
+  const home = folder(t)
+  const store = join(home, "workspace")
+  const skill = join(store, "skills", "backup")
+  const links: string[] = []
+  const restore = watchDisk(t, ({ call, path }) => {
+    if (call === "link") links.push(path)
+    if (links.length && call === "rename" && path === join(store, ".everyplace-manifest.json")) throw new Error("interrupted install")
+  })
+  try {
+    assert.throws(() => apply({ home, store, items: [
+      { kind: "skill", name: "backup", body: "Version 1", files: { "guide.md": "Guide" } },
+      { kind: "skill", name: "obsolete", body: "Old" },
+    ] }), /interrupted install/)
+  } finally { restore() }
+  writeFileSync(join(skill, "guide.md"), "My edit")
+  const retry = () => apply({ home, store, items: [{ kind: "skill", name: "backup", body: "Version 2" }] })
+  assert.ok(retry().kept.includes(join(skill, "guide.md")))
+  assert.ok(retry().kept.includes(join(skill, "guide.md")))
+  assert.match(readFileSync(join(skill, "SKILL.md"), "utf8"), /Version 1/)
+  const obsolete = links.filter(link => basename(link) === "obsolete")
+  assert.ok(obsolete.length)
+  for (const link of obsolete) assert.equal(fs.lstatSync(link, { throwIfNoEntry: false }), undefined)
+})
+
+test("cleanup skips a scripts folder replaced by a link during the checkpoint", (t) => {
+  const home = folder(t)
+  const store = join(home, "workspace")
+  const scripts = join(store, "scripts")
+  const outside = join(home, "outside")
+  const script = (name: string, body: string) => ({ kind: "script", name, body })
+  apply({ home, store, items: [script("one", "Old"), script("two", "Keep")] })
+  const restore = watchDisk(t, ({ call, path }) => {
+    if (call !== "rename" || path !== join(store, ".everyplace-manifest.json") || existsSync(outside)) return
+    fs.renameSync(scripts, outside)
+    fs.symlinkSync(outside, scripts, "dir")
+  })
+  try { apply({ home, store, items: [script("one", "New")] }) } finally { restore() }
+  assert.equal(readFileSync(join(outside, "two"), "utf8"), "Keep")
+})
+
+test("unpair keeps a link replaced while its target is being checked", (t) => {
+  const home = folder(t)
+  const store = join(home, "workspace")
+  const [link] = apply({ home, store, items: [{ kind: "skill", name: "backup", body: "Save" }] }).linked
+  const mine = join(home, "mine")
+  mkdirSync(mine)
+  const read = fs.readlinkSync
+  let replaced = false
+  const mock = t.mock.method(fs, "readlinkSync", (path: fs.PathLike) => {
+    const target = read(path)
+    if (path === link && !replaced) {
+      replaced = true
+      unlinkSync(link)
+      fs.symlinkSync(mine, link, "dir")
+    }
+    return target
+  })
+  syncBuiltinESMExports()
+  try { detach(store) } finally { mock.mock.restore(); syncBuiltinESMExports() }
+  assert.ok(replaced)
+  assert.equal(read(link), mine)
+})
+
+test("the final manifest never gets ahead of scripts and skill attachments", (t) => {
+  const home = folder(t)
+  const store = join(home, "workspace")
+  const disk = fragileDisk(t)
+  const sync = (body: string) => apply({ home, store, items: [
+    { kind: "script", name: "notes", body },
+    { kind: "skill", name: "backup", body, files: { "guide.md": body } },
+  ] })
+  sync("Old")
+  disk.lose(states => states)
+  sync("New")
+  disk.lose(() => 0)
+  assert.deepEqual(sync("Latest").kept, [])
+  assert.equal(readFileSync(join(store, "scripts", "notes"), "utf8"), "Latest")
+  assert.equal(readFileSync(join(store, "skills", "backup", "guide.md"), "utf8"), "Latest")
 })
