@@ -169,8 +169,13 @@ function retryItem() {
 }
 
 const file = ref("")
-function selectFile(path: string) {
-  if (path !== file.value && (!fileEditor.value || fileEditor.value.finishEditing())) file.value = path
+async function selectFile(path: string) {
+  if (path === file.value || (fileEditor.value && !fileEditor.value.finishEditing())) return
+  if (!file.value && editor.value) {
+    const current = editor.value
+    if (!await current.finishEditing() || editor.value !== current || file.value) return
+  }
+  file.value = path
 }
 function pickFile(event: Event) {
   const picker = event.target as HTMLSelectElement

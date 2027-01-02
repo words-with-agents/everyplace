@@ -77,7 +77,13 @@ async function publish() {
   }
 }
 function discard() {
-  if (props.loading || publishing.value) return
+  if (publishing.value) return
+  if (props.loading) {
+    if (!props.error) return
+    draft.value = base.value
+    emit("back")
+    return
+  }
   base.value = text.value
   draft.value = text.value
   version.value = props.skill.version
@@ -109,7 +115,7 @@ function discard() {
         <h1 class="font-mono text-lg font-semibold break-all">{{ name }}</h1>
       </template>
       <template v-if="editable" #actions>
-        <UiButton v-if="dirty" :disabled="loading || publishing" class="rounded-full" variant="ghost" size="sm" label="Discard" @click="discard" />
+        <UiButton v-if="dirty" :disabled="(loading && !error) || publishing" class="rounded-full" variant="ghost" size="sm" :label="loading && error ? 'Discard and leave' : 'Discard'" @click="discard" />
         <UiButton class="rounded-full" size="sm" label="Publish changes" :disabled="loading || !dirty || outdated" :loading="publishing" @click="publish" />
       </template>
       <template v-if="!editable" #body>

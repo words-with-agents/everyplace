@@ -118,7 +118,7 @@ function mountEditor(t, { path, kind = "script", id = "", body = "", save = requ
   const skill = vue.reactive({ ...item, managed: true, files: { [path]: "original" } })
   const file = vue.ref()
   const app = path
-    ? renderer.createApp({ render: () => vue.h(module.exports.default, { ref: file, skill, path, workspace, loading: skill.bodyDeferred }) })
+    ? renderer.createApp({ render: () => vue.h(module.exports.default, { ref: file, skill, path, workspace, loading: skill.bodyDeferred, error: skill.error, onBack: () => { skill.left = true } }) })
     : renderer.createApp(module.exports.default, { item, workspace })
   const textarea = {
     props: ["id", "modelValue", "disabled"],
@@ -369,4 +369,18 @@ test("undoing file edits adopts the latest hydrated version", async t => {
   await vue.nextTick()
   await editor.button("Publish changes").props.onClick()
   assert.equal(editor.requests[0].version, 2)
+})
+
+test("a failed file refresh allows explicit discard and leave", async t => {
+  const editor = mountEditor(t, { kind: "skill", id: "skill", path: "references/example.md" })
+  editor.find(props => props["onUpdate:modelValue"]).props["onUpdate:modelValue"]("local")
+  Object.assign(editor.skill, { version: 2, bodyDeferred: true, files: undefined, error: "Offline" })
+  await vue.nextTick()
+  assert.equal(editor.finishEditing(), false)
+  const leave = editor.button("Discard and leave")
+  assert.equal(leave.props.disabled, false)
+  leave.props.onClick()
+  assert.equal(editor.skill.left, true)
+  assert.equal(editor.finishEditing(), true)
+  assert.equal(editor.requests.length, 0)
 })
