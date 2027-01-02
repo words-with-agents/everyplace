@@ -1,11 +1,13 @@
 <script setup lang="ts">
+import { Switch, SwitchThumb } from "@ui-sdk/vue/switch"
+
 const checked = defineModel<boolean>()
 </script>
 
 <template>
-  <button type="button" class="grid size-10 shrink-0 place-items-center disabled:opacity-50" role="switch" :aria-checked="checked" @click="checked = !checked">
-    <span class="flex h-5 w-9 rounded-full p-0.5" :class="checked ? 'justify-end bg-inverted' : 'bg-accented'">
-      <span class="size-4 rounded-full bg-default" />
+  <Switch v-model:checked="checked" class="group grid size-10 shrink-0 place-items-center">
+    <span class="flex h-5 w-9 rounded-full bg-(--ui-border-accented)/70 p-0.5 transition-colors group-data-checked:bg-inverted">
+      <SwitchThumb class="size-4 rounded-full bg-default transition-transform group-data-checked:translate-x-4" />
     </span>
-  </button>
+  </Switch>
 </template>

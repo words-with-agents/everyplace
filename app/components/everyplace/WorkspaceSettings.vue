@@ -8,32 +8,30 @@ const name = ref(props.workspace.name)
 const logo = ref(props.workspace.logo)
 const { choose, busy, error } = useImageUpload(image => { logo.value = image })
 const toast = useToast()
-const savingSessions = ref(false)
-const savingMemory = ref(false)
+const saving = ref(false)
+// What the switches show. Each moves at once, and moves back when the server refuses.
+const sessions = ref(props.shareSessions)
+const memory = ref(props.agentMemory)
+watch(() => props.shareSessions, value => { sessions.value = value })
+watch(() => props.agentMemory, value => { memory.value = value })
 
-async function toggleSessions() {
-  savingSessions.value = true
+async function change(shown: typeof memory, path: string, name: string) {
+  const enabled = !shown.value
+  shown.value = enabled
+  saving.value = true
   try {
-    await $fetch(`/api/workspaces/${props.workspace.id}/share-sessions`, { method: "POST", body: { enabled: !props.shareSessions } })
+    await $fetch(`/api/workspaces/${props.workspace.id}/${path}`, { method: "POST", body: { enabled } })
     emit("access")
   } catch (e) {
-    toast.add({ title: "Couldn't change session sharing", description: problemText(e), color: "error" })
+    shown.value = !enabled
+    toast.add({ title: `Couldn't change ${name}`, description: problemText(e), color: "error" })
   } finally {
-    savingSessions.value = false
+    saving.value = false
   }
 }
 
-async function setMemory(enabled: boolean) {
-  savingMemory.value = true
-  try {
-    await $fetch(`/api/workspaces/${props.workspace.id}/agent-memory`, { method: "POST", body: { enabled } })
-    emit("access")
-  } catch (e) {
-    toast.add({ title: "Couldn't change agent memory", description: problemText(e), color: "error" })
-  } finally {
-    savingMemory.value = false
-  }
-}
+const toggleSessions = () => change(sessions, "share-sessions", "session sharing")
+const toggleMemory = () => change(memory, "agent-memory", "agent memory")
 
 async function save() {
   if (busy.value || !name.value.trim()) return
@@ -73,19 +71,19 @@ async function save() {
         <p v-else role="status" class="text-muted">The current Agent access level is unavailable.</p>
         <p id="workspace-access-help" class="text-xs text-muted">Read and publish includes changing the library logo and computer images. Access changes apply immediately to all authorized agents. Cancel only discards name and logo edits.</p>
       </section>
-      <section v-if="shareSessions !== undefined" class="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-default pt-4 text-sm">
+      <section v-if="sessions !== undefined" class="mt-4 flex items-center justify-between gap-3 border-t border-default pt-4 text-sm">
         <div class="space-y-1">
-          <h3 class="font-medium">Session sharing {{ shareSessions ? "on" : "off" }}</h3>
-          <p class="text-xs text-muted">Paired browsers read sessions live from your computers. Sessions are never uploaded. This applies to every computer on your account, on its next sync.</p>
+          <h3 id="session-sharing" class="font-medium">Session sharing</h3>
+          <p id="session-sharing-help" class="text-xs text-muted">Paired browsers read sessions live from your computers. Sessions are never uploaded. This applies to every computer on your account, on its next sync.</p>
         </div>
-        <UiButton variant="outline" :label="shareSessions ? 'Turn off' : 'Turn on'" :loading="savingSessions" :disabled="savingSessions" @click="toggleSessions" />
+        <UiSwitch :model-value="sessions" aria-labelledby="session-sharing" aria-describedby="session-sharing-help" :read-only="saving" @update:model-value="toggleSessions" />
       </section>
-      <section v-if="agentMemory !== undefined" class="mt-4 flex items-center justify-between gap-3 border-t border-default pt-4 text-sm">
+      <section v-if="memory !== undefined" class="mt-4 flex items-center justify-between gap-3 border-t border-default pt-4 text-sm">
         <div class="space-y-1">
           <h3 id="agent-memory" class="font-medium">Agent memory</h3>
-          <p id="agent-memory-help" class="text-xs text-muted">On keeps the memory setting each computer already has. Off stops Claude Code and Codex from using or saving memories on every computer in this library. Saved memories are kept. Applies to new agent sessions after the next sync, on computers with the current CLI.</p>
+          <p id="agent-memory-help" class="text-xs text-muted">Turn off to stop Claude Code and Codex from using or saving memories on this library’s computers. On keeps each computer’s own setting. Saved memories are kept. New sessions follow after the next sync.</p>
         </div>
-        <UiSwitch :model-value="agentMemory" aria-labelledby="agent-memory" aria-describedby="agent-memory-help" :disabled="savingMemory" @update:model-value="setMemory($event === true)" />
+        <UiSwitch :model-value="memory" aria-labelledby="agent-memory" aria-describedby="agent-memory-help" :read-only="saving" @update:model-value="toggleMemory" />
       </section>
     </template>
     <template #footer>
