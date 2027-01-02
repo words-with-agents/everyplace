@@ -421,6 +421,16 @@ test("a skill changed while the checkpoint is saved stays whole", async (t) => {
       },
       kept: true,
     },
+    "an edit to an attachment the update leaves alone": {
+      files: { "one.md": "One, version 2", "two.md": "Two" },
+      change: skill => writeFileSync(join(skill, "two.md"), "My change"),
+      check: skill => {
+        assert.equal(readFileSync(join(skill, "one.md"), "utf8"), "One")
+        assert.equal(readFileSync(join(skill, "two.md"), "utf8"), "My change")
+        assert.match(readFileSync(join(skill, "SKILL.md"), "utf8"), /Version 1/)
+      },
+      kept: true,
+    },
     "a folder replaced with a link": {
       change: (skill, outside) => { fs.cpSync(skill, outside, { recursive: true }); fs.rmSync(skill, { recursive: true }); fs.symlinkSync(outside, skill) },
       check: (skill, outside) => {
@@ -492,4 +502,28 @@ test("renaming an attachment only by case works where names ignore case", (t) =>
   assert.deepEqual([report.kept, report.conflicts], [[], []])
   assert.deepEqual(fs.readdirSync(skill).sort(), ["Guide.md", "SKILL.md"])
   assert.equal(readFileSync(join(skill, "Guide.md"), "utf8"), "Guide 2")
+})
+
+test("an interrupted first install keeps edited skills whole and removes abandoned links", (t) => {
+  const home = folder(t)
+  const store = join(home, "workspace")
+  const skill = join(store, "skills", "backup")
+  const links: string[] = []
+  const restore = watchDisk(t, ({ call, path }) => {
+    if (call === "link") links.push(path)
+    if (links.length && call === "rename" && path === join(store, ".everyplace-manifest.json")) throw new Error("interrupted install")
+  })
+  try {
+    assert.throws(() => apply({ home, store, items: [
+      { kind: "skill", name: "backup", body: "Version 1", files: { "guide.md": "Guide" } },
+      { kind: "skill", name: "obsolete", body: "Old" },
+    ] }), /interrupted install/)
+  } finally { restore() }
+  writeFileSync(join(skill, "guide.md"), "My edit")
+  const report = apply({ home, store, items: [{ kind: "skill", name: "backup", body: "Version 2" }] })
+  assert.ok(report.kept.includes(join(skill, "guide.md")))
+  assert.match(readFileSync(join(skill, "SKILL.md"), "utf8"), /Version 1/)
+  const obsolete = links.filter(link => basename(link) === "obsolete")
+  assert.ok(obsolete.length)
+  for (const link of obsolete) assert.equal(fs.lstatSync(link, { throwIfNoEntry: false }), undefined)
 })

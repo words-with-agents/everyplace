@@ -96,11 +96,11 @@ function pruneSkillDirs(store, file, dirCache) {
 
 const modeChanged = (stat, mode) => mode !== undefined && process.platform !== "win32" && (Number(stat.mode) & 0o7777) !== mode
 
-function refreshSkill({ store, prefix, desired, previous, previousModes, report, dirCache }) {
+function refreshSkill(options, checkpointed = false) {
+  const { store, prefix, desired, previous, previousModes, report, dirCache } = options
   const relativeTree = prefix.slice(0, -1)
   const tree = join(store, relativeTree)
   const changes = new Map(desired)
-  const stamps = new Map()
   const removals = []
   const directories = []
   function resolveEntry(rel, wanted) {
@@ -146,7 +146,6 @@ function refreshSkill({ store, prefix, desired, previous, previousModes, report,
     const prevModeMismatch = modeChanged(stat, previousModes[rel])
     if (wanted) {
       const { stamp, settled } = stampOf(stat)
-      stamps.set(rel, stamp)
       const expectedLen = wanted[3] ?? (Buffer.isBuffer(wanted[0]) ? wanted[0].length : Buffer.byteLength(wanted[0]))
       if (!modeChanged(stat, wanted[1]) && Number(stat.size) === expectedLen) {
         if (verifiedFileMatch(path, stamp, wanted[2])) {
@@ -169,12 +168,11 @@ function refreshSkill({ store, prefix, desired, previous, previousModes, report,
       return
     }
     if (prevModeMismatch || previous[rel] === undefined || previous[rel] !== hash(readFileSync(path))) return path
-    stamps.set(rel, stampOf(stat).stamp)
     removals.push(rel)
   }
   const parent = join(store, "skills")
   let parentConflict
-  if (!dirCache?.has(parent)) {
+  if (checkpointed || !dirCache?.has(parent)) {
     const parentStat = safeLstat(parent)
     if (parentStat) {
       if (parentStat.isDirectory()) dirCache?.add(parent)
@@ -198,43 +196,29 @@ function refreshSkill({ store, prefix, desired, previous, previousModes, report,
   }
   if (treeStat?.isDirectory()) dirCache?.add(tree)
   if (!removals.length && !directories.length && !changes.size) return
-  return () => {
-    // Saving the checkpoint takes time. An edit made meanwhile keeps the whole skill as it is.
-    const folder = safeLstat(tree)
-    const changed = linkOnPath(store, relativeTree) || (folder && !folder.isDirectory()) ? relativeTree
-      : [...removals, ...changes.keys()].find(rel => {
-          if (directories.includes(join(store, rel))) return false
-          const lower = rel.toLowerCase()
-          if (removals.some(file => lower.startsWith(file.toLowerCase() + "/"))) return false
-          // macOS and Windows find the old file under a name that differs only in case.
-          const old = removals.find(file => file.toLowerCase() === lower) ?? rel
-          return !unchangedSince(store, rel, stamps.get(old), previous[old], previousModes[old])
-        })
-    if (changed) {
-      dirCache?.delete(tree)
-      return join(store, changed)
-    }
-    for (const rel of removals) {
-      const path = join(store, rel)
-      rmSync(path, { force: true })
-      dirEntriesCache.delete(dirname(path))
-      report.removed.push(path)
-    }
-    for (const path of directories) {
-      rmdirSync(path)
-      dirCache?.delete(path)
-      dirEntriesCache.delete(path)
-      dirEntriesCache.delete(dirname(path))
-    }
-    for (const [rel, [data, mode]] of changes) {
-      const path = join(store, rel)
-      writeFile(path, data, mode)
-      dirEntriesCache.delete(dirname(path))
-      report.written.push(path)
-    }
-    if (changes.size > 0) dirCache?.add(parent).add(tree)
-    for (const rel of removals) pruneSkillDirs(store, join(store, rel), dirCache)
+  // Reinspect the whole skill after saving the checkpoint. Even a file the
+  // update leaves alone may have been edited, added or replaced by a link.
+  if (!checkpointed) return () => refreshSkill(options, true)
+  for (const rel of removals) {
+    const path = join(store, rel)
+    rmSync(path, { force: true })
+    dirEntriesCache.delete(dirname(path))
+    report.removed.push(path)
   }
+  for (const path of directories) {
+    rmdirSync(path)
+    dirCache?.delete(path)
+    dirEntriesCache.delete(path)
+    dirEntriesCache.delete(dirname(path))
+  }
+  for (const [rel, [data, mode]] of changes) {
+    const path = join(store, rel)
+    writeFile(path, data, mode)
+    dirEntriesCache.delete(dirname(path))
+    report.written.push(path)
+  }
+  if (changes.size > 0) dirCache?.add(parent).add(tree)
+  for (const rel of removals) pruneSkillDirs(store, join(store, rel), dirCache)
 }
 
 /** Whether a store file can still be replaced: gone, as the plan saw it, or holding what the last sync wrote. */
@@ -399,6 +383,12 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
       report.written.push(path)
     })
   }
+  // Unmatched pending attachments need inspection, but their contents aren't ours.
+  const interruptedSkills = new Set()
+  for (const rel of Object.keys(recovering ?? {})) {
+    const [, name, ...parts] = rel.split("/")
+    if (rel.startsWith("skills/") && parts.join("/") !== "SKILL.md") interruptedSkills.add(name)
+  }
   const oldSkillFiles = new Map()
   for (const rel of Object.keys(previousFiles)) {
     if (!rel.startsWith("skills/")) continue
@@ -451,7 +441,7 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
       files.set(skillPath, body)
       bodyMeta.set(skillPath, meta)
     } else if (originals.has(name)) stripped.set(join(store, skillPath), name)
-    if (!published.has(name) && !importConflict && !extra.length && !requirement && !attachments.length) {
+    if (!published.has(name) && !importConflict && !extra.length && !requirement && !attachments.length && !interruptedSkills.has(name)) {
       linkable.add(name)
       continue
     }
@@ -696,6 +686,7 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
     for (const [, hit] of fastMatchedDirs) {
       for (const [link, target] of hit.verified) nextLinks[link] = target
     }
+    const newLinks = new Map()
     const applyLink = (link, target, projectLink, parent, dirState, skillName) => {
       let targetStat = targetStats.get(target)
       if (targetStat === undefined) {
@@ -747,15 +738,9 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
         mkdirSync(parent, { recursive: true })
         linkDirs.add(parent)
       }
-      if (projectLink && (target === join(store, "project", "AGENTS.md") || target === join(store, "project", "CLAUDE.md"))) {
-        // removeLinks checks that the actual target matches before unlinking.
-        checkpointLinks[link] = target
-        saveCheckpoint()
-      }
-      symlinkSync(target, link, targetStat.isDirectory() ? "dir" : "file")
-      if (projectLink) flushParent(link)
+      checkpointLinks[link] = target
+      newLinks.set(link, { target, projectLink, type: targetStat.isDirectory() ? "dir" : "file" })
       nextLinks[link] = target
-      report.linked.push(link)
       if (dirState) {
         dirState.dirty = true
         dirState.clean = false
@@ -777,6 +762,15 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
     }
     for (const [link, target, projectLink] of projectLinks) {
       applyLink(link, target, projectLink, dirname(link), null, null)
+    }
+    // Record all new links together. Cleanup only unlinks matching targets.
+    if (newLinks.size) saveCheckpoint()
+    for (const [link, { target, projectLink, type }] of newLinks) {
+      // Two agent directories can point to the same folder.
+      if (readLink(link) === target) continue
+      symlinkSync(target, link, type)
+      if (projectLink) flushParent(link)
+      report.linked.push(link)
     }
     if (report.adopted.length) {
       const adopted = JSON.parse(readOrNull(adoptedFile) ?? "{}")
