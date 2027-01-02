@@ -1,6 +1,5 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { readGeminiStream, writeGeminiStream } from "../src/gemini.ts"
 import { readMessagesStream, writeMessagesStream } from "../src/messages.ts"
 import { readResponsesStream, writeResponsesStream } from "../src/responses.ts"
 import { TruncatedStreamError, UnsupportedFeatureError, translateRequest, translateResponse, translateStream } from "../src/translate.ts"
@@ -560,12 +559,12 @@ describe("fused pipeline abort, empty batches, flush and error semantics", () =>
     await assert.rejects(pending, error => error === cause)
   })
 
-  it("cancels the upstream ReadableStream through a 2-hop gemini → responses fused pipeline", async () => {
+  it("cancels the upstream ReadableStream through two chained translations", async () => {
     const pulled = Promise.withResolvers<void>()
     let cancelled: unknown
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
-        controller.enqueue(encoder.encode('data: {"candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]}}]}\n\n'))
+        controller.enqueue(encoder.encode('event: response.output_text.delta\ndata: {"delta":"hi","output_index":0}\n\n'))
       },
       pull() {
         pulled.resolve()
@@ -574,7 +573,7 @@ describe("fused pipeline abort, empty batches, flush and error semantics", () =>
         cancelled = reason
       },
     }, { highWaterMark: 0 })
-    const events = translateStream("gemini", "responses", readGeminiStream(body))
+    const events = translateStream("messages", "responses", translateStream("responses", "messages", readResponsesStream(body)))
     const reader = writeResponsesStream(events).getReader()
     const first = new TextDecoder().decode((await reader.read()).value)
     assert.match(first, /event: response.output_text.delta/)
@@ -611,60 +610,29 @@ describe("fused pipeline abort, empty batches, flush and error semantics", () =>
     assert.equal(text, "ok")
   })
 
-  it("handles split UTF-8 chunks and trailing flushes across r2m, m2r, gemini and pi", async () => {
-    const gemWire = [
-      'data: {"candidates":[{"content":{"role":"model","parts":[{"text":"東京 🚀"}]}}]}\r\n\r\n',
-      'data: {"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}}\r\n\r\n',
-    ].join("")
-    const gemBytes = encoder.encode(gemWire)
-    async function* splitGem() {
-      for (let i = 0; i < gemBytes.length; i += 3) yield gemBytes.subarray(i, i + 3)
-    }
-    // 2-hop fused gemini → responses through SSE read and write
-    const responsesOut = await Array.fromAsync(
-      readResponsesStream(writeResponsesStream(translateStream("gemini", "responses", readGeminiStream(splitGem())))),
-    )
-    assertResponsesStreamShape(responsesOut)
-    const text = responsesOut
-      .flatMap(e => e.type === "response.output_text.delta" ? [e.delta] : [])
-      .join("")
-    assert.equal(text, "東京 🚀")
-
-    // Truncated 2-hop gemini → responses flushes failure event
-    async function* truncatedGem() {
-      yield encoder.encode('data: {"candidates":[{"content":{"role":"model","parts":[{"text":"cut"}]}}]}\n\n')
-    }
-    const failedResponses = await Array.fromAsync(
-      readResponsesStream(writeResponsesStream(translateStream("gemini", "responses", readGeminiStream(truncatedGem())))),
-    )
-    assert.equal(failedResponses.at(-1)?.type, "response.failed")
-
-    // Truncated messages → pi flushes error event
-    async function* truncatedMsg() {
-      yield encoder.encode('event: message_start\ndata: {"type":"message_start","message":{"id":"m1","model":"m","content":[]}}\n\n')
-    }
-    const failedPi = await Array.fromAsync(translateStream("messages", "pi", readMessagesStream(truncatedMsg())))
-    assert.equal(failedPi.at(-1)?.type, "error")
-
-    // Full pi → responses fused pipeline with split chunks
-    async function* msgWire() {
-      const full = encoder.encode([
-        'event: message_start\ndata: {"type":"message_start","message":{"id":"m2","model":"m","content":[],"usage":{"input_tokens":4,"output_tokens":1}}}\n\n',
-        'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
-        'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"pi-ok"}}\n\n',
-        'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
-        'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":2}}\n\n',
-        'event: message_stop\ndata: {"type":"message_stop"}\n\n',
-      ].join(""))
-      for (let i = 0; i < full.length; i += 5) yield full.subarray(i, i + 5)
+  it("handles split UTF-8 chunks and trailing flushes across chained translations", async () => {
+    const chain = (body: AsyncIterable<Uint8Array>, onEvent?: (event: ResponsesStreamEvent) => void) =>
+      Array.fromAsync(readResponsesStream(writeResponsesStream(
+        translateStream("messages", "responses", translateStream("responses", "messages", readResponsesStream(body)), { onEvent }),
+      )))
+    const bytes = encoder.encode([
+      'data: {"type":"response.output_text.delta","delta":"東京 🚀","output_index":0}\r\n\r\n',
+      'data: {"type":"response.completed","response":{"id":"r1","status":"completed","output":[],"usage":{"input_tokens":3,"output_tokens":2}}}\r\n\r\n',
+    ].join(""))
+    async function* split() {
+      for (let i = 0; i < bytes.length; i += 3) yield bytes.subarray(i, i + 3)
     }
     const seen: string[] = []
-    const piStream = translateStream("messages", "pi", readMessagesStream(msgWire()))
-    const piToResp = translateStream("pi", "responses", piStream, { onEvent: e => { seen.push(e.type) } })
-    const viaPi = await Array.fromAsync(readResponsesStream(writeResponsesStream(piToResp)))
-    assertResponsesStreamShape(viaPi)
-    assert.equal(viaPi.flatMap(e => e.type === "response.output_text.delta" ? [e.delta] : []).join(""), "pi-ok")
+    const output = await chain(split(), event => { seen.push(event.type) })
+    assertResponsesStreamShape(output)
+    assert.equal(output.flatMap(e => e.type === "response.output_text.delta" ? [e.delta] : []).join(""), "東京 🚀")
     assert.equal(seen.at(-1), "response.completed")
+
+    // A truncated source reaches the end of the chain as a failure event.
+    async function* truncated() {
+      yield encoder.encode('data: {"type":"response.output_text.delta","delta":"cut","output_index":0}\n\n')
+    }
+    assert.equal((await chain(truncated())).at(-1)?.type, "response.failed")
   })
 
   it("propagates translator errors without swallowing them via onSourceError and handles pre-closed iterators", async () => {
@@ -698,7 +666,7 @@ describe("fused pipeline abort, empty batches, flush and error semantics", () =>
     assert.equal(await new Response(writeResponsesStream(outer)).text(), "")
     assert.equal(reads, 0)
 
-    // Transport errors in ReadableStream propagate across gemini → messages and messages → pi.
+    // Transport errors in ReadableStream propagate in both directions.
     const boom = new Error("socket reset")
     const brokenBody = () => new ReadableStream<Uint8Array>({
       pull() {
@@ -706,26 +674,13 @@ describe("fused pipeline abort, empty batches, flush and error semantics", () =>
       },
     })
     await assert.rejects(
-      new Response(writeMessagesStream(translateStream("gemini", "messages", readGeminiStream(brokenBody())))).text(),
+      new Response(writeMessagesStream(translateStream("responses", "messages", readResponsesStream(brokenBody())))).text(),
       error => error === boom,
     )
     await assert.rejects(
-      Array.fromAsync(translateStream("messages", "pi", readMessagesStream(brokenBody()))),
+      Array.fromAsync(translateStream("messages", "responses", readMessagesStream(brokenBody()))),
       error => error === boom,
     )
-    // And writeGeminiStream round-trips through fused pipeline cleanly.
-    const gemRoundTrip = await new Response(
-      writeGeminiStream(translateStream("messages", "gemini", readMessagesStream(new Response(
-        'event: message_start\ndata: {"type":"message_start","message":{"id":"m3","model":"g","content":[]}}\n\n'
-        + 'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n'
-        + 'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}\n\n'
-        + 'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n'
-        + 'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":1}}\n\n'
-        + 'event: message_stop\ndata: {"type":"message_stop"}\n\n',
-      ).body!))),
-    ).text()
-    assert.match(gemRoundTrip, /"text":"hi"/)
-    assert.match(gemRoundTrip, /"finishReason":"STOP"/)
   })
 
   it("translates an errored ReadableStream or truncated UTF-8 into a terminal error when onSourceError returns eof", async () => {
@@ -821,10 +776,10 @@ describe("fused pipeline abort, empty batches, flush and error semantics", () =>
     await assert.rejects(throwing.next(), error => error === boom)
     assert.deepEqual(seenBeforeThrow, ["message_start", "content_block_start"])
 
-    // Flush fan-out (Gemini → Messages emits content_block_stop, message_delta, message_stop in end()) is also lazy.
-    const gemWire = 'data: {"candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]},"finishReason":"STOP"}]}\n\n'
+    // The closing fan-out (content_block_stop, message_delta, message_stop) is also lazy.
+    const finalWire = firstDelta + 'data: {"type":"response.completed","response":{"id":"r1","status":"completed","output":[]}}\n\n'
     const flushSeen: string[] = []
-    const flushing = translateStream("gemini", "messages", readGeminiStream(new Response(gemWire).body!), {
+    const flushing = translateStream("responses", "messages", readResponsesStream(new Response(finalWire).body!), {
       onEvent(event) { flushSeen.push(event.type) },
     })[Symbol.asyncIterator]()
     assert.equal((await flushing.next()).value?.type, "message_start")
@@ -836,6 +791,16 @@ describe("fused pipeline abort, empty batches, flush and error semantics", () =>
     assert.deepEqual(flushSeen, ["message_start", "content_block_start", "content_block_delta", "content_block_stop"])
     await flushing.return?.(undefined)
     assert.deepEqual(flushSeen, ["message_start", "content_block_start", "content_block_delta", "content_block_stop"])
+
+    // The failure event for a truncated source reaches onEvent only when pulled.
+    const cutSeen: string[] = []
+    const cut = translateStream("responses", "messages", readResponsesStream(new Response(firstDelta).body!), {
+      onEvent(event) { cutSeen.push(event.type) },
+    })[Symbol.asyncIterator]()
+    for (let i = 0; i < 3; i++) await cut.next()
+    assert.deepEqual(cutSeen, ["message_start", "content_block_start", "content_block_delta"])
+    assert.equal((await cut.next()).value?.type, "error")
+    assert.equal(cutSeen.at(-1), "error")
   })
 
   it("defers claiming the source until the translated stream is pulled", async () => {

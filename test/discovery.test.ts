@@ -1,9 +1,10 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import * as v from "valibot"
-import { deviceSync, getWorkspace, machineFromToken, reportTailscale, setDiscovery } from "../server/utils/everyplace.ts"
+import { deviceSync, getWorkspace, machineFromToken, setDiscovery } from "../server/utils/everyplace.ts"
 import { TailscaleBody } from "../server/utils/everyplace-schemas.ts"
-import { privateWorkspaces, testDb, pairComputer } from "./helpers.ts"
+import { privateWorkspaces, testDb, pairComputer, byId } from "./helpers.ts"
+import { reportTailscaleFromToken } from "../server/utils/device-inline.ts"
 
 const peer = { id: "a".repeat(32), name: "desktop", online: true }
 
@@ -24,15 +25,15 @@ test("only the chosen computer can publish peers, and a disconnect invalidates i
   const poll = await sync()
   assert.ok("discoveryId" in poll && poll.discoveryId)
   const report = { discoveryId: poll.discoveryId, peers: [peer] }
-  assert.deepEqual(await reportTailscale(db, other.machineId, report), { shared: false })
-  assert.deepEqual(await reportTailscale(db, machineId, report), { shared: true })
+  assert.deepEqual(await reportTailscaleFromToken(db, byId(other.machineId), report), { shared: false })
+  assert.deepEqual(await reportTailscaleFromToken(db, byId(machineId), report), { shared: true })
   assert.equal(await view(work!.id), null)
   assert.deepEqual((await view())?.peers, [peer])
   assert.doesNotMatch(JSON.stringify(await sync()), /desktop/)
   await setDiscovery(db, "owner", workspaceId, machineId, false)
   assert.equal(await view(), null)
   await setDiscovery(db, "owner", workspaceId, machineId, true)
-  assert.deepEqual(await reportTailscale(db, machineId, report), { shared: false })
+  assert.deepEqual(await reportTailscaleFromToken(db, byId(machineId), report), { shared: false })
   assert.deepEqual(await view(), { checkedAt: null, peers: null })
 })
 

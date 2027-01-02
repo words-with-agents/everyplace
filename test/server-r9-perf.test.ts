@@ -13,12 +13,12 @@ import { deviceQuota } from "../server/utils/teleproxy.ts"
 import { manageReader, teleproxySummaryResponse } from "../server/utils/teleproxy-reader.ts"
 import { setAgentAccess } from "../server/utils/agent-library.ts"
 import { agentMcp, type BuiltInSkill } from "../server/utils/agent-mcp.ts"
-import { saveUsage, setAgentUsageAccess } from "../server/utils/usage.ts"
+import { saveUsageFromToken, setAgentUsageAccess } from "../server/utils/usage.ts"
 import { organizationRequest } from "../server/utils/organizations.ts"
 import { skillLibrary, skillRequest, skillTokenRequest } from "../server/utils/skill-library.ts"
 import { importGithub, importNpm } from "../server/utils/skill-sources.ts"
 import { ImportError, LIMITS, limitStream, parseSource, skillsInArchive, untar } from "../shared/skill-import.ts"
-import { pairComputer, testAuth, testDb, testKeys } from "./helpers.ts"
+import { pairComputer, testAuth, testDb, testKeys, byId } from "./helpers.ts"
 
 function isSqlValue(value: unknown): value is SQLInputValue {
   return value === null || typeof value === "string" || typeof value === "number" || typeof value === "bigint" || value instanceof Uint8Array
@@ -412,7 +412,7 @@ test("agentMcp skips upfront workspaces scan on explicit-id read calls while pre
   assert.match(String(noUsage.error.message), /Unknown tool/)
   await setAgentUsageAccess(db, "owner", ws.id, true)
   const now = Date.now()
-  await saveUsage(db, machineId, { day: new Date(now).toISOString().slice(0, 10), updatedAt: now, rows: [] }, now)
+  await saveUsageFromToken(db, byId(machineId), { day: new Date(now).toISOString().slice(0, 10), updatedAt: now, rows: [] }, now)
   const withUsage = await ownerRpc("tools/call", { name: "get_usage", arguments: { id: ws.id } })
   assert.equal(withUsage.error, null)
   assert.doesNotMatch(JSON.stringify(withUsage.result), /"isError":true/)

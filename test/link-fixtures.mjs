@@ -66,7 +66,7 @@ export function fixtures(root, work = "/work") {
 export const ANTIGRAVITY_ID = "0199abcd-3333-4333-8333-333333333333"
 
 /** One protobuf message from `[field, value]` pairs: a number is a varint, a string or a nested array is length-delimited. */
-function proto(fields) {
+export function proto(fields) {
   const varint = value => {
     const bytes = []
     for (; value >= 0x80; value = Math.floor(value / 0x80)) bytes.push((value % 0x80) | 0x80)

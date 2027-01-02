@@ -130,7 +130,7 @@ const runsOn = (hook: Hook) => hook.machineId ? names.value.get(hook.machineId) 
       <p v-else class="text-muted">Pair a computer first.</p>
     </div>
 
-    <ul v-if="hooks.length" class="flex flex-col">
+    <ul v-if="hooks.length" v-memo="[hooks, names, recentByHook, busy, now]" class="flex flex-col">
       <li v-for="hook in hooks" :key="hook.id" class="flex flex-col gap-3 border-t border-default py-4">
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div class="min-w-0">

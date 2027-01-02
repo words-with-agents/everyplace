@@ -289,7 +289,7 @@ export function createTeleproxy(
           onLimit: resetAt => { limitedUntil = pool.usageLimit(headers, account, resetAt) },
           finish(status) {
             if (status === 401) rejected(account, credentials, pool.env)
-            if (status === 429) account.blockedUntil = Math.max(account.blockedUntil, Date.now() + 60_000)
+            if (status === 429 && limitedUntil === undefined) account.blockedUntil = Math.max(account.blockedUntil, Date.now() + 60_000)
             const until = status === 429 ? limitedUntil : undefined
             finish(status, until, until ? pool.pinnedUsageError(until) : undefined)
           },

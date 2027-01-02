@@ -4,10 +4,10 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
 import { safeParse } from "valibot"
-import { createWorkspace, deviceSync, getWorkspace, machineFromToken, restrictToSkills, setAccountSelection, updateMachine } from "../server/utils/everyplace.ts"
+import { createWorkspace, deviceSync, getWorkspace, machineFromToken, restrictToSkillsFromToken, setAccountSelectionFromToken, updateMachine } from "../server/utils/everyplace.ts"
 import { formatAccountQuotaHint, computersUsingAlias } from "../shared/account-selection.ts"
 import { MachineBody, SyncBody } from "../server/utils/everyplace-schemas.ts"
-import { pairComputer, testDb } from "./helpers.ts"
+import { pairComputer, testDb, byId } from "./helpers.ts"
 // @ts-expect-error plain JavaScript package
 import { accounts, readSelection, saveSelection } from "../cli/src/accounts.mjs"
 // @ts-expect-error plain JavaScript package
@@ -32,11 +32,11 @@ test("a computer gets its own pick on sync, without being the primary or a Telep
   await updateMachine(db, "owner", id, laptop.machineId, { accountSelection: { claude: "max-2" } })
   assert.deepEqual((await sync(laptop.token, { accountSelection: true }) as any).accountSelection, { claude: "max-2" })
   assert.equal("accountSelection" in await sync(laptop.token), false)
-  await assert.rejects(setAccountSelection(db, await machineFromToken(db, "Bearer " + laptop.token), { claude: "max-9" }), /No Claude account named max-9/)
+  await assert.rejects(setAccountSelectionFromToken(db, byId(await machineFromToken(db, "Bearer " + laptop.token)), { claude: "max-9" }), /No Claude account named max-9/)
   await assert.rejects(updateMachine(db, "owner", id, laptop.machineId, { accountSelection: { codex: "work" } }), /No Codex account named work/)
   await sync(laptop.token, { setup: { ...reported, codexAccounts: ["work"] } })
   await updateMachine(db, "owner", id, laptop.machineId, { accountSelection: { codex: "work" } })
-  assert.deepEqual(await setAccountSelection(db, await machineFromToken(db, "Bearer " + laptop.token), { claude: "max-1" }), { accountSelection: { claude: "max-1" } })
+  assert.deepEqual(await setAccountSelectionFromToken(db, byId(await machineFromToken(db, "Bearer " + laptop.token)), { claude: "max-1" }), { accountSelection: { claude: "max-1" } })
   await updateMachine(db, "owner", id, laptop.machineId, { accountSelection: { claude: "max-2" } })
   const listed = (await getWorkspace(db, "owner", id)).machines.find(m => m.id === laptop.machineId)
   assert.deepEqual(listed?.accountSelection, { claude: "max-2" })
@@ -54,7 +54,7 @@ test("only a valid alias is accepted, and a skills-only computer gets nothing", 
   const laptop = await pair()
   await sync(laptop.token)
   await updateMachine(db, "owner", id, laptop.machineId, { accountSelection: { claude: "max-1" } })
-  await restrictToSkills(db, laptop.machineId)
+  await restrictToSkillsFromToken(db, byId(laptop.machineId))
   assert.equal("accountSelection" in await sync(laptop.token, { accountSelection: true }), false)
 })
 
@@ -232,7 +232,7 @@ test("paired login then use refreshes stale setup and upgrades the installed T3 
     return 0
   }
   const post = async (_server: string, _path: string, body: { claude: string }) =>
-    setAccountSelection(db, await machineFromToken(db, "Bearer " + laptop.token), body)
+    setAccountSelectionFromToken(db, byId(await machineFromToken(db, "Bearer " + laptop.token)), body)
   const refresh = () => sync(laptop.token, { setup: { ...reported, claudeAccounts: ["studio"] } })
   const run = (action: string) => accounts([action, "claude", "studio"], { pool, config, runPool, post, refresh, log() {} })
   await run("login")
@@ -252,10 +252,10 @@ test("Settings and device edits can clear stale pins independently", async () =>
   const device = await machineFromToken(db, "Bearer " + laptop.token)
   const settings = (accountSelection: { claude?: string; codex?: string }) =>
     updateMachine(db, "owner", id, laptop.machineId, { accountSelection })
-  for (const edit of [settings, (value: { claude?: string; codex?: string }) => setAccountSelection(db, device, value)]) {
+  for (const edit of [settings, (value: { claude?: string; codex?: string }) => setAccountSelectionFromToken(db, byId(device), value)]) {
     await sync(laptop.token, { setup: { ...reported, codexAccounts: ["work"] } })
     await settings({ claude: "max-1" })
-    assert.deepEqual(await setAccountSelection(db, device, { provider: "codex", choice: "work" }), {
+    assert.deepEqual(await setAccountSelectionFromToken(db, byId(device), { provider: "codex", choice: "work" }), {
       accountSelection: { claude: "max-1", codex: "work" },
     })
     const setupWithoutAccounts = { ...reported, claudeAccounts: [] }

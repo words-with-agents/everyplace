@@ -51,6 +51,7 @@ const settledTerm = refDebounced(term, 150)
 const typing = computed(() => !!term.value && term.value !== settledTerm.value)
 const allowed = (view: View) => props.pages.some(page => page.view === view)
 const searchingApps = computed(() => open.value && !!term.value && allowed("connections"))
+const loadingApps = computed(() => searchingApps.value && props.catalogStatus === "pending")
 watch(searchingApps, active => { if (active && props.catalogStatus === "idle") emit("loadCatalog") })
 
 function retryCatalog() {
@@ -203,18 +204,19 @@ async function restoreFocusAndSelect() {
 <template>
   <Dialog v-model:open="open" @open-change-complete="!$event && restoreFocusAndSelect()">
     <DialogBackdrop class="fixed inset-0 z-50 bg-inverted/40 dark:bg-default/75" />
+    <!-- ViteHub Kit pads, boxes and sizes dialog and command parts by default, so the resets below keep this one surface. -->
     <DialogContent
-      class="fixed top-[12dvh] left-1/2 z-50 flex max-h-[min(32rem,76dvh)] w-[calc(100%-2rem)] max-w-xl -translate-x-1/2 flex-col overflow-hidden rounded-xl bg-default text-default ring-1 ring-surface"
+      class="fixed inset-x-0 top-[12dvh] bottom-auto z-50 mx-auto my-0 flex max-h-[min(32rem,76dvh)] w-[calc(100%-2rem)] max-w-xl flex-col gap-0 overflow-hidden rounded-xl bg-default p-0 text-default ring-1 ring-surface"
       initial-focus="input" final-focus="none"
     >
       <DialogTitle class="sr-only">Search</DialogTitle>
       <DialogDescription class="sr-only">Find a page, switch libraries or choose an action.</DialogDescription>
-      <Command :controller="command" v-model:query="query" v-model:value="highlighted" :filter="false" class="flex min-h-0 flex-col">
-        <div class="flex items-center gap-2 border-b border-default px-4">
+      <Command :controller="command" v-model:query="query" v-model:value="highlighted" :filter="false" class="flex min-h-0 w-full flex-col rounded-none border-0 bg-transparent [--icon-size:1.125rem]">
+        <div class="flex shrink-0 items-center gap-3 border-b border-default px-4">
           <UiIcon name="i-lucide-search" class="shrink-0 text-dimmed" />
           <CommandInput
             @keydown.esc.capture="!$event.isComposing && (open = false)"
-            class="h-12 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-dimmed pointer-coarse:text-base"
+            class="h-13 min-w-0 flex-1 border-0 bg-transparent px-0 text-base outline-none placeholder:text-dimmed"
             :placeholder="workspace ? 'Search pages, actions, skills and computers' : 'Search organizations and actions'"
             aria-label="Search"
           />
@@ -227,13 +229,12 @@ async function restoreFocusAndSelect() {
           label="Retry apps"
           @retry="retryCatalog"
         />
-        <p v-else-if="searchingApps && catalogStatus === 'pending'" role="status" class="px-4 py-3 text-sm text-muted">Loading apps…</p>
-        <UiEmpty v-else-if="!groups.length" size="sm" title="No matches" description="Try a shorter name or check the spelling.">
+        <UiEmpty v-else-if="!groups.length && !loadingApps" size="sm" title="No matches" description="Try a shorter name or check the spelling.">
           <template #icon><UiIcon name="i-lucide-search-x" /></template>
         </UiEmpty>
-        <CommandList v-show="groups.length" class="min-h-0 overflow-y-auto overscroll-contain p-2">
+        <CommandList v-show="groups.length" class="max-h-none min-h-0 overflow-y-auto overscroll-contain p-1.5">
           <CommandGroup v-for="group in groups" :key="group.title">
-            <CommandGroupLabel class="px-2 pt-2 pb-1 text-xs font-medium text-dimmed">{{ group.title }}</CommandGroupLabel>
+            <CommandGroupLabel class="px-2.5 pt-2 pb-1 text-xs font-medium text-dimmed">{{ group.title }}</CommandGroupLabel>
             <CommandItem
               v-for="entry in group.entries" :key="`${group.title}-${entry.id}`" :value="`${group.title}-${entry.id}`"
               class="palette-item" @select="choose(entry)"
@@ -245,6 +246,7 @@ async function restoreFocusAndSelect() {
             </CommandItem>
           </CommandGroup>
         </CommandList>
+        <p v-if="loadingApps" role="status" class="shrink-0 px-4 py-3 text-sm text-muted">Loading apps…</p>
       </Command>
     </DialogContent>
   </Dialog>
@@ -254,10 +256,10 @@ async function restoreFocusAndSelect() {
 .palette-item {
   display: flex;
   align-items: center;
-  gap: 0.625rem;
-  min-height: 2.25rem;
-  padding: 0 0.5rem;
-  border-radius: 0.5rem;
+  gap: 0.75rem;
+  min-height: 2.5rem;
+  padding: 0 0.625rem;
+  border-radius: 0.375rem;
   font-size: 0.875rem;
   cursor: pointer;
   outline: none;

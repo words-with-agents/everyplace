@@ -100,7 +100,6 @@
     "@everyplace/ai-automation": "workspace:*",
     "@everyplace/ai-context": "workspace:*",
     "everyplace-connect": "workspace:*",
-    "@everyplace/ai-handoff": "workspace:*",
     "@everyplace/ai-session-index": "workspace:*",
     "@everyplace/t3-threads": "workspace:*",
     "@everyplace/teleproxy": "workspace:*",

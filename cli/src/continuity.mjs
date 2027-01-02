@@ -3,7 +3,6 @@ import { readFileSync } from "node:fs"
 import { setImmediate } from "node:timers/promises"
 import { parseArgs } from "node:util"
 import { applyContext, contextBudget, prepareContext } from "@everyplace/ai-context"
-import { proposeT3Handoff } from "@everyplace/ai-handoff"
 import { jsonLines } from "./json-lines.mjs"
 
 const contextUsage = "everyplace context <snapshot.json> [--prepare | --apply <prepared.json>] or everyplace context --watch"
@@ -91,6 +90,18 @@ export async function context(args, { input, log }) {
   return 0
 }
 
+// T3 alone confirms the destination, moves Git and starts the next turn.
+function proposeT3Handoff(call, { environmentId, projectId, continuationPrompt }) {
+  if (projectId !== undefined && !environmentId) throw new Error("Specify a machine for this project.")
+  for (const value of [environmentId, projectId, continuationPrompt])
+    if (value !== undefined && !value.trim()) throw new TypeError("Expected non-empty text.")
+  const response = call("t3_thread_handoff", { environmentId, projectId, continuationPrompt })
+  const result = response?.structuredContent
+  if (response?.isError || result?.state !== "proposed" || result.environmentId !== (environmentId ?? null))
+    throw new Error("T3 did not confirm the requested handoff proposal. Check the current thread.")
+  return { state: "proposed", environmentId: result.environmentId }
+}
+
 export async function handoff(args, { env, log }) {
   const { values } = parseArgs({ args, options: {
     environment: { type: "string" }, project: { type: "string" }, "prompt-file": { type: "string" }, help: { type: "boolean", short: "h" },
@@ -101,7 +112,7 @@ export async function handoff(args, { env, log }) {
   }
   if (!env.T3_ACP_MCP_ENDPOINT || !env.T3_ACP_MCP_AUTHORIZATION)
     throw new Error("Run this inside a T3 agent with its authenticated MCP bridge.")
-  const proposal = await proposeT3Handoff((tool, input) => {
+  const proposal = proposeT3Handoff((tool, input) => {
     const result = spawnSync(env.EVERYPLACE_T3 || "t3", ["acp-mcp-call", tool, "-"], {
       env: {
         PATH: env.PATH, HOME: env.HOME,

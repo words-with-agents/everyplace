@@ -5,7 +5,7 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs"
 import { join, relative } from "node:path"
 import { agentLocations } from "whohosts/paths"
-import { fileStamp, hash, manifestFile, realNow, stampOf, flushParent, writeDurableFile } from "./files.mjs"
+import { fileStamp, hash, manifestFile, ownPrefix, realNow, stampOf, flushParent, writeDurableFile } from "./files.mjs"
 import { containsSecret } from "./redaction.mjs"
 
 /** Everyplace's agent ids (app/utils/agents.ts) and the whohosts id of each. */
@@ -249,7 +249,7 @@ function holdMeta(stat, hasBlock, blockHash, ours) {
 // A size limit can cut through a secret. Screen the whole file before caching any prefix.
 function sharedText(text) {
   if (containsSecret(text)) return { withheld: true }
-  return { cut: text.slice(0, MAX_SHARED), fullLen: text.length }
+  return { cut: ownPrefix(text, MAX_SHARED), fullLen: text.length }
 }
 
 function readSharedCache(file, stat, cache, maxEntries) {

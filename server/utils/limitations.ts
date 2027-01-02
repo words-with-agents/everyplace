@@ -11,13 +11,9 @@ import { REMOVED_COMPUTER_MESSAGE, SKILLS_ONLY_MESSAGE, resolveMachineWhere, typ
 import { batchQueries, etagMatches, ownWorkspaceQuery, type Db } from "./everyplace.ts"
 import { sha256 } from "./tokens.ts"
 import { usageAccessQuery, usageWindow } from "./usage.ts"
-import { rawWorkflowDaysQuery, saveDays, saveDaysFromToken } from "./workflows.ts"
+import { rawWorkflowDaysQuery, saveDaysFromToken } from "./workflows.ts"
 
 export const LIMITATIONS_CACHE_CONTROL = "private, no-cache"
-
-export function saveLimitations(db: Db, machineId: string, body: InferOutput<typeof LimitationBody>, now = Date.now()) {
-  return saveDays(db, everyplaceLimitations, machineId, body, body.limitations.rows, now)
-}
 
 export function saveLimitationsFromToken(db: Db, auth: MachineAuth, body: InferOutput<typeof LimitationBody>, now = Date.now()) {
   return saveDaysFromToken(db, everyplaceLimitations, auth, body, body.limitations.rows, now)

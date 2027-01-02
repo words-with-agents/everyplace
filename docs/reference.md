@@ -308,6 +308,8 @@ Updated clients extend Claude Code retention for enrolled profiles and launcher 
 
 After sync, call `run_doctor` and check `get_doctor` for the same run. Each computer that verified the minimum reports `doctor.result.files.historyDays`. A missing value leaves retention unverified, including on older clients.
 
+To turn off agent memory on every enrolled computer, add `"_memory": false` beside `"laptop"`. Claude Code, including its launcher accounts, and Codex then stop reading and saving memories from their next session. Saved memory files stay where they are. Use `true` to turn memory on again. Removing the line leaves each computer as it is. Gemini CLI and Antigravity are outside this setting, and older clients ignore it.
+
 To give every enrolled computer the same [Claude Code](https://code.claude.com/docs/en/hooks) or [Codex](https://learn.chatgpt.com/docs/hooks) hooks, add `_shared` beside `"laptop"`. For Claude it can also set `attribution`, the text Claude Code adds to commits and pull requests.
 
 ```json
@@ -712,11 +714,10 @@ pnpm plugins:pack
 pnpm dev --host 127.0.0.1
 ```
 
-The libraries under `packages/` share the root pnpm lockfile. The desktop app has its own install.
+The libraries under `packages/` share the root pnpm lockfile. The desktop app has its own install. The library that runs coding agent sessions, [ai-harnesses](https://github.com/onmax/ai-harnesses), has its own repository.
 
 | Library | Test from the repository root |
 | --- | --- |
-| [ai-harnesses](../packages/ai-harnesses/README.md) runs coding agent sessions. | `pnpm --filter ai-harnesses test` |
 | [ai-protocols](../packages/ai-protocols/README.md) translates model requests and replies. | `pnpm --filter ai-protocols test` |
 | [Teleproxy](../packages/teleproxy/README.md) builds ai-protocols before testing the proxy. | `pnpm --filter @everyplace/teleproxy test` |
 
