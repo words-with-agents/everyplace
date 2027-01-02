@@ -40,7 +40,8 @@ function writeReply(output, message) {
   })
 }
 
-// `prompts` is optional: { list(), get(name, args) }. Without it the server advertises tools only.
+// `prompts` is optional: { list(changed), get(name, args) }. Without it the server advertises tools only.
+// `changed()` tells the client to list the prompts again.
 // `refuse(name, args)` may answer a tools/call itself, before the tool and its arguments are checked.
 // `operations` is a whocalls MCP server: it answers tools/list and tools/call for the registry's tools, beside `tools`.
 export async function serveTools(input, output, name, tools, call, { prompts, instructions, operations, refuse }) {
@@ -58,13 +59,13 @@ export async function serveTools(input, output, name, tools, call, { prompts, in
   async function handle({ method, params }) {
     if (method === "initialize") return { result: {
       protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions[0],
-      capabilities: prompts ? { tools: {}, prompts: {} } : { tools: {} },
+      capabilities: prompts ? { tools: {}, prompts: { listChanged: true } } : { tools: {} },
       serverInfo: { name, version: "1.0.0" },
       instructions,
     } }
     if (method === "ping") return { result: {} }
     if (method === "tools/list") return { result: { tools: operations ? [...await listOperationTools(), ...tools] : tools } }
-    if (prompts && method === "prompts/list") return prompts.list()
+    if (prompts && method === "prompts/list") return prompts.list(() => writeReply(output, { method: "notifications/prompts/list_changed" }))
     if (prompts && method === "prompts/get") {
       const args = params?.arguments === undefined ? {} : params.arguments
       if (typeof params?.name !== "string" || !isRecord(args) || Object.values(args).some(value => typeof value !== "string"))

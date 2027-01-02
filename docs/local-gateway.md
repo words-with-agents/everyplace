@@ -178,6 +178,7 @@ The gateway accepts one subscription URL from the connected Drop origin. It chec
 When at least one `--allow` grant names `get_watch_prompt`, the gateway also advertises the MCP `prompts` capability. Clients that support prompts can use `prompts/list` and `prompts/get` instead of the tools above. The gateway still answers these through the Codex app server's tool call, so it works with app servers that have no `prompts/get`.
 
 - `prompts/list` returns one prompt per allowed connection that passes the checks in step 1, named by its `server.tool` path. Its arguments are the tool's string fields, and `_meta` carries `"everyplace/backing": "tool"`.
+- The first `prompts/list` of a connection is always empty, so a slow Codex start does not delay the tools. When there are prompts to show, the gateway sends `notifications/prompts/list_changed`, and the next `prompts/list` has the answer.
 - `prompts/get` takes that name and string arguments only. It returns one user message with the same screened text as a script that reads the tool.
 - An unknown name, an unlisted argument or a non-string value is refused before any read. A failed read, a URL from another origin or any other secret becomes an error without content.
 

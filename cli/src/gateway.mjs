@@ -842,10 +842,18 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
     return reply
   }
   const brokenPrompts = promptFailure("The gateway grants file cannot be used, so this gateway serves nothing.")
+  const listPrompts = () => prompted(listed => ({ result: { prompts: Array.from(listed.values(), ({ prompt }) => prompt) } }))
+  let promptsAsked = false
   const prompts = promptListPaths.length || grantsFrom !== undefined ? {
-    list: () => {
+    list: changed => {
       reloadGrants()
-      return grantsBroken ? brokenPrompts : prompted(listed => ({ result: { prompts: Array.from(listed.values(), ({ prompt }) => prompt) } }))
+      if (grantsBroken) return brokenPrompts
+      if (promptsAsked || !promptListPaths.length) return listPrompts()
+      // Claude Code offers no tool until the first prompt list arrives, and Codex can take seconds to start.
+      // So the first list is empty, and the client is told to ask again once there are prompts to show.
+      promptsAsked = true
+      listPrompts().then(reply => reply.result?.prompts.length ? changed() : undefined).catch(() => {})
+      return { result: { prompts: [] } }
     },
     get: observe((steps, name, args) => {
       reloadGrants()

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough, Readable } from "node:stream"
+import { createInterface } from "node:readline"
 import { describe, test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
@@ -75,7 +76,7 @@ async function run(env: object, home: string, flags: string[], requests: object[
   output.on("data", chunk => text += chunk)
   assert.equal(await main(["gateway", "--codex-home", home, ...flags], { env, input, output }), 0)
   assert.ok(!/private|ephemeral|executor|https?:/.test(text))
-  return text.trim().split("\n").map(line => JSON.parse(line)).sort((a, b) => a.id - b.id)
+  return text.trim().split("\n").map(line => JSON.parse(line)).filter(reply => "id" in reply).sort((a, b) => a.id - b.id)
 }
 
 const get = (name: unknown, args?: unknown) => ({ method: "prompts/get", params: { name, arguments: args } })
@@ -83,13 +84,13 @@ const get = (name: unknown, args?: unknown) => ({ method: "prompts/get", params:
 describe("gateway-prompts", { concurrency: 6 }, () => {
 test("a --prompt grant serves one read-only tool as a tool-backed prompt and grants no tool access", async t => {
   const { home, env, calls } = profile(t, [notes])
-  const [init, list, prompt, two, search, call] = await run(env, home, ["--prompt", "notes.brief"], [
-    { method: "initialize", params: {} }, { method: "prompts/list" }, get("notes.brief", { topic: "tides" }),
+  const [init, , list, prompt, two, search, call] = await run(env, home, ["--prompt", "notes.brief"], [
+    { method: "initialize", params: {} }, { method: "prompts/list" }, { method: "prompts/list" }, get("notes.brief", { topic: "tides" }),
     get("notes.brief", { topic: "tides", mode: "two" }),
     { method: "tools/call", params: { name: "search", arguments: {} } },
     { method: "tools/call", params: { name: "execute", arguments: one("notes.brief", { topic: "tides" }) } },
   ])
-  assert.deepEqual(init.result.capabilities, { tools: {}, prompts: {} })
+  assert.deepEqual(init.result.capabilities, { tools: {}, prompts: { listChanged: true } })
   assert.deepEqual(list.result.prompts, [{ name: "notes.brief", description: "Write a topic brief", arguments: [
     { name: "topic", description: "Subject", required: true }, { name: "mode", required: false },
   ], _meta: { "everyplace/backing": "tool" } }])
@@ -101,14 +102,40 @@ test("a --prompt grant serves one read-only tool as a tool-backed prompt and gra
   assert.deepEqual(calls(), ['notes.brief {"topic":"tides"}', 'notes.brief {"topic":"tides","mode":"two"}'])
 })
 
+// Claude Code offers no tool until prompts/list answers.
+test("the first prompt list does not wait for Codex, and a notification announces the prompts", async t => {
+  const { home, env } = profile(t, [notes])
+  const ready = join(home, "ready")
+  // Codex starts only once the test allows it.
+  writeFileSync(join(home, "bin", "codex"), codex.replace("\n", `
+while (!require("node:fs").existsSync(${JSON.stringify(ready)})) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)
+`), { mode: 0o700 })
+  const input = new PassThrough()
+  const output = new PassThrough()
+  const lines = createInterface({ input: output })[Symbol.asyncIterator]()
+  const send = (id: number, method: string) => input.write(JSON.stringify({ jsonrpc: "2.0", id, method }) + "\n")
+  const next = async () => JSON.parse((await lines.next()).value)
+  const done = main(["gateway", "--codex-home", home, "--prompt", "notes.brief"], { env, input, output })
+  send(1, "prompts/list")
+  send(2, "tools/list")
+  assert.deepEqual(await next(), { jsonrpc: "2.0", id: 1, result: { prompts: [] } })
+  assert.equal((await next()).id, 2)
+  writeFileSync(ready, "")
+  assert.deepEqual(await next(), { jsonrpc: "2.0", method: "notifications/prompts/list_changed" })
+  send(3, "prompts/list")
+  assert.deepEqual((await next()).result.prompts.map((p: { name: string }) => p.name), ["notes.brief"])
+  input.end()
+  assert.equal(await done, 0)
+})
+
 test("ungranted, writable, masked, secret and unfillable tools are never listed or called", async t => {
   const { home, env, calls } = profile(t, [notes, masked])
   const granted = ["notes.write", "notes.numeric", "notes.secret", "masked.brief", "notes.absent"]
   const replies = await run(env, home, granted.flatMap(path => ["--prompt", path]), [
-    { method: "prompts/list" }, ...[...granted, "notes.other", "notes.brief"].map(name => get(name, { topic: "x", id: "1" })),
+    { method: "prompts/list" }, { method: "prompts/list" }, ...[...granted, "notes.other", "notes.brief"].map(name => get(name, { topic: "x", id: "1" })),
   ])
-  assert.deepEqual(replies[0].result.prompts, [])
-  assert.ok(replies.slice(1).every(reply => reply.error?.code === -32602))
+  assert.deepEqual(replies[1].result.prompts, [])
+  assert.ok(replies.slice(2).every(reply => reply.error?.code === -32602))
   for (const flags of [["--prompt", "executor.brief"], ["--prompt", "notes.*"], ["--prompt", "a.b.c"], ["--prompt", "notes.ghp_" + "a".repeat(36)], ["--allow", "notes.brief", "--prompt", "executor.brief"]])
     await assert.rejects(run(env, home, flags, []), /gateway/)
   assert.deepEqual(calls(), [])
@@ -140,8 +167,8 @@ test("prompt grants stay inside the selected Codex home", async t => {
   const work = profile(t, [notes])
   const home = profile(t, [drop])
   const flags = ["--prompt", "notes.brief", "--prompt", "reviews.get_watch_prompt"]
-  const [workList, workGet] = await run(work.env, work.home, flags, [{ method: "prompts/list" }, get("reviews.get_watch_prompt")])
-  const [homeList, homeGet] = await run(home.env, home.home, flags, [{ method: "prompts/list" }, get("notes.brief", { topic: "x" })])
+  const [, workList, workGet] = await run(work.env, work.home, flags, [{ method: "prompts/list" }, { method: "prompts/list" }, get("reviews.get_watch_prompt")])
+  const [, homeList, homeGet] = await run(home.env, home.home, flags, [{ method: "prompts/list" }, { method: "prompts/list" }, get("notes.brief", { topic: "x" })])
   assert.deepEqual(workList.result.prompts.map((p: { name: string }) => p.name), ["notes.brief"])
   assert.deepEqual(homeList.result.prompts.map((p: { name: string }) => p.name), ["reviews.get_watch_prompt"])
   assert.equal(workGet.error.code, -32602)
