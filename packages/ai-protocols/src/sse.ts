@@ -1,6 +1,6 @@
 import { fromSource, openBatches, type BatchStream, type LazyBatch } from "./batches.ts"
 import { isRecord } from "./fields.ts"
-import type { Payload } from "./contract.ts"
+import type { Payload, Protocol } from "./contract.ts"
 
 /** One dispatched server-sent event, as defined by the WHATWG event stream format. */
 export interface ServerSentEvent {
@@ -150,12 +150,12 @@ export async function* readEventStream(source: EventStreamSource, options: ReadO
  * Reads an SSE body into JSON events. Comments are skipped,
  * as is a `[DONE]` sentinel some servers append.
  */
-export function decodeEvents(protocol: keyof typeof terminalEvents | "gemini", source: EventStreamSource, options: DecodeOptions = {}): AsyncGenerator<Payload> {
+export function decodeEvents(protocol: Protocol, source: EventStreamSource, options: DecodeOptions = {}): AsyncGenerator<Payload> {
   return fromSource(cancel => createDecodedSource(protocol, source, options, cancel))
 }
 
 function createDecodedSource(
-  protocol: keyof typeof terminalEvents | "gemini",
+  protocol: Protocol,
   source: EventStreamSource,
   options: DecodeOptions,
   cancel: AbortSignal | undefined,
@@ -164,8 +164,7 @@ function createDecodedSource(
   const rawStream = openEventBatches(source, signal)
   const prefilter = options.prefilter
   const requireTerminal = options.requireTerminal !== false
-  const isGemini = protocol === "gemini"
-  const terminal = isGemini ? undefined : terminalEvents[protocol]
+  const terminal = protocol === "messages" ? terminalEvents.messages : terminalEvents.responses
   let ended = false
   let finished = false
   let items: ServerSentEvent[] = []
@@ -182,9 +181,7 @@ function createDecodedSource(
         if (message.data === "[DONE]" || prefilter?.(message.data, message.event) === false) continue
         const event = parseEventData(message)
         if (!ended) {
-          ended = isGemini
-            ? isGeminiTerminal(event)
-            : typeof event.type === "string" && terminal!.has(event.type)
+          ended = typeof event.type === "string" && terminal.has(event.type)
         }
         return event
       }
@@ -211,13 +208,6 @@ function createDecodedSource(
       return rawStream.close()
     },
   }
-}
-
-function isGeminiTerminal(event: Payload): boolean {
-  if (isRecord(event.error)) return true
-  if (isRecord(event.promptFeedback) && event.promptFeedback.blockReason) return true
-  return Array.isArray(event.candidates) && event.candidates.some(candidate =>
-    isRecord(candidate) && typeof candidate.finishReason === "string" && candidate.finishReason !== "FINISH_REASON_UNSPECIFIED")
 }
 
 /** Formats one event in the event stream format. Multiline data becomes several `data:` lines. */

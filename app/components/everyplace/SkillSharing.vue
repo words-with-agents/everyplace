@@ -31,6 +31,7 @@ const tabs = computed(() => [
 ])
 const itemId = props.item.id
 async function show(version?: number) {
+  // When this fails, the next render puts the version select back to the loaded one, so only its options are memoized.
   const response = await run<SkillDetails>({ action: "show", itemId, version })
   if (!response) return
   detail.value = response
@@ -98,7 +99,7 @@ function submit(body: string, action: "publish" | "propose") {
             </div>
             <p class="text-xs text-muted">They can accept in Skills → Invitations and CLI using their verified email.</p>
           </form>
-          <div v-if="detail.grants.length">
+          <div v-if="detail.grants.length" v-memo="[detail, confirm]">
             <p class="font-medium">People with access</p>
             <div v-for="grant in detail.grants" :key="grant.id" class="flex flex-wrap items-center gap-2 py-2">
               <div class="min-w-32 flex-1">
@@ -140,7 +141,7 @@ function submit(body: string, action: "publish" | "propose") {
             <label for="release-version" class="block font-medium">Version history</label>
             <select id="release-version" :disabled="editing" :value="detail.release.version" data-slot="select-trigger" class="pointer-coarse:min-h-11" @change="show(Number(($event.target as HTMLSelectElement).value))">
               <option v-if="!detail.history.length" :value="detail.version">v{{ detail.version }} · Current</option>
-              <option v-for="v in detail.history" :key="v.version" :value="v.version">
+              <option v-for="v in detail.history" :key="v.version" v-memo="[v, v.version === detail.latest]" :value="v.version">
                 v{{ v.version }} · {{ new Date(v.createdAt).toLocaleDateString() }}{{ v.publisher ? " · " + (v.byline ?? v.publisher) : "" }}{{ v.version === detail.latest ? " · Latest" : "" }}
               </option>
             </select>
@@ -152,7 +153,7 @@ function submit(body: string, action: "publish" | "propose") {
             </p>
             <p v-if="detail.release.digest" class="font-mono text-xs text-muted">{{ detail.release.digest }}</p>
           </div>
-          <div class="divide-y divide-[var(--ui-border)]">
+          <div v-memo="[detail.release]" class="divide-y divide-[var(--ui-border)]">
             <details v-for="[path, contents] in skillFiles(detail.release)" :key="path">
               <summary class="cursor-pointer py-3 font-mono text-sm">{{ path }}</summary>
               <pre class="max-h-64 overflow-auto rounded-md bg-muted p-3 text-xs whitespace-pre-wrap">{{ contents }}</pre>

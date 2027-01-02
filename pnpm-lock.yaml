@@ -279,9 +279,6 @@ importers:
       '@everyplace/ai-context':
         specifier: workspace:*
         version: link:packages/ai-context
-      '@everyplace/ai-handoff':
-        specifier: workspace:*
-        version: link:packages/ai-handoff
       '@everyplace/ai-session-index':
         specifier: workspace:*
         version: link:packages/ai-session-index
@@ -341,12 +338,6 @@ importers:
         version: link:../ai-recovery
 
   packages/ai-context:
-    devDependencies:
-      oxlint:
-        specifier: 1.97.0
-        version: 1.97.0
-
-  packages/ai-handoff:
     devDependencies:
       oxlint:
         specifier: 1.97.0

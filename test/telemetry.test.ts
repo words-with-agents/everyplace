@@ -1,12 +1,20 @@
 import assert from "node:assert/strict"
+import { registerHooks } from "node:module"
 import { test } from "node:test"
 import type { WideEvent } from "evlog"
 import { H3, type H3Event, mockEvent } from "h3"
 import { is } from "valibot"
 import telemetryMiddleware from "../server/middleware/telemetry.ts"
-import telemetryPlugin from "../server/plugins/telemetry.ts"
 import { isTelemetryPath, routeName, scrubEvent, shouldDrainEvent, silentPollPath } from "../server/utils/telemetry.ts"
 import { browserEvent } from "../shared/telemetry.ts"
+
+// The build provides the server settings.
+registerHooks({
+  resolve: (specifier, context, next) => specifier === "vite-hub/env"
+    ? { url: "data:text/javascript," + encodeURIComponent('export const useServerEnv = () => ({ posthog: { host: "https://posthog.test", projectToken: { unseal: () => "token" } } })'), shortCircuit: true }
+    : next(specifier, context),
+})
+const { default: telemetryPlugin } = await import("../server/plugins/telemetry.ts")
 
 function event(extra: Record<string, unknown>): WideEvent {
   const value: WideEvent = {
@@ -194,12 +202,15 @@ test("silent polls redact sensitive fields on the fast path while errors still s
 
 type WaitUntil = (promise: Promise<unknown>) => void
 
-function telemetryRequestHook() {
-  let request: ((event: { req: H3Event["req"] }) => void) | undefined
-  const nitro = { hooks: { hook(name: string, run: typeof request) { if (name === "request") request = run } } }
+/** What the telemetry plugin registers under `name`. */
+function telemetryHook<T>(name: string) {
+  let hook: ((event: T) => unknown) | undefined
+  const nitro = { hooks: { hook(registered: string, run: typeof hook) { if (registered === name) hook = run } } }
   telemetryPlugin(nitro as unknown as Parameters<typeof telemetryPlugin>[0])
-  return request
+  return hook
 }
+
+const telemetryRequestHook = () => telemetryHook<{ req: H3Event["req"] }>("request") as ((event: { req: H3Event["req"] }) => void) | undefined
 
 /** An app with the telemetry plugin. Like evlog, each answer waits for its delivery unless the request has `waitUntil`. */
 function telemetryApp(deliver: () => Promise<unknown>) {
@@ -258,3 +269,17 @@ test("a sub-request with its own waitUntil keeps it", async () => {
   assert.equal(inner.length, 1)
   assert.equal(outer.length, 1)
 })
+
+for (const status of [200, 503]) {
+  test(`a pageview that PostHog answers with ${status} leaves no body unread`, async t => {
+    let cancelled = 0
+    const warn = t.mock.method(console, "warn", () => {})
+    t.mock.method(globalThis, "fetch", async (url: string | URL | Request) => {
+      if (!String(url).endsWith("/i/v0/e/")) return new Response()
+      return new Response(new ReadableStream({ cancel() { cancelled++ } }), { status })
+    })
+    await telemetryHook<{ event: WideEvent }>("evlog:drain")?.({ event: event({ browser: { view: "home", action: "view" }, visit: crypto.randomUUID() }) })
+    assert.equal(cancelled, 1)
+    assert.deepEqual(warn.mock.calls.map(call => call.arguments[0]), status === 200 ? [] : ["[everyplace] PostHog delivery failed"])
+  })
+}
