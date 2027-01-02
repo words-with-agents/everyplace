@@ -464,6 +464,7 @@ test("revoking a token renders its row alone, and the token form and rows follow
   let answer: unknown = library("", ["t0", "t1", "t2"])
   const pending = vue.shallowRef<string>()
   const { component, state } = compile("SkillLibraryControls", "open, scope, library, issued", {
+    $fetch: async () => ({ invitations: 0, skills: [] }),
     useSkillActions: () => ({ pending, error: vue.ref(""), run: async () => answer }), useEventListener() {},
     useRequestURL: () => ({ origin: "https://everyplace.test" }), useRuntimeConfig: () => ({ public: {} }),
   }, { "../../utils/skill-review": skillReview, "../../utils/action-prompt": { cliPrefix: () => "" } })
