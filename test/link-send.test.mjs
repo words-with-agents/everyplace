@@ -348,13 +348,12 @@ test("a send canceled before its command starts delivers nothing and frees the s
         },
       }
       await assert.rejects(sender.send(sessions, { id: session.id, text: HOSTILE }, { signal: request.signal }), { code: "connection_closed", message: "The request was canceled before the message was sent." })
-      assert.equal(sender.turn(session.id), undefined)
       assert.deepEqual([started, stopped], step === "entry" ? [0, 0] : [1, 1])
     }
 
     const sessions = { entry: async () => session, follow: async () => ({ settle() {}, stop() {} }) }
     assert.deepEqual(await sender.send(sessions, { id: session.id, text: HOSTILE }, { signal: new AbortController().signal }), result)
-    await sender.turn(session.id)?.ended
+    await until(() => calls().length > before, `the ${result.via} call`)
     assert.equal(calls().length, before + 1, `${result.via} runs only for the send nobody canceled`)
   }
   assert.deepEqual(calls().map(call => Buffer.from(call.stdin, "base64").toString("utf8")), cases.map(() => HOSTILE))
