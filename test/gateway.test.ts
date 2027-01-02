@@ -16,7 +16,7 @@ import { preparedSearch } from "../cli/src/gateway-search.mjs"
 // @ts-expect-error plain JavaScript package
 import { codexFailure, serveGateway, throughEveryplace, valueContainsSecret } from "../cli/src/gateway.mjs"
 // @ts-expect-error plain JavaScript package
-import { containsSecret } from "../cli/src/redaction.mjs"
+import { containsCredential, containsSecret } from "../cli/src/redaction.mjs"
 // @ts-expect-error plain JavaScript package
 import { checkWriteGrant } from "../cli/src/gateway-grants.mjs"
 // @ts-expect-error plain JavaScript package
@@ -1564,6 +1564,7 @@ test("containsSecret matches every secret pattern and preserves case sensitivity
   ] as const
   for (const [label, sample] of positives) {
     assert.equal(containsSecret(sample), true, label)
+    assert.equal(containsCredential(sample), !/^account_?id/i.test(label), label)
   }
 
   const negatives = [
@@ -1671,8 +1672,12 @@ test("containsSecret windowed backslash path is sound across every pattern, esca
     ["many benign triggers then secret", `${`{\\"token\\":\\"ok\\"},`.repeat(500)}{\\"secret\\":\\"12345678\\"}`],
     ["triple serialized secret", JSON.stringify(JSON.stringify(JSON.stringify({ body: `hi\nsk-${"a".repeat(20)}` })))],
   ]
+  const accounts = `{\\"accountId\\":\\"3f2b8c1e-5d4a-4e6f-9a7b-1c2d3e4f5a6b\\"}\\n`
   for (const [label, sample] of escapedPositives) {
     assert.equal(containsSecret(sample), true, label)
+    // The same windows with the account id rule left out, beside one account id and among enough of them to scan the whole text.
+    for (const before of ["", accounts, accounts.repeat(50), accounts + " ".repeat(9000)])
+      assert.equal(containsCredential(before + sample), !/^account.?id/i.test(label), label)
   }
 
   const escapedNegatives: [string, string][] = [
@@ -1689,6 +1694,7 @@ test("containsSecret windowed backslash path is sound across every pattern, esca
   ]
   for (const [label, sample] of escapedNegatives) {
     assert.equal(containsSecret(sample), false, label)
+    assert.equal(containsCredential(accounts + sample), false, label)
   }
 })
 
@@ -2576,6 +2582,9 @@ test("a computer with no connections of its own reads online services", async t 
   assert.deepEqual(asked, [{ tool: "search_services", input: { query: "notes" } }])
 
   const read = (result: object, tool = "find_notes", status = "done") => ask("read_service", { service: "sv_1", tool }, () => Response.json({ status, result }))
+  const accountResult = { content: [{ type: "text", text: "Database" }], structuredContent: { database: { accountId: "a".repeat(32) } } }
+  assert.deepEqual(await read(accountResult), accountResult)
+  assert.equal((await read(accountResult, "d1_studio")).isError, true)
   assert.deepEqual(await read({ content: [{ type: "text", text: "Milk" }] }), { content: [{ type: "text", text: "Milk" }] })
   assert.equal((await read({ content: [{ type: "text", text: "Not found" }], isError: "api_key=abcdefgh12345678" }, "find_notes", "failed")).isError, true)
   const withheld = await read({ content: [{ type: "text", text: "api_key=abcdefgh12345678" }] })
