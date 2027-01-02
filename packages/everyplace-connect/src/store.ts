@@ -27,6 +27,10 @@ export interface Notice extends NewNotice {
   /** When a listener last took it. Null when nobody holds it. */
   takenAt?: number | null
   takenBy?: string | null
+  /** One identifier per current claim, replaced on retry and cleared on release. */
+  claimId?: string | null
+  /** One outstanding predecessor per notice, replaced on retry or cleared on decline. */
+  previousHolder?: string
   /** Listeners that answered `elsewhere`. */
   declined: string[]
 }
@@ -35,7 +39,19 @@ export interface Notice extends NewNotice {
 export type NoticeRow = Omit<Notice, "seq">
 
 /** Fields `update` may change. `undefined` leaves a field as it is, `null` clears it. */
-export type NoticePatch = Partial<Pick<Notice, "status" | "via" | "session" | "ackedAt" | "takenAt" | "takenBy" | "declined">>
+export type NoticePatch = Partial<Pick<Notice, "status" | "via" | "session" | "ackedAt" | "takenAt" | "takenBy" | "claimId" | "declined">> & {
+  /** On release, atomically cancel decisions with a newer answer for the same subject and session.
+   * SQL stores should use CASE WHEN EXISTS in the release UPDATE, setting cancelled and ackedAt together. */
+  cancelSupersededAt?: number
+  /** Release and append a decline from the holder. For its immediate predecessor,
+   * record the decline without releasing the current claim. Return only released notices. */
+  declineBy?: string
+  /** Restore the prior claim unless it declined. In that case release it as
+   * untaken and check for superseding answers atomically at this time. */
+  restoreAt?: number
+  /** The restored claim’s immediate predecessor, if any. */
+  restorePrevious?: string
+}
 
 /** A filter every field of which must hold. Absent fields don't filter. */
 export interface Match {
@@ -55,6 +71,11 @@ export interface Match {
   /** Nobody took it, or the last take was at or before this time. */
   takenBefore?: number
   takenBy?: string
+  claimId?: string
+  /** Match each selected notice to its claim at selection, including an absent claim. */
+  expectedClaims?: ReadonlyMap<string, string | null>
+  /** Exclude notices already returned by this listener. */
+  notDeclinedBy?: string
   createdSince?: number
   createdBefore?: number
   ackedBefore?: number
@@ -103,6 +124,9 @@ export function matches(notice: Notice, match: Match): boolean {
     equal(match.via, notice.via) &&
     equal(match.session, notice.session) &&
     equal(match.takenBy, notice.takenBy ?? undefined) &&
+    equal(match.claimId, notice.claimId ?? undefined) &&
+    (!match.expectedClaims || match.expectedClaims.get(notice.id) === (notice.claimId ?? null)) &&
+    (match.notDeclinedBy === undefined || !notice.declined.includes(match.notDeclinedBy)) &&
     (!match.untaken || taken === null) &&
     (match.takenBefore === undefined || taken === null || taken <= match.takenBefore) &&
     (match.createdSince === undefined || notice.createdAt >= match.createdSince) &&
@@ -145,11 +169,14 @@ function applyPatch(notice: Notice, patch: NoticePatch): void {
   if (patch.ackedAt !== undefined) notice.ackedAt = patch.ackedAt
   if (patch.takenAt !== undefined) notice.takenAt = patch.takenAt
   if (patch.takenBy !== undefined) notice.takenBy = patch.takenBy
+  if (patch.claimId !== undefined) notice.claimId = patch.claimId
   if (patch.declined !== undefined) notice.declined = patch.declined.slice()
 }
 
 /** Keeps everything in this process. For tests and as the reference for a database-backed store. */
 export function memoryStore(): ConnectStore {
+  // One displaced predecessor per notice until the claim changes or is released.
+  const displaced = new WeakMap<Notice, { holder: string, declined: boolean }>()
   const notices: Notice[] = []
   const byId = new Map<string, Notice[]>()
   const byOwner = new Map<string, Notice[]>()
@@ -239,11 +266,62 @@ export function memoryStore(): ConnectStore {
       return of(owner, match).map(cloneNotice)
     },
     async update(owner, match, patch) {
-      const changed = of(owner, match)
-      for (const notice of changed) {
+      const changed: Notice[] = []
+      for (const notice of of(owner, match)) {
         const prevStatus = notice.status
-        applyPatch(notice, patch)
-        if (patch.status !== undefined && patch.status !== prevStatus) {
+        const prior = notice.previousHolder
+        let change = patch
+        if (patch.declineBy !== undefined) {
+          if (notice.takenBy !== patch.declineBy) {
+            if (prior !== patch.declineBy) {
+              const pending = displaced.get(notice)
+              if (pending?.holder === patch.declineBy) pending.declined = true
+              continue
+            }
+            if (notice.declined.includes(prior)) continue
+            if (notice.takenBy != null) {
+              notice.declined.push(prior)
+              delete notice.previousHolder
+              continue
+            }
+          }
+          change = {
+            takenAt: null, takenBy: null, claimId: null,
+            declined: [...notice.declined, patch.declineBy], cancelSupersededAt: patch.cancelSupersededAt,
+          }
+        } else if (patch.restoreAt !== undefined && patch.takenBy != null && notice.declined.includes(patch.takenBy)) {
+          change = {
+            takenAt: null, takenBy: null, claimId: null,
+            cancelSupersededAt: patch.restoreAt,
+          }
+        }
+        if (change.takenBy !== undefined) {
+          let predecessor = prior
+          const pending = displaced.get(notice)
+          displaced.delete(notice)
+          if (patch.restoreAt !== undefined) {
+            predecessor = patch.restorePrevious
+            if (pending?.declined && pending.holder === predecessor && !notice.declined.includes(predecessor)) {
+              notice.declined.push(predecessor)
+            }
+          } else if (change.takenBy && notice.takenBy && change.takenBy !== notice.takenBy) {
+            if (prior) displaced.set(notice, { holder: prior, declined: false })
+            predecessor = notice.takenBy
+          }
+          if (predecessor && !(change.declined ?? notice.declined).includes(predecessor)) notice.previousHolder = predecessor
+          else delete notice.previousHolder
+        }
+        changed.push(notice)
+        applyPatch(notice, change)
+        if (change.cancelSupersededAt !== undefined && notice.kind === "decision") {
+          const { dropId, version, questionId, actionId, session } = notice
+          const answers = of(notice.owner, { kinds: ["decision"], dropId, version, questionId, actionId, session })
+          if (answers.some((answer) => answer.seq > notice.seq)) {
+            notice.status = "cancelled"
+            notice.ackedAt = change.cancelSupersededAt
+          }
+        }
+        if (notice.status !== prevStatus) {
           removeFromSet(byStatus, prevStatus, notice)
           removeFromSet(byOwnerStatus, `${notice.owner}\0${prevStatus}`, notice)
           addToSet(byStatus, notice.status, notice)

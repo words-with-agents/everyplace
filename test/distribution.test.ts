@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, readdirSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test, type TestContext } from "node:test"
@@ -30,6 +30,20 @@ test("plugin archives ship the Everyplace and design-sheet skills and point at t
 test("the Cloudflare build keeps the hosted origin", (t) => {
   const { read } = pack(t, { EVERYPLACE_HOST: "cloudflare", VITEHUB_PUBLIC_URL: "https://everyplace.acme.test" })
   assert.equal(JSON.parse(read("everyplace-claude.zip", ".mcp.json")).mcpServers.everyplace.url, HOSTED_ORIGIN + "/mcp")
+})
+
+test("packs in quick succession never keep a file of the one before", (t) => {
+  const out = mkdtempSync(join(tmpdir(), "everyplace-repack-"))
+  t.after(() => rmSync(out, { recursive: true, force: true }))
+  const zips = ["everyplace-claude.zip", "everyplace-openai.zip"]
+  // The addresses have the same length, and several packs fit in one second, so sizes and times match.
+  for (const host of ["aaa", "bbb", "aaa", "bbb"]) {
+    const env = { VITEHUB_PUBLIC_URL: `https://${host}.acme.test` }
+    execFileSync(process.execPath, ["scripts/pack-plugins.mjs", out], { env: { ...process.env, EVERYPLACE_HOST: "", ...env }, stdio: "pipe" })
+    const clean = pack(t, env)
+    for (const zip of zips) assert.equal(execFileSync("unzip", ["-p", join(out, zip)], { encoding: "utf8" }), clean.read(zip), `${host} ${zip}`)
+  }
+  assert.deepEqual(readdirSync(out).sort(), zips)
 })
 
 test("an address with a path stops the pack", (t) => {

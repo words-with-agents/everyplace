@@ -136,6 +136,8 @@ function mountWorkspace(
     path?: string
     reducedMotion?: boolean
     holdDropdownImport?: boolean
+    /** Holds each cookie by name, and shows the sidebar's links and buttons. */
+    cookies?: Map<string, vue.Ref<unknown>>
   } = {},
 ) {
   const origDoc = Object.getOwnPropertyDescriptor(globalThis, "document")
@@ -212,6 +214,8 @@ function mountWorkspace(
       ])
     },
   })
+  const railGroupStub = vue.defineComponent({ setup: (_, { slots }) => () => [slots.default?.()] })
+  const buttonStub = vue.defineComponent({ setup: (_, { attrs }) => () => vue.h("button", attrs) })
   const railItemStub = vue.defineComponent({
     props: ["label", "current"],
     setup(props, { attrs }) {
@@ -259,7 +263,7 @@ function mountWorkspace(
       }
     }
     if (name === "vite-hub/ui/primitive-rail") {
-      return { PrimitiveRail: railStub, PrimitiveRailGroup: { render() { return null } }, PrimitiveRailItem: railItemStub }
+      return { PrimitiveRail: railStub, PrimitiveRailGroup: options.cookies ? railGroupStub : { render() { return null } }, PrimitiveRailItem: railItemStub }
     }
     if (name === "@vueuse/core") {
       return {
@@ -301,7 +305,11 @@ function mountWorkspace(
       replace: async () => {},
       push: async () => {},
     }),
-    useCookie: (_name: string, opts?: { default?: () => unknown }) => vue.ref(opts?.default ? opts.default() : null),
+    useCookie: (name: string, opts?: { default?: () => unknown }) => {
+      const cookie = options.cookies?.get(name) ?? vue.ref(opts?.default ? opts.default() : null)
+      options.cookies?.set(name, cookie)
+      return cookie
+    },
     useState: () => vue.ref(false),
     useNuxtData: () => ({ data: vue.ref(null) }),
     useAsyncData: (key: string) => {
@@ -350,7 +358,7 @@ function mountWorkspace(
     },
   }))
   for (const name of ["LazyUiTooltip", "LazyUiModal", "UiIcon", "UiAvatar", "UiButton", "ClientOnly"]) {
-    app.component(name, stubComponent)
+    app.component(name, name === "UiButton" && options.cookies ? buttonStub : stubComponent)
   }
   app.mount(root)
   t.after(() => app.unmount())
@@ -474,4 +482,51 @@ test("Workspace deduplicates slow-network clicks on deferred dropdown trigger", 
   await vue.nextTick()
   assert.equal(ctx.counts.dropdownMounts, 1, "dropdown mounts once after slow chunk resolves")
   assert.equal(findNodes(ctx.root, n => n.props["data-rail-item"] === "Personal").length, 1, "the workspace trigger remains available")
+})
+
+test("clearing cookies in an open tab keeps the sidebar working, and its links can be pinned again", async (t) => {
+  const cookies = new Map<string, vue.Ref<unknown>>([["everyplace-shortcuts", vue.ref(["teleproxy"])]])
+  const ctx = mountWorkspace(t, { path: "/dashboard", cookies })
+  const errors: unknown[] = []
+  ctx.app.config.errorHandler = error => errors.push(error)
+  const settle = async () => {
+    await new Promise(resolve => setImmediate(resolve))
+    await vue.nextTick()
+  }
+  const label = (node: FakeNode) => String(node.props["aria-label"] ?? "")
+  const buttons = (pattern: RegExp) => findNodes(ctx.root, node => node.tag === "button" && pattern.test(label(node)))
+  const pinned = () => buttons(/^Unpin (?!sidebar)/).map(label)
+  const click = async (name: string) => {
+    const [button] = buttons(new RegExp(`^${name}$`))
+    assert.ok(button, name)
+    ;(button.props.onClick as (event: object) => void)({ stopPropagation() {} })
+    await settle()
+  }
+  await settle()
+  assert.deepEqual(pinned(), ["Unpin Teleproxy"])
+  assert.equal(buttons(/^Unpin sidebar$/).length, 1)
+
+  // Nuxt answers a deleted cookie with null, and does not use the default again.
+  for (const cookie of cookies.values()) cookie.value = null
+  await settle()
+  for (const path of ["/skills", "/tasks", "/dashboard"]) {
+    ctx.route.path = path
+    await settle()
+    assert.deepEqual(errors, [], path)
+  }
+  assert.deepEqual(pinned(), [])
+  assert.equal(buttons(/^Pin (?!sidebar)/).length, 5)
+  assert.equal(buttons(/^Unpin sidebar$/).length, 1, "the sidebar stays pinned, as it is without a cookie")
+
+  await click("Pin Teleproxy")
+  assert.deepEqual(cookies.get("everyplace-shortcuts")!.value, ["teleproxy"])
+  assert.deepEqual(pinned(), ["Unpin Teleproxy"])
+  await click("Unpin Teleproxy")
+  assert.deepEqual(cookies.get("everyplace-shortcuts")!.value, [])
+
+  await click("Unpin sidebar")
+  assert.equal(cookies.get("everyplace-pin")!.value, false)
+  await click("Pin sidebar")
+  assert.equal(cookies.get("everyplace-pin")!.value, true)
+  assert.deepEqual(errors, [])
 })

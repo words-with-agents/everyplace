@@ -161,6 +161,13 @@ export default defineNuxtConfig({
     "/link/drop": { headers: { "cache-control": "private, no-store", "x-frame-options": "DENY", "content-security-policy": "frame-ancestors 'none'", "referrer-policy": "no-referrer" } },
     "/mcp": { headers: { "cache-control": "private, no-store" } },
     "/api/**": { headers: { "cache-control": "private, no-store" } },
+    // A route rule overwrites the header a handler sets. These reads carry an ETag, and a browser cannot revalidate what it may not store.
+    // Only GET: creating a webhook answers with its secret.
+    ...Object.fromEntries(["usage", "history", "tasks", "limitations", "webhooks", "teleproxy"].map(name =>
+      [`GET /api/workspaces/:id/${name}`, { headers: { "cache-control": "private, no-cache" } }])),
+    // These handlers choose: a year for the current version in the address, revalidation for any other.
+    "/api/workspaces/:id/logo": { headers: false },
+    "/api/workspaces/:id/machines/:machineId/icon": { headers: false },
     "/landing": { headers: { "cache-control": "public, max-age=300, stale-while-revalidate=3600", "x-frame-options": "DENY" } },
     "/catalog": { headers: { "cache-control": "public, max-age=300, stale-while-revalidate=3600", "x-frame-options": "DENY" } },
     "/docs": { headers: { "cache-control": "public, max-age=300, stale-while-revalidate=3600", "x-frame-options": "DENY" } },

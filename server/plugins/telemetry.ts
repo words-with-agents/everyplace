@@ -2,7 +2,7 @@ import type { WideEvent } from "evlog"
 import { sendToOTLP } from "evlog/otlp"
 import { definePlugin } from "nitro"
 import { useServerEnv } from "vite-hub/env"
-import { pageviewUrl, scrubEvent, shouldDrainEvent } from "../utils/telemetry"
+import { pageviewUrl, scrubEvent, shouldDrainEvent } from "../utils/telemetry.ts"
 
 async function drainEvent(event: WideEvent) {
   const { host, projectToken } = useServerEnv().posthog
@@ -39,6 +39,14 @@ async function drainEvent(event: WideEvent) {
 }
 
 export default definePlugin((app) => {
+  // A page reads the API in sub-requests while it renders, and Nuxt makes those without the host's `waitUntil`. Evlog then
+  // holds each answer, and the page with it, until PostHog replies. Nuxt copies the page's context, so it travels there.
+  app.hooks!.hook("request", ({ req }) => {
+    const context = req.context as { waitUntil?: typeof req.waitUntil } | undefined
+    if (!context) return
+    if (req.waitUntil) context.waitUntil = req.waitUntil.bind(req)
+    else if (context.waitUntil) req.waitUntil = context.waitUntil
+  })
   app.hooks!.hook("evlog:enrich", ({ event }) => scrubEvent(event))
   app.hooks!.hook("evlog:drain", ({ event }) => {
     if (!shouldDrainEvent(event)) return

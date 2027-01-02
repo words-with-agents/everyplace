@@ -8,7 +8,7 @@ import * as v from "valibot"
 import { doctorReport } from "../shared/doctor.ts"
 import { readPreference, readPreferenceName } from "../shared/read-preference.ts"
 import { apikey, user } from "../server/databases/default/auth.ts"
-import { everyplaceItems, publicSkills, skillActivity } from "../server/databases/default/everyplace.ts"
+import { everyplaceItems, everyplaceMachines, publicSkills, skillActivity } from "../server/databases/default/everyplace.ts"
 import {
   batchQueries, bindDevice, createWorkspace, deviceSyncFromToken,
   getDoctorWorkspace, getItem, getWorkspace, getWorkspaceSummary, getWorkspaceWithInventory, listConnections,
@@ -32,6 +32,7 @@ import { agentLibrary, setAgentAccess } from "../server/utils/agent-library.ts"
 import { agentMcp, type BuiltInSkill } from "../server/utils/agent-mcp.ts"
 import { operationUser } from "../server/utils/operation-user.ts"
 import { acceptConsoleLink, requestConsoleLink } from "../server/utils/console-link.ts"
+import type { AgentFiles } from "../server/utils/everyplace-schemas.ts"
 import { createOrganization, organizationDirectory, organizationRequest, workspaceIndex } from "../server/utils/organizations.ts"
 import { skillLibrary, skillLog, skillTokenRequest } from "../server/utils/skill-library.ts"
 import { organizationCliUser, readAgentRelease, readRelease, releaseForToken, releaseResponse, skillToken } from "../server/utils/skill-access.ts"
@@ -232,12 +233,13 @@ test("narrow workspace helpers match full getWorkspace output and cut redundant 
   assert.equal(queries.length, 1)
   await assert.rejects(listConnections(db, "stranger", ws.id), { status: 404 })
 
-  // getWorkspaceSummary matches getWorkspace without item bodies
+  // getWorkspaceSummary matches getWorkspace without item bodies, icons, model reports and agent files
   const full = await getWorkspace(db, "owner", ws.id)
   const summary = await getWorkspaceSummary(db, "owner", ws.id)
   assert.deepEqual(summary, {
     ...full,
     items: full.items.map(({ id, name, kind, version, updatedAt }) => ({ id, name, kind, version, updatedAt })),
+    machines: full.machines.map(({ icon: _icon, modelReport: _modelReport, agentFiles: _agentFiles, ...machine }) => machine),
   })
 
   // getDoctorWorkspace produces the exact same doctorReport as getWorkspace
@@ -254,6 +256,51 @@ test("narrow workspace helpers match full getWorkspace output and cut redundant 
   }))
   assert.equal(res.status, 200)
   assert.equal(queries.length, 2)
+})
+
+test("getWorkspaceSummary never reads or returns icons, model reports and agent files", async () => {
+  const { db: sqlite, queries, reset } = trackedDb()
+  const { d1Like: db, batchSizes } = trackedBatches(sqlite)
+  await db.insert(user).values({ id: "owner", name: "Owner", email: "owner@example.org", emailVerified: true })
+  const ws = await createWorkspace(db, "owner", "Personal")
+  const skill = await saveItem(db, "owner", ws.id, { kind: "skill", name: "notes", body: "---\nname: notes\ndescription: Take notes\n---\nBody" })
+  const ids: string[] = []
+  for (const [at, name] of ["Zeta", "Alpha", "Mid"].entries()) {
+    const { machineId } = await pairComputer(db, "owner", ws.id, name)
+    ids.push(machineId)
+    await db.update(everyplaceMachines).set({
+      createdAt: at + 1,
+      skillTargets: true,
+      icon: `data:image/png;base64,${"A".repeat(20_000)}`,
+      modelReport: { models: "x".repeat(4_000) } as never,
+      agentFiles: [{ agent: "claude", instructions: { text: "y".repeat(20_000) } }] as never,
+      doctor: { id: `dc_${at}`, requestedAt: at + 1, result: { completedAt: at + 2, changed: at } },
+    }).where(eq(everyplaceMachines.id, machineId))
+  }
+  await setSkillTarget(db, "owner", ws.id, ids[1]!, { itemId: skill.id, agent: "codex", enabled: false })
+  await saveJobs(db, ids[2]!, { epoch: true })
+  await setPrimary(db, "owner", ws.id, ids[0]!, null)
+
+  const full = await getWorkspace(db, "owner", ws.id)
+  assert.ok(full.machines.every(machine => machine.icon && machine.modelReport && machine.agentFiles))
+
+  reset()
+  batchSizes.length = 0
+  const summary = await getWorkspaceSummary(db, "owner", ws.id)
+  assert.deepEqual(batchSizes, [4])
+  assert.equal(queries.length, 4)
+  for (const sql of queries) assert.doesNotMatch(sql, /"(?:icon|agent_files|model_report)"/)
+
+  assert.deepEqual(summary.machines.map(machine => machine.id), ids)
+  for (const machine of summary.machines) {
+    for (const field of ["icon", "modelReport", "agentFiles"]) assert.equal(field in machine, false, field)
+  }
+  assert.deepEqual(summary, {
+    ...full,
+    items: full.items.map(({ id, name, kind, version, updatedAt }) => ({ id, name, kind, version, updatedAt })),
+    machines: full.machines.map(({ icon: _icon, modelReport: _modelReport, agentFiles: _agentFiles, ...machine }) => machine),
+  })
+  await assert.rejects(getWorkspaceSummary(db, "stranger", ws.id), { status: 404 })
 })
 
 test("operationUser uses index-only queries with zero SCAN user in EXPLAIN QUERY PLAN and 1 batch RPC", async () => {
@@ -1403,6 +1450,68 @@ test("getDoctorWorkspace reads frontmatter-only skill bodies and bodyLength whil
   assert.deepEqual(longTitles, ["crlf-skill is long", "huge-frontmatter is long", "long-skill is long", "unclosed-frontmatter is long"])
   const missingDescTitles = report.findings.filter(f => f.title.endsWith(" has no description")).map(f => f.title).sort()
   assert.deepEqual(missingDescTitles, ["no-frontmatter has no description", "unclosed-frontmatter has no description"])
+})
+
+test("getDoctorWorkspace leaves shared agent file text in the database while matching full doctorReport", async () => {
+  const { db, queries, reset } = trackedDb()
+  const ws = await createWorkspace(db, "owner", "DoctorAgentFiles")
+  await saveItem(db, "owner", ws.id, { kind: "instruction", name: "style.md", body: "Be concise." })
+  const text = `shared-text "quoted" \\ \n é 日本 🧪 \0 ${"x".repeat(24_000)}`
+  const indexes = [{ project: "~/app", file: "MEMORY.md", text }, { file: "notes.md", text, truncated: true }]
+  const reports: Record<string, AgentFiles | null> = {
+    shared: [
+      { agent: "codex", instructions: { path: "~/.codex/AGENTS.md", exists: true, everyplace: true, bytes: 24_000, lines: 3, text, truncated: true } },
+      { agent: "claude", instructions: { path: "~/.claude/CLAUDE.md", exists: true, text }, memory: { path: "~/.claude/projects", inInstructions: true, folders: 2, files: 7, bytes: 48_000, indexes } },
+    ],
+    held: [
+      { agent: "codex", instructions: { path: "~/.codex/AGENTS.md", exists: true, held: "symlink", text } },
+      { agent: "claude", instructions: { path: "~/.claude/CLAUDE.md", exists: false, held: "removed" } },
+    ],
+    errors: [
+      { agent: "codex", error: "EACCES" },
+      { agent: "claude", error: "EACCES", memory: { path: "~/é 🧪 \"m\"", folders: 1, files: 2, bytes: 10, indexes } },
+    ],
+    unshared: [
+      { agent: "codex", instructions: { path: "~/.codex/AGENTS.md", exists: false } },
+      { agent: "claude", instructions: { path: "~/.claude/CLAUDE.md", exists: true, withheld: true }, memory: { path: "~/.claude/projects", folders: 0, files: 0, bytes: 0, indexes: [] } },
+      { agent: "gemini" },
+    ],
+    empty: [],
+    never: null,
+  }
+  for (const [name, agentFiles] of Object.entries(reports)) {
+    const { machineId } = await pairComputer(db, "owner", ws.id, name)
+    await db.update(everyplaceMachines).set({ agentFiles, revision: 1 }).where(eq(everyplaceMachines.id, machineId))
+  }
+
+  const full = await getWorkspace(db, "owner", ws.id)
+  reset()
+  const doc = await getDoctorWorkspace(db, "owner", ws.id)
+  const query = queries.find(statement => statement.includes("agent_files"))!
+  const read = JSON.stringify(sqliteClient(db).prepare(query).all(ws.id))
+  assert.ok(read.length < 8_000, `Doctor read ${read.length} bytes`)
+  assert.doesNotMatch(read, /shared-text|indexes/)
+
+  // Only the text and the indexes go: every other key stays, and a missing one stays missing.
+  for (const machine of doc.machines) {
+    const expected = structuredClone(reports[machine.name]!)
+    for (const entry of expected ?? []) {
+      delete entry.instructions?.text
+      delete entry.memory?.indexes
+    }
+    assert.deepEqual(machine.agentFiles, expected, machine.name)
+  }
+  const report = doctorReport(doc)
+  assert.deepEqual(report, doctorReport(full))
+  assert.deepEqual(Object.fromEntries(report.computers.map(computer => [computer.name, computer.agents.map(agent => [agent.id, agent.instructions, agent.memoryFiles])])), {
+    shared: [["codex", "managed", undefined], ["claude", "local", 7]],
+    held: [["codex", "symlink", undefined], ["claude", "removed", undefined]],
+    errors: [["codex", "unreadable", undefined], ["claude", undefined, 2]],
+    unshared: [["codex", "missing", undefined], ["claude", "local", 0], ["gemini", undefined, undefined]],
+    empty: [],
+    never: [],
+  })
+  assert.deepEqual(report.findings.filter(finding => finding.view === "instructions").map(finding => finding.title).sort(), ["Review instructions on errors", "Review instructions on held"])
 })
 
 test("30d usage skills/plugin summaries skip json_each and usageMetaQuery while 90d models stays on SQL", async () => {

@@ -571,13 +571,14 @@ test("ready drains and ended turns run with bounded concurrency 6 while keeping 
   await until(() => sentOrder.includes("q-0-second"), 5000)
   assert.ok(sentOrder.indexOf("q-0") < sentOrder.indexOf("q-0-second"))
 
-  // Bad condition: a retryable 500 during multi-wave drain stops wave 2 cleanly and recovers on retry.
+  // Bad condition: a retryable 500 during a multi-wave drain leaves the other wakes alone and recovers on retry.
   const dir2 = tempDir(t)
   const state2 = connectState(dir2)
   state2.save(tokens(origin))
   failOnceId = "err-1"
+  const queueFile = join(state2.folder(origin), "queue.json")
   writeFileSync(
-    join(state2.folder(origin), "queue.json"),
+    queueFile,
     JSON.stringify({
       queue: Array.from({ length: 12 }, (_, i) => ({
         event: { seq: i + 1, id: `err-${i}`, kind: "comment", dropId: `de-${i}`, version: 1, messageId: `me-${i}`, session: `claude:es-${i}`, createdAt: nowIso },
@@ -598,14 +599,14 @@ test("ready drains and ended turns run with bounded concurrency 6 while keeping 
     turnEnded: async () => true,
   }
   run(t, dir2, host2, { idleMs: 10, gapMs: 5, backoffMs: 10 })
-  await until(() => sent2.length === 12, 5000)
+  // The last send completes before the drain saves the empty queue.
+  await until(() => JSON.parse(readFileSync(queueFile, "utf8")).queue.length === 0)
+  assert.equal(sent2.length, 12)
   assert.equal(failOnceId, "")
   assert.equal(new Set(sent2).size, 12)
-  const persisted = JSON.parse(readFileSync(join(state2.folder(origin), "queue.json"), "utf8"))
-  assert.equal(persisted.queue.length, 0)
 })
 
-const queued = (id: string, session: string, seq = 1) => ({
+const queued = (id: string, session: string | null, seq = 1) => ({
   seq, id, kind: "comment", dropId: `d-${id}`, version: 1, messageId: `m-${id}`, session, createdAt: new Date().toISOString(),
 })
 
@@ -752,8 +753,8 @@ test("a wake whose queue can't be saved is not acknowledged until a later save w
   assert.match(connect.status()[0].error!, /ENOSPC/)
 
   disk.limit = Infinity
-  await until(() => acks.length === 2)
-  assert.ok(reads.length >= 2)
+  // Recovery flushes queued acknowledgements before the next feed request.
+  await until(() => acks.length === 2 && reads.length >= 2)
   assert.deepEqual(acks.map(({ id, status }) => [id, status]).toSorted(), [["a", "queued"], ["b", "queued"]])
   assert.deepEqual(read().queue.map((entry) => entry.event.id).toSorted(), ["a", "b"])
   assert.deepEqual(sent, [])
@@ -872,4 +873,391 @@ test("a restarted reader records the wake before reporting its end", async (t) =
   run(t, dir, fakeHost().host)
   await until(() => acks.length === 2)
   assert.deepEqual(acks.map((ack) => ack.status), ["delivered", "ended"])
+})
+
+/** Sign-in, folder and `queue.json` of a reader that stopped with `left` still to send. */
+function leftover(t: TestContext, origin: string, left: Record<string, unknown>) {
+  const dir = tempDir(t)
+  const state = connectState(dir)
+  const login = tokens(origin)
+  state.save(login)
+  const file = join(state.folder(origin), "queue.json")
+  writeFileSync(file, JSON.stringify({ account: JSON.stringify([origin, login.clientId]), queue: [], turns: [], ...left }))
+  return { dir, read: () => JSON.parse(readFileSync(file, "utf8")) as { queue: { event: { id: string } }[]; turns: { id: string }[]; pending?: { id: string }[] } }
+}
+
+/** An app that answers every acknowledgement of `bad` with `status` until `heal()`, and offers `events` once each. */
+function refusing(t: TestContext, status: number, bad: string[], events: ReturnType<typeof queued>[] = []) {
+  const acks: { id: string; status: string; ok: boolean; at: number }[] = []
+  const reads: string[] = []
+  let refuse = true
+  t.mock.method(globalThis, "fetch", async (input: URL, init: RequestInit) => {
+    const { pathname, search } = new URL(input)
+    if (pathname === FEED_PATH) {
+      reads.push(search)
+      const page = events.splice(0, 20)
+      return page.length ? Response.json({ events: page, cursor: page.at(-1)!.seq }) : new Response(null, { status: 204 })
+    }
+    if (pathname !== `${FEED_PATH}/ack`) return new Response(null, { status: 204 })
+    const ack = JSON.parse(String(init.body))
+    const ok = !(refuse && bad.includes(ack.id))
+    acks.push({ id: ack.id, status: ack.status, ok, at: Date.now() })
+    return ok ? Response.json({ recorded: true, status: ack.status }) : new Response(null, { status })
+  })
+  return { acks, reads, events, heal: () => (refuse = false), of: (id: string) => acks.filter((ack) => ack.id === id) }
+}
+
+const waitingWake = (id: string, session: string, seq = 1) => ({ event: queued(id, session, seq), via: "claude", session })
+
+for (const [kind, status, left] of [
+  ["pending", 500, { pending: [{ id: "bad", status: "delivered" }] }],
+  ["queue", 429, { queue: [waitingWake("bad", "claude:bad")] }],
+  ["turns", 408, { turns: [{ id: "bad", session: "claude:bad", ended: true }] }],
+] as const) {
+  test(`a saved ${kind} acknowledgement the app answers ${status} leaves the feed and other wakes alone, and its retries back off`, async (t) => {
+    const origin = "https://app.test"
+    const { dir, read } = leftover(t, origin, left)
+    const app = refusing(t, status, ["bad"], [queued("good", "claude:good", 2)])
+    if (kind === "pending") app.events.unshift(queued("bad", "claude:bad", 1))
+    const { host, sent } = fakeHost(["claude:good", "claude:bad"])
+    const connect = run(t, dir, host, { backoffMs: 40, waitSeconds: 50 })
+    await until(() => app.of("good").length === 1)
+    await until(() => app.of("bad").length === 4)
+    assert.deepEqual(sent, ["good"])
+    await until(() => connect.status()[0].error?.includes(`HTTP ${status}`))
+    // No read waits while an acknowledgement is refused, and every retry waits twice as long as the one before.
+    assert.ok(app.reads.length >= 3 && app.reads.every((search) => search.includes("wait=0")), app.reads.join(" "))
+    const gaps = app.of("bad").slice(1).map(({ at }, index) => at - app.of("bad")[index].at)
+    assert.ok(gaps.every((gap, index) => gap >= 40 * 2 ** index - 5), gaps.join(" "))
+
+    app.heal()
+    await until(() => app.of("bad").some((ack) => ack.ok))
+    await until(() => app.reads.at(-1)!.includes("wait=50"))
+    assert.deepEqual(sent, kind === "queue" ? ["good", "bad"] : ["good"])
+    await until(() => !read().pending && read().queue.length === 0 && (kind !== "turns" || !read().turns.some((turn) => turn.id === "bad")))
+  })
+}
+
+test("a full page of refused replays leaves newer wakes reachable before retrying", async (t) => {
+  const events = Array.from({ length: 20 }, (_, i) => queued(`bad-${i}`, "claude:bad", i + 1))
+  const ids = events.map((event) => event.id)
+  const { dir } = leftover(t, "https://app.test", { pending: ids.slice(1).map((id) => ({ id, status: "delivered" })) })
+  const app = refusing(t, 503, ids, [...events, queued("good", "claude:good", 21)])
+  const { host, sent } = fakeHost(["claude:good"])
+  run(t, dir, host, { backoffMs: 60_000 })
+  await until(() => app.of("good").length === 1)
+  assert.deepEqual(sent, ["good"])
+  assert.equal(app.of("bad-0")[0].status, "elsewhere")
+  assert.equal(app.acks.length, 21)
+  assert.equal(app.reads.length, 2)
+})
+
+test("a full page of malformed events with refused acknowledgements leaves newer wakes reachable", async (t) => {
+  const events = Array.from({ length: 20 }, (_, i) => ({ ...queued(`bad-${i}`, "claude:bad", i + 1), kind: "invalid" }))
+  const { dir } = leftover(t, "https://app.test", { pending: [{ id: "bad-1", status: "delivered" }] })
+  const app = refusing(t, 503, events.map((event) => event.id), [...events, queued("good", "claude:good", 21)])
+  const { host, sent } = fakeHost(["claude:good"])
+  run(t, dir, host, { backoffMs: 60_000 })
+  await until(() => app.of("good").length === 1)
+  assert.deepEqual(sent, ["good"])
+  assert.equal(app.of("bad-0")[0].status, "failed")
+  assert.deepEqual(app.of("bad-1").map((ack) => ack.status), ["delivered"])
+  assert.equal(app.acks.length, 21)
+})
+
+test("more refused acknowledgements than are sent side by side don't starve the ones behind them", async (t) => {
+  const bad = Array.from({ length: 8 }, (_, i) => `bad-${i}`)
+  const good = Array.from({ length: 8 }, (_, i) => `good-${i}`)
+  const { dir } = leftover(t, "https://app.test", { pending: [...bad, ...good].map((id) => ({ id, status: "delivered" })) })
+  const app = refusing(t, 503, bad)
+  run(t, dir, fakeHost().host, { backoffMs: 60_000 })
+  await until(() => app.reads.length === 1)
+  assert.deepEqual(app.acks.filter((ack) => ack.ok).map((ack) => ack.id).toSorted(), good)
+  assert.equal(app.acks.length, 16)
+})
+
+test("an ended turn waits while the app refuses the acknowledgement of the same wake, and other ended turns don't", async (t) => {
+  const { dir } = leftover(t, "https://app.test", {
+    pending: [{ id: "a", status: "delivered", session: "claude:a", via: "claude" }],
+    turns: [{ id: "a", session: "claude:a", ended: true }, { id: "b", session: "claude:b", ended: true }],
+  })
+  const app = refusing(t, 500, ["a"])
+  run(t, dir, fakeHost().host)
+  await until(() => app.of("a").length >= 3)
+  assert.deepEqual(app.of("b").map((ack) => ack.status), ["ended"])
+  assert.ok(app.of("a").every((ack) => ack.status === "delivered"))
+  app.heal()
+  await until(() => app.of("a").some((ack) => ack.status === "ended"))
+  assert.deepEqual(app.of("a").filter((ack) => ack.ok).map((ack) => ack.status), ["delivered", "ended"])
+})
+
+test("a comment routed by reuse waits behind a refused queued wake", async (t) => {
+  const session = "claude:abc"
+  const { dir } = leftover(t, "https://app.test", { queue: [waitingWake("first", session)] })
+  const app = refusing(t, 500, ["first"], [queued("second", null, 2)])
+  const { host, sent } = fakeHost()
+  run(t, dir, {
+    ...host,
+    async send(event, context) {
+      if (!event.session && context.busy(session)) return { status: "queued", via: "claude", session }
+      return host.send({ ...event, session }, context)
+    },
+  })
+  await until(() => app.of("second").length === 1)
+  assert.deepEqual(app.of("second").map((ack) => ack.status), ["queued"])
+  assert.deepEqual(sent, [])
+})
+
+test("a failed queue save preserves a concurrent permission failure", async (t) => {
+  const pending = ["first", "second"].map((id) => ({ id, status: "failed" }))
+  const { dir } = leftover(t, "https://app.test", { pending })
+  const disk = watchQueue(t)
+  disk.limit = 0
+  refusing(t, 403, ["first"])
+  const connect = run(t, dir, fakeHost().host, { backoffMs: 60_000 })
+  await until(() => connect.status()[0].error)
+  assert.ok(disk.failures > 0)
+  assert.equal(connect.status()[0].stopped, "not_admin")
+})
+
+test("a new wake goes behind one of its session that the app won't let go yet", async (t) => {
+  const { dir } = leftover(t, "https://app.test", { queue: [waitingWake("first", "claude:abc")] })
+  const app = refusing(t, 500, ["first"], [queued("second", "claude:abc", 2)])
+  const { host, sent, end } = fakeHost()
+  run(t, dir, host)
+  await until(() => app.of("second").length === 1)
+  await until(() => app.of("first").length >= 3)
+  assert.deepEqual(app.of("second").map((ack) => ack.status), ["queued"])
+  assert.deepEqual(sent, [])
+  app.heal()
+  await until(() => sent.length === 1)
+  end()
+  await until(() => sent.length === 2)
+  assert.deepEqual(sent, ["first", "second"])
+})
+
+test("a fresh queued wake waits for its refused acknowledgement even after the session frees up", async (t) => {
+  const { dir, turnEnded, finish } = busySessions(t, "https://app.test", ["claude:abc"])
+  const app = refusing(t, 429, ["a"], [queued("a", "claude:abc")])
+  const { host, sent } = fakeHost()
+  run(t, dir, { ...host, turnEnded })
+  await until(() => app.of("a").length === 1)
+  finish()
+  await until(() => app.of("a").length >= 3)
+  assert.ok(app.of("a").every((ack) => ack.status === "queued"))
+  app.heal()
+  await until(() => sent.length === 1)
+  assert.deepEqual(app.of("a").filter((ack) => ack.ok).map((ack) => ack.status), ["queued", "delivered"])
+})
+
+test("a queued wake with an older acknowledgement the app refuses isn't claimed before the app records it", async (t) => {
+  const { dir } = leftover(t, "https://app.test", {
+    queue: [waitingWake("a", "claude:abc")],
+    pending: [{ id: "a", status: "queued", session: "claude:abc", via: "claude" }],
+  })
+  const app = refusing(t, 500, ["a"])
+  const { host, sent } = fakeHost()
+  run(t, dir, host)
+  await until(() => app.of("a").length >= 3)
+  assert.ok(app.of("a").every((ack) => ack.status === "queued"))
+  app.heal()
+  await until(() => sent.length === 1)
+  assert.deepEqual(app.of("a").filter((ack) => ack.ok).map((ack) => ack.status), ["queued", "delivered"])
+})
+
+test("a turn that ends during a long poll is reported at once, and the same poll still brings the next wake", async (t) => {
+  const served = await serveApp(t)
+  const dir = tempDir(t)
+  connectState(dir).save(tokens(served.origin))
+  const { host, sent, end } = fakeHost()
+  run(t, dir, host, { waitSeconds: 50 })
+  for (let round = 1; round <= 5; round++) {
+    const notice = await served.app.add(comment(`m${round}`))
+    await until(async () => (await served.status(notice!.id)) === "delivered")
+    assert.equal(sent.length, round)
+    await until(() => served.reads.length === round + 1)
+    end()
+    await until(async () => (await served.status(notice!.id)) === "ended")
+    // The poll that was open when the turn ended is still the last one.
+    assert.equal(served.reads.length, round + 1)
+  }
+})
+
+test("a turn that ends while another end is on its way is reported during the long poll that follows", async (t) => {
+  const origin = "https://app.test"
+  const { dir } = leftover(t, origin, { turns: [{ id: "a", session: "claude:a", ended: true }, { id: "b", session: "claude:b", pid: 1 }] })
+  const acks: string[] = []
+  const reads: string[] = []
+  const ended = Promise.withResolvers<boolean>()
+  const answer = Promise.withResolvers<void>()
+  t.mock.method(globalThis, "fetch", async (input: URL, init: RequestInit) => {
+    const { pathname, search } = new URL(input)
+    if (pathname === FEED_PATH) {
+      reads.push(search)
+      return new Promise<Response>((_, reject) => init.signal!.addEventListener("abort", () => reject(init.signal!.reason)))
+    }
+    if (pathname !== `${FEED_PATH}/ack`) return new Response(null, { status: 204 })
+    acks.push(JSON.parse(String(init.body)).id)
+    if (acks.length === 1) await answer.promise
+    return Response.json({ recorded: true, status: "ended" })
+  })
+  run(t, dir, { ...fakeHost().host, turnEnded: () => ended.promise })
+  await until(() => acks.length === 1)
+  ended.resolve(true)
+  // Long enough for the end to be saved before the first one is answered.
+  await sleep(50)
+  assert.deepEqual([acks, reads], [["a"], []])
+  answer.resolve()
+  await until(() => acks.length === 2)
+  assert.deepEqual([acks, reads.length], [["a", "b"], 1])
+})
+
+test("the next read waits for an end that was still on its way when the long poll returned", async (t) => {
+  const served = await serveApp(t)
+  const dir = tempDir(t)
+  connectState(dir).save(tokens(served.origin))
+  const { host, end } = fakeHost(["claude:a", "claude:b"])
+  const real = globalThis.fetch
+  const answer = Promise.withResolvers<void>()
+  const ends: string[] = []
+  t.mock.method(globalThis, "fetch", async (input: URL, init: RequestInit) => {
+    const ack = new URL(input).pathname === `${FEED_PATH}/ack` ? JSON.parse(String(init.body)) : undefined
+    if (ack?.status === "ended") {
+      ends.push(ack.id)
+      await answer.promise
+    }
+    return real(input, init)
+  })
+  run(t, dir, host, { waitSeconds: 50 })
+  const first = await served.app.add(comment("m1", "claude:a"))
+  await until(async () => (await served.status(first!.id)) === "delivered")
+  await until(() => served.reads.length === 2)
+  end()
+  await until(() => ends.length === 1)
+  // The slow end doesn't hold up the wake the poll brings.
+  const second = await served.app.add(comment("m2", "claude:b"))
+  await until(async () => (await served.status(second!.id)) === "delivered")
+  await sleep(50)
+  assert.equal(served.reads.length, 2)
+  answer.resolve()
+  await until(() => served.reads.length === 3)
+  assert.equal(await served.status(first!.id), "ended")
+  assert.deepEqual(ends, [first!.id])
+})
+
+test("a second end during a poll does not retry a refused end", async (t) => {
+  const turns = ["a", "b"].map((id) => ({ id, session: `claude:${id}`, pid: 1 }))
+  const { dir } = leftover(t, "https://app.test", { turns })
+  const a = Promise.withResolvers<boolean>()
+  const b = Promise.withResolvers<boolean>()
+  const acks: string[] = []
+  let polling = false
+  t.mock.method(globalThis, "fetch", async (input: URL, init: RequestInit) => {
+    const { pathname } = new URL(input)
+    if (pathname === FEED_PATH) {
+      polling = true
+      return new Promise<Response>((_, reject) => init.signal!.addEventListener("abort", () => reject(init.signal!.reason)))
+    }
+    if (pathname !== `${FEED_PATH}/ack`) return new Response(null, { status: 204 })
+    const { id } = JSON.parse(String(init.body))
+    acks.push(id)
+    return new Response(null, { status: id === "a" ? 429 : 204 })
+  })
+  run(t, dir, { ...fakeHost().host, turnEnded: (turn) => turn.session === "claude:a" ? a.promise : b.promise })
+  await until(() => polling)
+  a.resolve(true)
+  await until(() => acks.includes("a"))
+  b.resolve(true)
+  await until(() => acks.includes("b"))
+  assert.deepEqual(acks, ["a", "b"])
+})
+
+test("a reconnect leaves a zero-wait read after a refusal intact", async (t) => {
+  const { dir } = leftover(t, "https://app.test", { pending: [{ id: "bad", status: "delivered" }] })
+  let roomStatus = "connecting"
+  let changed: (status: string) => void
+  const joinRoom: JoinRoom = () => ({
+    status: () => roomStatus,
+    onStatus(listener) { changed = listener },
+    onNotice() {},
+    destroy() {},
+  })
+  let reads = 0
+  let aborted: boolean | undefined
+  t.mock.method(globalThis, "fetch", async (input: URL, init: RequestInit) => {
+    if (input.pathname === FEED_PATH) {
+      if (++reads === 2) {
+        changed(roomStatus = "connected")
+        aborted = init.signal!.aborted
+      }
+      return new Response(null, { status: 204, headers: { "agent-feed-room": "room" } })
+    }
+    return new Response(null, { status: 429 })
+  })
+  run(t, dir, fakeHost().host, { joinRoom })
+  await until(() => aborted !== undefined)
+  assert.equal(aborted, false)
+})
+
+for (const status of [403, 429, "offline"] as const) {
+  test(`an ended turn answered ${status} during a poll still ${status === 403 ? "stops the reader" : "backs off across a room reconnect"}`, async (t) => {
+    const turns = [{ id: "a", session: "claude:a", pid: 1 }]
+    if (status === 403) turns.push({ id: "b", session: "claude:b", pid: 2 })
+    const { dir } = leftover(t, "https://app.test", { turns })
+    const ended = Promise.withResolvers<boolean>()
+    const answer = Promise.withResolvers<Response>()
+    let roomStatus = "connecting"
+    let changed: (status: string) => void
+    const joinRoom: JoinRoom = () => ({
+      status: () => roomStatus,
+      onStatus(listener) { changed = listener },
+      onNotice() {},
+      destroy() {},
+    })
+    let reads = 0
+    let ends = 0
+    t.mock.method(globalThis, "fetch", async (input: URL, init: RequestInit) => {
+      if (input.pathname === FEED_PATH) {
+        if (++reads === 1) return new Response(null, { status: 204, headers: { "agent-feed-room": "room" } })
+        return new Promise<Response>((_, reject) => init.signal!.addEventListener("abort", () => reject(init.signal!.reason)))
+      }
+      if (input.pathname !== `${FEED_PATH}/ack`) return new Response(null, { status: 204 })
+      ends++
+      if (status === 403 && ends === 1) throw new TypeError("offline")
+      return answer.promise
+    })
+    const connect = run(t, dir, { ...fakeHost().host, turnEnded: () => ended.promise }, { joinRoom, backoffMs: 60_000 })
+    await until(() => reads === 2)
+    ended.resolve(true)
+    await until(() => ends === turns.length)
+    if (status !== 403) changed!(roomStatus = "connected")
+    if (status === "offline") answer.reject(new TypeError("offline"))
+    else answer.resolve(new Response(null, { status }))
+    await until(() => status === 403 ? connect.status()[0].stopped === "not_admin" : connect.status()[0].error?.includes(status === "offline" ? "network error" : "429"))
+    assert.equal(ends, turns.length)
+    assert.equal(reads, 2)
+  })
+}
+
+test("a refused wake acknowledgement leaves the rest of its session in order on the same page", async (t) => {
+  const { dir } = leftover(t, "https://app.test", {})
+  const app = refusing(t, 429, ["first"], [queued("first", "claude:abc", 1), queued("second", "claude:abc", 2)])
+  const { host, sent } = fakeHost()
+  const connect = run(t, dir, host, { backoffMs: 60_000 })
+  await until(() => connect.status()[0].error?.includes("429"))
+  assert.deepEqual(sent, ["first"])
+  assert.deepEqual(app.of("second").map((ack) => ack.status), ["queued"])
+})
+
+test("a network error in one session can't hide a concurrent permission failure on the page", async (t) => {
+  const { dir } = leftover(t, "https://app.test", {})
+  const events = [queued("first", "claude:a", 1), queued("second", "claude:b", 2)]
+  t.mock.method(globalThis, "fetch", async (input: URL, init: RequestInit) => {
+    if (input.pathname === FEED_PATH) return Response.json({ events, cursor: 2 })
+    if (input.pathname !== `${FEED_PATH}/ack`) return new Response(null, { status: 204 })
+    if (JSON.parse(String(init.body)).id === "first") throw new TypeError("offline")
+    return new Response(null, { status: 403 })
+  })
+  const connect = run(t, dir, fakeHost(["claude:a", "claude:b"]).host, { backoffMs: 60_000 })
+  await until(() => connect.status()[0].stopped === "not_admin")
 })

@@ -26,6 +26,10 @@ export interface SkillLibrary {
   invitations: { id: string; name: string; role: SkillRole; from: string; version: number }[]
   tokens: { id: string; itemId: string | null; createdAt: number }[]
 }
+export interface SkillUpdates {
+  skills: Pick<SkillSummary, "itemId" | "version" | "following" | "latest">[]
+  invitations: number
+}
 export interface SkillDetails extends SkillSummary {
   grantId?: string
   from?: string

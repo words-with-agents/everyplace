@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import fs, { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import fsp from "node:fs/promises"
 import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
@@ -355,4 +356,42 @@ test("local stat cache skips unchanged polls, bypasses racy <20ms writes, tracks
   assert.equal((await reader.refresh()).status, "error")
   assert.equal((await reader.refresh()).accounts[0].id, "aaaa")
   assert.equal(parses, 10)
+})
+
+test("a details file that fails to read once comes back on the next refresh", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "everyplace-desktop-details-retry-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const metadata = join(dir, "account-details.json")
+  writeFileSync(join(dir, "local-summary.json"), JSON.stringify(report))
+  writeFileSync(metadata, JSON.stringify({ sample: { tier: "Pro" } }))
+  // Both files have to be old enough for the cache to trust them.
+  await new Promise(resolve => setTimeout(resolve, 30))
+  const open = () => createReader({ file: join(dir, "reader"), storage: {}, parse: input => input, changed() {} })
+  const expected = await (await open()).refresh()
+  assert.deepEqual(expected.accounts, [{ id: "sample", details: { tier: "Pro" } }])
+
+  const { readFile } = fsp
+  let code
+  let reads = 0
+  const mock = t.mock.method(fsp, "readFile", async (path, ...args) => {
+    if (path !== metadata) return readFile(path, ...args)
+    reads++
+    if (code) throw Object.assign(new Error(code), { code })
+    return readFile(path, ...args)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports() })
+  for (code of ["EMFILE", "EACCES", "EBUSY"]) {
+    const reader = await open()
+    const failed = await reader.refresh()
+    assert.equal(failed.status, "ready")
+    assert.deepEqual(failed.accounts, [{ id: "sample" }])
+    code = undefined
+    reads = 0
+    const recovered = await reader.refresh()
+    assert.deepEqual(recovered, expected)
+    // The good read is cached again.
+    assert.equal(await reader.refresh(), recovered)
+    assert.equal(reads, 1)
+  }
 })

@@ -484,6 +484,10 @@ export function createCodexMcpSession(env, cwd, {
   // The only hit might be in a slow description. Give each connection its full
   // wait once, then keep reporting the timeout while a retry runs.
   async function discover(state, names, deadline, cached, hasMatch) {
+    // A cached hit needs no wait when every other connection already timed out and its retry is running.
+    // Whoever started the retry records the answer, so a later search sees it.
+    if (cached.length && names.every(name => unanswered.has(name) && state.servers.get(name)?.loading) && hasMatch?.(cached))
+      return names.map(name => ({ name, runtimeStatus: UNANSWERED }))
     const answers = new Map()
     let wake
     const all = Promise.all(names.map(async name => {
