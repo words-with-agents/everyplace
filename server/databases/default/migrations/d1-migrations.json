@@ -17,5 +17,6 @@
   "20261231080304_d1_covering_indexes_overflow_trap": "0015_d1_covering_indexes_overflow_trap.sql",
   "20270102095853_auth_unique_indexes": "0016_auth_unique_indexes.sql",
   "20270102102302_skill_links": "0017_skill_links.sql",
-  "20270102103722_agent_memory": "0018_agent_memory.sql"
+  "20270102103722_agent_memory": "0018_agent_memory.sql",
+  "20270102120000_services_cleanup": "0019_services_cleanup.sql"
 }

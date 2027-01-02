@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { accessLevels, answerConsent, nothingEnabled, type Access, type ConsentWorkspace } from "~/utils/consent-access"
-import { ASK_SCOPE, readOnlyScope } from "#shared/service-scope"
+import { ASK_SCOPE, READ_SCOPE, readOnlyScope } from "#shared/service-scope"
 import { problemText } from "~/utils/services"
 import { passkeyClient } from "@better-auth/passkey/client"
 import { createAuthClient } from "vite-hub/auth/vue"
@@ -15,6 +15,8 @@ const asked = params.get("scope") ?? ""
 /** Whether the client can ask for changes in online services, if the person agrees. */
 const canAsk = services && asked.split(" ").includes(ASK_SCOPE)
 const readingScope = readOnlyScope(asked)
+/** Whether it can keep reading without the permission to ask for changes. */
+const canRead = services && asked.split(" ").includes(READ_SCOPE)
 const onlyRead = ref(false)
 const jobs = [{ value: false, label: "Read, and ask me before each change" }, { value: true, label: "Only read. I send any change myself" }]
 const mounted = useMounted()
@@ -52,7 +54,7 @@ async function setUpWorkspaces() {
 }
 
 async function answer(accept: boolean) {
-  if (unconfirmed.value || pending.value || settingUp.value || (accept && (!ready.value || (canAsk && onlyRead.value && !readingScope)))) return
+  if (unconfirmed.value || pending.value || settingUp.value || (accept && (!ready.value || (canAsk && onlyRead.value && !canRead)))) return
   pending.value = true
   saveFailed.value = false
   passkeyFirst.value = ""
@@ -102,12 +104,13 @@ async function answer(accept: boolean) {
         <fieldset v-if="canAsk" :disabled="pending">
           <legend class="text-base font-semibold">What may it do in your online services?</legend>
           <label v-for="choice in jobs" :key="choice.label" class="flex min-h-11 cursor-pointer items-center gap-3">
-            <input v-model="onlyRead" type="radio" name="services" :disabled="choice.value && !readingScope" class="size-4 shrink-0 accent-current" :value="choice.value" />{{ choice.label }}
+            <input v-model="onlyRead" type="radio" name="services" :disabled="choice.value && !canRead" class="size-4 shrink-0 accent-current" :value="choice.value" />{{ choice.label }}
           </label>
         </fieldset>
-        <p v-else>It can only read your online services. You send any change yourself.</p>
-        <p v-if="canAsk && !readingScope">For read-only access, ask your assistant to reconnect and include a basic permission such as openid.</p>
-        <p>It only reaches the services that you connect, and only after you allow it there.</p>
+        <p v-else-if="canRead">It can only read your online services. You send any change yourself.</p>
+        <p v-else>It can’t use your online services, because it didn’t ask for that.</p>
+        <p v-if="canAsk && !canRead">For read-only access, ask your assistant to connect again and include the permission services:read.</p>
+        <p v-if="canAsk || canRead">It only reaches the services that you connect, and only after you allow it there.</p>
       </template>
       <template v-else>
         <p class="break-words">You’re signed in as <strong>{{ email }}</strong>. Only continue if you started this request and trust the destination.</p>

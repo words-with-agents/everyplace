@@ -7,7 +7,7 @@ export function serviceUrl(address: string) {
   const value = address.trim()
   if (value.length > serviceAddressLimit) return
   const url = URL.parse(value)
-  if (url?.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash) return url
+  if (url?.protocol === "https:" && !url.username && !url.password && !/[?#]/.test(value)) return url
 }
 
 /** The services that some words name, by an address or by a name in the catalog. */

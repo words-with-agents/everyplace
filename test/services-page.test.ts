@@ -23,11 +23,36 @@ const page = async (file: string, props: object, data: unknown, error?: unknown)
   })
   return html.replace(/<!--.*?-->/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ")
 }
-const approval = { tool: "add_note", input: { title: "Milk", count: "2", tags: ["shop"] }, status: "waiting", service: { name: "notes.example", account: "ana@work.test" } }
+const approval = { tool: "add_note", input: { title: "Milk", count: "2", tags: ["shop"] }, status: "waiting", readBefore: [] as string[], service: { name: "notes.example", account: "ana@work.test" } }
 
 test("the person sees the service, the account and exactly what it sends before they approve", async () => {
   const text = await page("Approval.vue", { id: "1" }, approval)
   for (const part of ["notes.example", "ana@work.test", "add_note", "title Milk", "count &quot;2&quot;", "shop"]) assert.ok(text.includes(part), `${part} in ${text}`)
+})
+
+test("the person sees when something from one service could reach another one", async () => {
+  const mail = ["mail.example", "files\u202e.example"], names = "mail.example and files\\u{202e}.example"
+  assert.ok((await page("Approval.vue", { id: "1" }, { ...approval, readBefore: mail })).includes(`your assistants also read from ${names}`))
+  assert.ok(!(await page("Approval.vue", { id: "1" }, approval)).includes("also read from"))
+  const tool = { name: "find_notes", description: "", inputSchema: {}, reads: true, hash: "1", allowed: false, changed: false, alsoReads: mail, service: approval.service }
+  const props = { service: "sv_1", name: "find_notes" }, already = `can already read from ${names}`, asks = "has to ask you every time"
+  const shown = async (change: object) => { const text = await page("Tool.vue", props, { ...tool, ...change }); return [text.includes(already), text.includes(asks)] }
+  assert.deepEqual([await shown({}), await shown({ alsoReads: [] }), await shown({ allowed: true }), await shown({ reads: false })], [[true, false], [false, false], [false, false], [false, true]])
+  const service = { ...approval.service, id: "sv_1", url: "https://notes.example/mcp", connected: true, activity: [], alsoReads: mail, tools: [tool] }
+  assert.ok((await page("Details.vue", { id: "sv_1" }, service)).includes(already))
+})
+
+test("the page of a tool shows all that the assistant gets to read about it", async () => {
+  const description = `${"Find notes. ".repeat(40)}The end.`, inputSchema = { type: "object", properties: { query: { type: "string", description: "Words\u202e to find" } } }
+  const text = await page("Tool.vue", { service: "sv_1", name: "find_notes" }, { name: "find_notes", description, inputSchema, reads: true, hash: "1", allowed: false, changed: true, alsoReads: [], service: approval.service })
+  for (const part of ["The end.", "Words\\u{202e} to find"]) assert.ok(text.includes(part), `${part} in ${text}`)
+})
+
+test("a tool with more text than the list shows is decided on its own page", async () => {
+  const find = { name: "find_notes", description: "x".repeat(199), reads: true, hash: "1" }, long = { ...find, name: "list_notes", description: "x".repeat(200) }
+  const text = async (tools: object[]) => page("Details.vue", { id: "sv_1" }, { ...approval.service, id: "sv_1", url: "https://notes.example/mcp", connected: true, alsoReads: [], activity: [], tools })
+  assert.match(await text([find, long]), /look things up here\?.*find_notes Not allowed yet.*list_notes Open it to decide/)
+  assert.ok(!(await text([long])).includes("look things up here?"))
 })
 
 test("the page says so when a service does not tell which account it is", async () => {
@@ -37,14 +62,14 @@ test("the page says so when a service does not tell which account it is", async 
 
 test("the page of a service shows what the assistant can ask for, and what ran", async () => {
   const text = await page("Details.vue", { id: "sv_1" }, {
-    ...approval.service, id: "sv_1", url: "https://notes.example/mcp", connected: false, activity: [{ tool: "find_notes", at: 0, outcome: "succeeded" }],
+    ...approval.service, id: "sv_1", url: "https://notes.example/mcp", connected: false, alsoReads: [], activity: [{ tool: "find_notes", at: 0, outcome: "succeeded" }],
     tools: [{ name: "find_notes", description: "Find notes", reads: true, allowed: true }, { name: "add_note", description: "", reads: false }],
   })
   for (const part of ["Your sign-in to this service ended", "find_notes Allowed", "add_note Asks you every time", "find_notes Done"]) assert.ok(text.includes(part), `${part} in ${text}`)
 })
 
 test("somebody who just signed in to a service decides once what their assistant can look up", async () => {
-  const service = { ...approval.service, id: "sv_1", url: "https://notes.example/mcp", connected: true, activity: [] }
+  const service = { ...approval.service, id: "sv_1", url: "https://notes.example/mcp", connected: true, alsoReads: [], activity: [] }
   const find = { name: "find_notes", description: "", reads: true, hash: "1" }, add = { name: "add_note", description: "", reads: false, hash: "2" }
   const offer = "Let your assistant look things up here?"
   assert.ok((await page("Details.vue", { id: "sv_1" }, { ...service, tools: [find, add] })).includes(offer))
@@ -58,7 +83,7 @@ test("after they allow it, the page shows what the service offers now", async ()
   const press = async (tools: object[]) => {
     const posts: unknown[] = []
     const globals = {
-      useFetch: async () => ({ data: vue.ref({ ...approval.service, id: "sv_1", url: "https://notes.example/mcp", connected: true, activity: [], tools: [find, list] }), error: vue.ref() }), useMounted: () => vue.ref(true), useDecision,
+      useFetch: async () => ({ data: vue.ref({ ...approval.service, id: "sv_1", url: "https://notes.example/mcp", connected: true, alsoReads: [], activity: [], tools: [find, list] }), error: vue.ref() }), useMounted: () => vue.ref(true), useDecision,
     }
     Object.assign(globalThis, { $fetch: async (_path: string, { body }: { body: unknown }) => { posts.push(body); return { tools } } })
     const Details = component("../services/Details.vue", globals, modules, false) as { setup: (props: object, context: object) => Promise<Page> }
@@ -146,16 +171,17 @@ function consent(services: boolean, scope: string, setup: (page: Record<string, 
 }
 
 test("a person decides whether their assistant may ask for changes", async () => {
-  const scope = "openid services:write"
+  const scope = "openid services:read services:write"
   assert.match(await consent(true, scope).text(), /ask me before each change.*Only read\. I send any change myself/)
   assert.match(await consent(true, scope).text(), /unless you enable agent access in a profile later.*now or later/)
   assert.deepEqual(await consent(true, scope).allow(), [{ accept: true }])
-  assert.deepEqual(await consent(true, scope, page => { page.onlyRead!.value = true }).allow(), [{ accept: true, scope: "openid" }])
-  assert.match(await consent(true, "openid").text(), /It can only read your online services\. You send any change yourself\./)
+  assert.deepEqual(await consent(true, scope, page => { page.onlyRead!.value = true }).allow(), [{ accept: true, scope: "openid services:read" }])
+  assert.match(await consent(true, "openid").text(), /It can’t use your online services, because it didn’t ask for that\./)
+  assert.match(await consent(true, "openid services:read").text(), /It can only read your online services\. You send any change yourself\./)
 })
 
 test("the page that lets an assistant in asks for the passkey, and explains the first one before it", async () => {
-  const scope = "openid services:write", asked: string[] = []
+  const scope = "openid services:read", asked: string[] = []
   const see = (page: Record<string, vue.Ref>) => { vue.watch(page.passkeyFirst!, text => { if (text) asked.push(text) }, { flush: "sync" }) }
   assert.deepEqual(await consent(true, scope, see, "check").allow(), [{ accept: true }, { passkey: "used" }, { accept: true }])
   assert.deepEqual(asked, [])
@@ -163,9 +189,9 @@ test("the page that lets an assistant in asks for the passkey, and explains the 
   assert.deepEqual(asked, ["Use a passkey first."])
 })
 
-test("a write-only request cannot submit an empty scope", async () => {
-  const request = consent(true, "services:write", page => { page.onlyRead!.value = true })
-  assert.match(await request.text(), /include a basic permission/)
+test("a request without the permission to read cannot be narrowed to it", async () => {
+  const request = consent(true, "openid services:write", page => { page.onlyRead!.value = true })
+  assert.match(await request.text(), /include the permission services:read/)
   assert.deepEqual(await request.allow(), [])
   assert.deepEqual(await consent(true, "services:write").allow(), [{ accept: true }])
 })

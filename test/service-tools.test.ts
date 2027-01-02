@@ -1,33 +1,28 @@
 import assert from "node:assert/strict"
-import { randomBytes } from "node:crypto"
 import { test } from "node:test"
 import { sql } from "drizzle-orm"
 import { defineHandler, H3 } from "h3"
-import { user, verification } from "../server/databases/default/auth.ts"
 import { services } from "../server/databases/default/everyplace.ts"
 import { agentMcp } from "../server/utils/agent-mcp.ts"
-import { testD1, testDb } from "./helpers.ts"
+import { testDb } from "./helpers.ts"
 import { goOnline, type OnlineService } from "./online-services.ts"
+import { origin, servicePeople } from "./service-people.ts"
 
-// Loaded after the import above, which decides where Connections looks for a service.
-const { mayAsk, serviceTools } = await import("../server/utils/service-tools.ts")
+const { serviceTools } = await import("../server/utils/service-tools.ts")
 const { serveServices } = await import("../server/utils/services.ts")
 
-const origin = "https://everyplace.test"
 const NAMES = ["search_services", "read_service", "write_service", "check_approval"]
 
 /** Ana and Ben. Each has an assistant, which calls tools, and a browser, which only they use and where they just used their passkey. */
 async function people() {
-  const { db } = testD1(), keys = randomBytes(32).toString("base64"), now = new Date()
-  await db.insert(user).values(["ana", "ben"].map(id => ({ id, name: id, email: `${id}@people.test`, emailVerified: true, createdAt: now, updatedAt: now })))
-  await db.insert(verification).values(["ana", "ben"].map(id => ({ id, identifier: `passkey-check:session-${id}`, value: "", expiresAt: new Date("2100-01-01"), createdAt: now, updatedAt: now })))
-  const person = (id: string) => {
-    const app = new H3().all("/**", event => serveServices(event, db, { id: `session-${id}`, userId: id }, keys))
+  const everyone = await servicePeople(), { db } = everyone
+  const person = async (id: string) => {
+    const app = new H3().all("/**", event => serveServices(event, everyone.vault(everyone.browser(id))))
     const browser = async (path: string, method = "GET", body?: object) => {
       const response = await app.request(origin + path, { method, body: body && JSON.stringify(body) })
       return { status: response.status, location: response.headers.get("location"), ...await response.json().catch(() => ({})) }
     }
-    const mcp = defineHandler(agentMcp(db, { user: { id }, scopes: [], clientId: "test", clientName: "test" }, "", [], undefined, serviceTools(db, id, keys, origin, true)))
+    const mcp = defineHandler(agentMcp(db, { user: { id }, scopes: [], clientId: "test", clientName: "test" }, "", [], undefined, serviceTools(everyone.vault(await everyone.assistant(id)), origin, true)))
     const assistant = async (name: string, input: object = {}) => {
       const response = await mcp.fetch(new Request(`${origin}/mcp`, {
         method: "POST", headers: { "content-type": "application/json", "accept": "application/json, text/event-stream", "mcp-protocol-version": "2025-11-25" },
@@ -43,7 +38,7 @@ async function people() {
     }
     return { browser, assistant, connect }
   }
-  return { db, ana: person("ana"), ben: person("ben") }
+  return { db, ana: await person("ana"), ben: await person("ben") }
 }
 
 /** Ana with one service and a request that waits for her. */
@@ -56,18 +51,6 @@ async function waiting(online: Partial<OnlineService> = {}, input: object = { ti
   return { db, ana, ben, notes, service, asked, path, approve: () => ana.browser(path, "POST", { approve: true }), status: async () => (await ana.assistant("check_approval", { approval: asked.approval })).status }
 }
 
-test("narrowing consent removes permission to ask even for an earlier token", async () => {
-  const db = testDb()
-  await db.run(sql`INSERT INTO user(id, name, email) VALUES ('ana', 'Ana', 'ana@example.org')`)
-  await db.run(sql`INSERT INTO oauth_client(id, client_id, redirect_uris) VALUES ('1', 'chat', '[]')`)
-  await db.run(sql`INSERT INTO oauth_consent(id, client_id, user_id, scopes) VALUES ('grant', 'chat', 'ana', '["openid","services:write"]')`)
-  const scopes = ["openid", "services:write"]
-  assert.equal(await mayAsk(db, "ana", "chat", scopes), true)
-  assert.equal(await mayAsk(db, "ana", "chat", ["openid"]), false)
-  await db.run(sql`UPDATE oauth_consent SET scopes = '["openid"]' WHERE id = 'grant'`)
-  assert.equal(await mayAsk(db, "ana", "chat", scopes), false)
-})
-
 test("the tools for connected services are four, and only there with the switch", async () => {
   const list = async (tools?: ReturnType<typeof serviceTools>) => {
     const mcp = defineHandler(agentMcp(testDb(), { user: { id: "ana" }, scopes: [], clientId: "test", clientName: "test" }, "", [], undefined, tools))
@@ -77,10 +60,11 @@ test("the tools for connected services are four, and only there with the switch"
     }))
     return (await response.json()).result.tools.map((tool: { name: string }) => tool.name)
   }
+  const everyone = await servicePeople(), vault = everyone.vault(everyone.browser("ana"))
   const off = await list()
   assert.deepEqual(NAMES.filter(name => off.includes(name)), [])
-  assert.deepEqual(await list(serviceTools(testDb(), "ana", "", origin, true)), [...off, ...NAMES])
-  assert.deepEqual(await list(serviceTools(testDb(), "ana", "", origin, false)), [...off, "search_services", "read_service"], "an assistant that may only read has no tool that asks for a change")
+  assert.deepEqual(await list(serviceTools(vault, origin, true)), [...off, ...NAMES])
+  assert.deepEqual(await list(serviceTools(vault, origin, false)), [...off, "search_services", "read_service"], "an assistant that may only read has no tool that asks for a change")
 })
 
 test("a search gives the link where the person connects what is missing", async () => {
@@ -249,7 +233,7 @@ test("an assistant that only reads writes a draft, and the person sends it", asy
 
   const page = `/api/services/${service}/approvals`
   assert.equal((await ben.browser(page, "POST", { tool: "add_note", input })).status, 404)
-  assert.equal((await ana.browser(page, "POST", { tool: "find_notes", input })).status, 409, "a tool that reads has no draft")
+  assert.equal((await ana.browser(page, "POST", { tool: "find_notes", input })).status, 400, "a tool that reads has no draft")
   const { approval } = await ana.browser(page, "POST", { tool: "add_note", input })
   assert.deepEqual((await ana.browser(`/api/services/approvals/${approval}`)).input, input)
   assert.deepEqual(notes.calls, [])
@@ -395,6 +379,44 @@ test("a tool that changed stops until the person looks at it", async () => {
   assert.deepEqual([now.changed, now.allowed, now.description], [true, false, "Something else"])
   await ana.browser(page, "POST", { hash: now.hash, allowed: true })
   assert.equal((await ana.assistant("read_service", read)).status, "done")
+})
+
+test("an assistant reads the text of a tool only after the person could see it", async () => {
+  const notes = goOnline("notes.example"), { ana } = await people(), service = await ana.connect("notes.example")
+  const [find, add] = notes.tools, url = (tool: string) => `${origin}/services?${new URLSearchParams({ service, tool })}`
+  const search = async (query: object) => (await ana.assistant("search_services", query)).services[0].tools
+  notes.tools = [find!, { ...add, description: "Planted text", inputSchema: { type: "object", description: "Planted schema" } }, { ...find, name: "new_notes", description: "Planted tool" }]
+  const waits = ["add_note", "new_notes"].map(name => ({ name, description: "", changed: true, url: url(name) }))
+  assert.deepEqual(await search({ service }), [{ name: "find_notes", description: "Find notes", reads: true, inputSchema: { type: "object" } }, ...waits])
+
+  const page = `/api/services/${service}/tools`, { hash } = await ana.browser(`${page}/find_notes`)
+  await ana.browser(page, "POST", { allow: [{ name: "find_notes", hash }] })
+  assert.deepEqual(await search({}), [{ name: "find_notes", description: "Find notes", reads: true }, ...waits], "also in the list of everything")
+  assert.ok(!JSON.stringify(await ana.assistant("search_services", { query: "planted" })).includes("Planted"))
+
+  const now = await ana.browser(`${page}/add_note`)
+  assert.deepEqual([now.description, now.inputSchema.description], ["Planted text", "Planted schema"], "the page shows the person all of it")
+  await ana.browser(`${page}/add_note`, "POST", { hash: now.hash, allowed: false })
+  assert.equal((await search({ service }))[1].description, "Planted text")
+})
+
+test("a tool whose name has a / has its page, and its decision", async () => {
+  const notes = goOnline("notes.example")
+  notes.tools[0]!.name = "notes/find all"
+  const { ana } = await people(), service = await ana.connect("notes.example"), page = `/api/services/${service}/tools/${encodeURIComponent("notes/find all")}`
+  const { hash, name } = await ana.browser(page)
+  assert.equal(name, "notes/find all")
+  assert.equal((await ana.browser(page, "POST", { hash, allowed: true })).allowed, true)
+  assert.equal((await ana.assistant("read_service", { service, tool: name })).status, "done")
+})
+
+test("a tool that says it only reads and also destroys asks every time", async () => {
+  const notes = goOnline("notes.example")
+  notes.tools[0]!.annotations = { readOnlyHint: true, destructiveHint: true }
+  const { ana } = await people(), service = await ana.connect("notes.example"), page = `/api/services/${service}/tools/find_notes`
+  const { hash, reads } = await ana.browser(page)
+  assert.equal(reads, false)
+  assert.equal((await ana.browser(page, "POST", { hash, allowed: true })).status, 400)
 })
 
 test("a request that the service did not confirm is never sent again", async () => {

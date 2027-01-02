@@ -3,9 +3,8 @@ import type { PasskeyOptions } from "@better-auth/passkey"
 import { and, eq, gt, inArray, ne, sql } from "drizzle-orm"
 import { HTTPError } from "h3"
 import { passkey, session as sessions, verification } from "../databases/default/auth.ts"
-import { services } from "../databases/default/everyplace.ts"
 import { PASSKEY_CHECK_NEEDED, PASSKEY_OF_ANOTHER_ACCOUNT } from "../../shared/recent-passkey.ts"
-import { ASK_SCOPE } from "../../shared/service-scope.ts"
+import { ASK_SCOPE, READ_SCOPE } from "../../shared/service-scope.ts"
 import type { Db } from "./everyplace.ts"
 
 /** How long a passkey check counts. It is one row of `verification` per session. An expired one stays until the next check in that session, or until Better Auth clears them. */
@@ -42,23 +41,20 @@ export async function requireRecentPasskey(db: Db, session: { id: string; userId
 
 type Answer = { accept?: unknown; scope?: unknown; oauth_query?: unknown; update?: { scopes?: unknown } }
 
-/** Whether an assistant with these permissions uses online services: it may ask for changes, or the person has services, which every assistant may read where they allowed it. */
-async function usesServices(db: Db, userId: string, scopes: string[]) {
-  return scopes.includes(ASK_SCOPE) || (await db.select({ id: services.id }).from(services).where(eq(services.userId, userId)).limit(1)).length > 0
-}
+/** Whether these are the permissions of an assistant that uses online services. */
+const usesServices = (scopes: unknown) => Array.isArray(scopes) && (scopes.includes(READ_SCOPE) || scopes.includes(ASK_SCOPE))
 
 /**
- * Whether an assistant that signs in again shows its page, where the person uses their passkey, or gets its access at once. One that
- * keeps its access by renewing it never comes here.
+ * Whether an assistant that signs in shows its page, where the person uses their passkey, or gets its access at once. One that keeps
+ * its access by renewing it never comes here.
  */
-export const showsPage = (db: Db) => async ({ user, session, scopes }: { user: { id: string }; session: { id: string; userId: string }; scopes: string[] }) =>
-  await usesServices(db, user.id, scopes) && await passkeyStep(db, session) !== undefined
+export const showsPage = (db: Db) => async ({ session, scopes }: { session: { id: string; userId: string }; scopes: string[] }) =>
+  usesServices(scopes) && await passkeyStep(db, session) !== undefined
 
 /** Whether this answer lets an assistant use online services. Better Auth has not checked the body yet. */
-async function letsIn(db: Db, userId: string, path: string, body?: Answer) {
-  if (path === "/oauth2/update-consent") return Array.isArray(body?.update?.scopes) && body.update.scopes.includes(ASK_SCOPE)
-  if (path !== "/oauth2/consent" || body?.accept !== true) return false
-  return usesServices(db, userId, String(body.scope ?? new URLSearchParams(String(body.oauth_query)).get("scope")).split(" "))
+function letsIn(path: string, body?: Answer) {
+  if (path === "/oauth2/update-consent") return usesServices(body?.update?.scopes)
+  return path === "/oauth2/consent" && body?.accept === true && usesServices(String(body.scope ?? new URLSearchParams(String(body.oauth_query)).get("scope")).split(" "))
 }
 
 /**
@@ -69,7 +65,7 @@ export const guardPasskeys = (db: Db) => createAuthMiddleware(async ctx => {
   if (!["/oauth2/consent", "/oauth2/update-consent", "/passkey/generate-register-options", "/passkey/verify-registration", "/passkey/update-passkey", "/passkey/delete-passkey"].includes(ctx.path)) return
   const session = await getSessionFromCtx(ctx)
   if (ctx.path.startsWith("/oauth2/")) {
-    const passkey = session && await letsIn(db, session.user.id, ctx.path, ctx.body) && await passkeyStep(db, session.session)
+    const passkey = session && letsIn(ctx.path, ctx.body) && await passkeyStep(db, session.session)
     if (passkey) throw new APIError("FORBIDDEN", { code: PASSKEY_CHECK_NEEDED, message: steps[passkey], passkey })
     return
   }

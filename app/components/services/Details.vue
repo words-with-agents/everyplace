@@ -3,13 +3,16 @@ const TIMESTAMP_FORMAT = new Intl.DateTimeFormat("en", { dateStyle: "medium", ti
 </script>
 
 <script setup lang="ts">
-import { problemText, visibleText } from "~/utils/services"
+import { DESCRIPTION_LENGTH } from "#shared/service-scope"
+import { nameList, problemText, visibleText } from "~/utils/services"
 
 interface Tool { name: string; description: string; reads: boolean; hash: string; allowed?: boolean }
-interface Service { id: string; name: string; url: string; account: string | null; connected: boolean; tools: Tool[]; activity: { tool: string; at: number; outcome: string }[] }
+interface Service { id: string; name: string; url: string; account: string | null; connected: boolean; tools: Tool[]; alsoReads: string[]; activity: { tool: string; at: number; outcome: string }[] }
 const { id } = defineProps<{ id: string }>()
 const { data: service, error } = await useFetch<Service>(`/api/services/${encodeURIComponent(id)}`)
-const access = ({ reads, allowed }: Tool) => !reads ? "Asks you every time" : allowed ? "Allowed" : "Not allowed yet"
+/** The list keeps only the start of a long description, so the person reads the rest on the page of the tool. */
+const isCut = ({ description }: Tool) => description.length >= DESCRIPTION_LENGTH
+const access = (tool: Tool) => !tool.reads ? "Asks you every time" : tool.allowed ? "Allowed" : isCut(tool) ? "Open it to decide" : "Not allowed yet"
 const toolPage = (tool: Tool) => `/services?${new URLSearchParams({ service: id, tool: tool.name })}`
 const mounted = useMounted()
 const pending = ref(false)
@@ -17,7 +20,7 @@ const failure = ref("")
 const saved = ref(false)
 const { send, noPasskey } = useDecision()
 /** What only reads and the person has not allowed yet. One decision covers all of it. */
-const asks = computed(() => service.value?.connected ? service.value.tools.filter(tool => tool.reads && !tool.allowed) : [])
+const asks = computed(() => service.value?.connected ? service.value.tools.filter(tool => tool.reads && !tool.allowed && !isCut(tool)) : [])
 
 async function allow() {
   pending.value = true
@@ -46,6 +49,7 @@ const outcomes: Record<string, string> = { started: "Not confirmed", succeeded: 
     <section v-if="asks.length" class="space-y-3 rounded-lg border border-default p-4">
       <h2 class="text-base font-semibold">Let your assistant look things up here?</h2>
       <p>It can then use everything marked “Not allowed yet” below without asking you each time, also on every computer you paired with full access. The service says that these only read, and we can’t check that. Before every change, it still asks you.</p>
+      <p v-if="service.alsoReads.length">Your assistants can already read from {{ nameList(service.alsoReads) }}. What they read in one service can end up in what they ask another one.</p>
       <div class="flex justify-end"><UiButton :label="noPasskey ? 'Add a passkey and allow' : 'Allow'" :disabled="!mounted" :loading="pending" @click="allow" /></div>
     </section>
     <p v-if="failure" role="alert">{{ failure }}</p>

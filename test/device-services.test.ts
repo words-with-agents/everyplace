@@ -4,7 +4,7 @@ import { registerHooks } from "node:module"
 import { test } from "node:test"
 import { drizzle } from "drizzle-orm/node-sqlite"
 import { H3 } from "h3"
-import { user, verification } from "../server/databases/default/auth.ts"
+import { session, user, verification } from "../server/databases/default/auth.ts"
 import { createWorkspace, restrictToSkillsFromToken } from "../server/utils/everyplace.ts"
 import { byId, pairComputer, testD1 } from "./helpers.ts"
 import { goOnline } from "./online-services.ts"
@@ -15,14 +15,18 @@ const { db, sqlite } = testD1()
 const pairing = drizzle({ client: sqlite })
 const sealed = (value: string) => ({ unseal: () => value })
 const keys = randomBytes(32).toString("base64")
-const everyplace = { members: sealed(""), services: "on" as string | undefined, servicesKeys: sealed(keys) }
+const everyplace = { members: sealed(""), productAdmins: sealed(""), services: "on" as string | undefined, servicesKeys: sealed(keys) }
 const limits: { name: string; key: string }[] = []
-Object.assign(globalThis, { deviceServicesTest: { db, env: { everyplace }, limits } })
+const limited = { now: false }
+Object.assign(globalThis, { deviceServicesTest: { db, env: { everyplace }, limits, limited } })
 // The build provides these.
 const provided: Record<string, string> = {
   "vite-hub/env": "export const useServerEnv = () => deviceServicesTest.env",
   "vite-hub/database": "export const { db } = deviceServicesTest",
-  "vite-hub/rate-limit": "export const requireRateLimit = async (event, name, { key }) => { deviceServicesTest.limits.push({ name, key }) }",
+  "vite-hub/rate-limit": `export const useRateLimit = name => ({ async check(key) {
+    deviceServicesTest.limits.push({ name, key })
+    return [deviceServicesTest.limited.now ? { code: "RATE_LIMIT_LIMITED" } : undefined]
+  } })`,
 }
 registerHooks({
   resolve(specifier, context, next) {
@@ -39,10 +43,12 @@ registerHooks({
 const { default: middleware } = await import("../server/middleware/services.ts")
 const { default: sync } = await import("../server/api/device/sync.post.ts")
 const { serveServices } = await import("../server/utils/services.ts")
+const { openVault } = await import("../server/utils/open-vault.ts")
 const app = new H3().use(middleware).post("/api/device/sync", sync)
 
 const now = new Date()
 await db.insert(user).values(["ana", "ben"].map(id => ({ id, name: id, email: `${id}@people.test`, emailVerified: true, createdAt: now, updatedAt: now })))
+await db.insert(session).values({ id: "session-ana", token: "token-ana", userId: "ana", expiresAt: new Date("2100-01-01"), createdAt: now, updatedAt: now })
 await db.insert(verification).values({ id: "ana", identifier: "passkey-check:session-ana", value: "", expiresAt: new Date("2100-01-01"), createdAt: now, updatedAt: now })
 
 const post = async (token: string, path: string, body: unknown) => {
@@ -52,7 +58,7 @@ const post = async (token: string, path: string, body: unknown) => {
 const use = (token: string, tool: string, input?: unknown) => post(token, "/api/device/services", { tool, input })
 /** The browser of Ana, where she just used her passkey. */
 const browser = async (path: string, body?: object) => {
-  const pages = new H3().all("/**", event => serveServices(event, db, { id: "session-ana", userId: "ana" }, keys))
+  const pages = new H3().all("/**", event => serveServices(event, openVault(event, { session: "token-ana" })))
   const response = await pages.request(origin + path, { method: body ? "POST" : "GET", body: body && JSON.stringify(body) })
   return { location: response.headers.get("location"), ...await response.json().catch(() => ({})) }
 }
@@ -73,7 +79,7 @@ test("a paired computer reads the services of its owner with what they allowed, 
   const [{ hash }] = (await browser(`/api/services/${service.id}`)).tools
   await browser(`/api/services/${service.id}/tools/find_notes`, { hash, allowed: true })
   assert.deepEqual((await read()).body, { status: "done", result: { content: [{ type: "text", text: "Done" }] } })
-  assert.deepEqual(limits.at(-1), { name: "device-services", key: laptop.machineId })
+  assert.deepEqual(limits.at(-1), { name: "services", key: "ana" }, "a computer counts for its person, as everything else that leaves")
 
   const change = await use(laptop.token, "read_service", { service: service.id, tool: "add_note", input: { title: "Milk" } })
   assert.equal(new URL(change.body.url).searchParams.get("draft"), "add_note")
@@ -91,6 +97,11 @@ test("a paired computer reads the services of its owner with what they allowed, 
   const malformed = { content: [{ type: "text", text: "Failed" }], isError: "true" }
   notes.run = () => malformed
   assert.deepEqual((await read()).body, { status: "done", result: malformed })
+
+  limited.now = true
+  assert.equal((await read()).status, 429)
+  assert.equal(notes.calls.length, 4)
+  limited.now = false
 
   assert.deepEqual((await use(other.token, "search_services")).body.services, [])
   assert.equal((await use(other.token, "read_service", { service: service.id, tool: "find_notes" })).status, 404)

@@ -16,7 +16,7 @@ import { sweepExpiredSessions } from "./utils/sessions"
 import { serverOnlyOAuthOptions } from "./utils/oauth-options"
 import { organizationPaths, organizationPlugin } from "./utils/organization-plugin"
 import { HOSTED_ORIGIN, isHostedOrigin } from "../shared/origin"
-import { ASK_SCOPE } from "../shared/service-scope"
+import { ASK_SCOPE, READ_SCOPE } from "../shared/service-scope"
 import { DEVICE_CLIENT_ID, DEVICE_CODE_TTL, DEVICE_PATH, DEVICE_POLL_INTERVAL } from "../shared/device-pairing"
 
 /** What the sign-up form sends with a passkey-first sign-up, as the passkey plugin's `context` string. */
@@ -72,7 +72,7 @@ function buildAuthParts(origin: string, membersList: string, services: boolean) 
     hooks: services ? { before: guardPasskeys(db), after: afterPasskeyChange(db) } : {},
     policy: memberPolicy(allowed),
     plugins: [
-      ...mcpOAuth({ resource: `${origin}/mcp`, loginPage: "/oauth", scopes: services ? [ASK_SCOPE] : [], provider: services ? { signup: { shouldRedirect: showsPage(db) } } : {} }),
+      ...mcpOAuth({ resource: `${origin}/mcp`, loginPage: "/oauth", scopes: services ? [READ_SCOPE, ASK_SCOPE] : [], provider: services ? { signup: { shouldRedirect: showsPage(db) } } : {} }),
       apiKeys(),
       // `everyplace pair` asks for a code here and a person approves it at /device. The CLI never takes the plugin's
       // session token: /device/token is off, and POST /api/device/pair trades an approved code for a computer token.

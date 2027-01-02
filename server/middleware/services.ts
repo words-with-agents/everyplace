@@ -1,21 +1,22 @@
 import { defineHandler, type H3Event } from "h3"
 import { useServerEnv } from "vite-hub/env"
 
-async function handleServices(event: H3Event, keys: string) {
-  const [{ db }, { requireAuth }, { serveServices }] = await Promise.all([
-    import("vite-hub/database"),
+async function handleServices(event: H3Event) {
+  const [{ requireAuth }, { serveServices }, { openVault }] = await Promise.all([
     import("vite-hub/auth/server"),
     import("../utils/services.ts"),
+    import("../utils/open-vault.ts"),
   ])
-  return serveServices(event, db, (await requireAuth(event)).session, keys)
+  const { session } = await requireAuth(event)
+  return serveServices(event, openVault(event, { session: session.token }))
 }
 
-async function handleDevice(event: H3Event, env: ReturnType<typeof useServerEnv>) {
-  const [{ db }, { serveDeviceServices }] = await Promise.all([
-    import("vite-hub/database"),
+async function handleDevice(event: H3Event) {
+  const [{ serveDeviceServices }, { openVault }] = await Promise.all([
     import("../utils/device-services.ts"),
+    import("../utils/open-vault.ts"),
   ])
-  return serveDeviceServices(event, db, env)
+  return serveDeviceServices(event, openVault(event, { computer: event.req.headers.get("authorization") ?? "" }))
 }
 
 // A middleware and not files under `server/api`: while the switch is off nothing answers here, so these addresses
@@ -25,8 +26,6 @@ export default defineHandler(event => {
   const device = pathname === "/api/device/services" && event.req.method === "POST"
   if (!device && pathname !== "/api/services" && !pathname.startsWith("/api/services/")) return
   // Only the exact word turns it on, so a missing or mistyped value keeps it off.
-  const env = useServerEnv(event), { services, servicesKeys } = env.everyplace
-  if (services !== "on") return
-  if (device) return handleDevice(event, env)
-  return handleServices(event, servicesKeys.unseal())
+  if (useServerEnv(event).everyplace.services !== "on") return
+  return device ? handleDevice(event) : handleServices(event)
 })

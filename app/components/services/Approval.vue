@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { problemText, visibleText } from "~/utils/services"
+import { nameList, problemText, visibleText } from "~/utils/services"
 
-interface Approval { tool: string; input: Record<string, unknown>; status: string; service: { name: string; account: string | null } }
+interface Approval { tool: string; input: Record<string, unknown>; status: string; service: { name: string; account: string | null }; readBefore: string[] }
 const { id } = defineProps<{ id: string }>()
 const page = `/api/services/approvals/${encodeURIComponent(id)}`
 const { data: approval, error } = await useFetch<Approval>(page)
@@ -44,6 +44,7 @@ async function answer(approve: boolean) {
     <h2 class="text-base font-semibold">Exactly what it sends</h2>
     <ServicesInput :input="approval.input" />
     <template v-if="approval.status === 'waiting'">
+      <p v-if="approval.readBefore.length">In the day before this, your assistants also read from {{ nameList(approval.readBefore) }}. Check that nothing from there is in what it sends, unless you want that.</p>
       <p>Approve only if you just asked your assistant for exactly this. It runs once, and we can’t undo it.</p>
       <p v-if="failure" role="alert">{{ failure }}</p>
       <div class="flex justify-end gap-2">

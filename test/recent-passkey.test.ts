@@ -11,7 +11,7 @@ import { goOnline } from "./online-services.ts"
 const origin = "https://everyplace.test"
 const { db, sqlite } = testD1()
 const sealed = (value: string) => ({ unseal: () => value })
-const everyplace = { members: sealed(""), services: "on" as string | undefined, servicesKeys: sealed(randomBytes(32).toString("base64")) }
+const everyplace = { members: sealed(""), services: "on" as string | undefined, servicesKeys: sealed(randomBytes(32).toString("base64")), productAdmins: sealed("") }
 const provider = { clientId: sealed("id"), clientSecret: sealed("secret") }
 const env = { auth: { secret: sealed("a-secret-of-this-test-0123456789"), github: provider, google: provider }, everyplace }
 Object.assign(globalThis, { recentPasskeyTest: { db, schema: { ...authSchema, ...everyplaceSchema }, env } })
@@ -20,6 +20,7 @@ Object.assign(globalThis, { recentPasskeyTest: { db, schema: { ...authSchema, ..
 const provided: Record<string, string> = {
   "vite-hub/env": "export const useServerEnv = () => recentPasskeyTest.env",
   "vite-hub/database": "export const { db, schema } = recentPasskeyTest",
+  "vite-hub/rate-limit": "export const useRateLimit = () => ({ check: async () => [null, {}] })",
   "nuxt/server": "export const useRuntimeConfig = () => ({ everyplaceHosted: false })",
   "#vitehub/auth/definition": `export { default, default as definition } from ${JSON.stringify(new URL("../server/auth.ts", import.meta.url).href)}; export const getAuthApp = () => undefined`,
 }
@@ -186,72 +187,53 @@ async function assistant({ ask }: Person, scope: string) {
   return { asked, again, consent, scopes: () => JSON.parse(JSON.parse(kept()?.scopes ?? '"[]"')) as string[], widen: async (scopes: string[]) => (await ask("/api/auth/oauth2/update-consent", { id: kept()!.id, update: { scopes } })).code }
 }
 
-test("an assistant that may ask for changes needs a recent passkey, now and when it is allowed later", async context => {
+test("an assistant gets a permission for online services only after a recent passkey", async context => {
   const max = await person("max"), key = device()
-  for (const scope of ["openid services:write", "services:write"]) {
+  for (const scope of ["openid services:read", "openid services:write", "services:read services:write"]) {
     const chat = await assistant(max, scope)
     assert.deepEqual([await chat.consent(), chat.scopes()], [["add", "PASSKEY_CHECK_NEEDED"], []], scope)
     assert.equal(await chat.consent({ accept: false }), "access_denied", "no passkey is needed to refuse")
   }
-  const chat = await assistant(max, "openid services:write")
-  assert.equal(await chat.consent({ accept: true, scope: "openid" }), "done", "the person keeps the permission")
-  assert.equal(await chat.widen(["openid", "services:write"]), "PASSKEY_CHECK_NEEDED")
-  assert.deepEqual(chat.scopes(), ["openid"])
-
-  await max.add(key)
-  context.mock.timers.enable({ apis: ["Date"], now: Date.now() + 6 * 60_000 })
-  assert.deepEqual(await chat.consent(), ["check", "PASSKEY_CHECK_NEEDED"])
-  assert.equal(await chat.widen(["openid", "services:write"]), "PASSKEY_CHECK_NEEDED")
-  assert.deepEqual(chat.scopes(), ["openid"])
-
-  await max.use(key)
-  assert.equal(await chat.widen(["openid", "services:write"]), undefined)
-  assert.deepEqual(chat.scopes(), ["openid", "services:write"])
-  context.mock.timers.tick(6 * 60_000)
-  assert.equal(await chat.widen(["openid"]), undefined, "taking it back needs none")
-  await max.use(key)
-  assert.equal(await chat.consent(), "done")
-  assert.deepEqual(chat.scopes(), ["openid", "services:write"])
-})
-
-test("an assistant that asks for nothing in online services connects as before, until the person has one", async context => {
-  const eli = await person("eli"), key = device()
-  const library = await assistant(eli, "openid")
-  assert.equal(await library.consent(), "done", "without a passkey")
+  const library = await assistant(max, "openid")
+  assert.equal(await library.consent(), "done", "nothing changes for an assistant without them")
   assert.equal(await library.widen(["openid"]), undefined)
 
-  await eli.add(key)
-  await connect(eli, "eli.example")
+  await max.add(key)
+  const chat = await assistant(max, "openid services:read services:write")
   context.mock.timers.enable({ apis: ["Date"], now: Date.now() + 6 * 60_000 })
-  const reader = await assistant(eli, "openid")
-  assert.deepEqual([await reader.consent(), reader.scopes()], [["check", "PASSKEY_CHECK_NEEDED"], []])
-  await eli.use(key)
-  assert.equal(await reader.consent(), "done")
-  await eli.ask("/api/services", undefined, "DELETE")
+  for (const body of [{ accept: true }, { accept: true, scope: "openid services:read" }]) assert.deepEqual(await chat.consent(body), ["check", "PASSKEY_CHECK_NEEDED"])
+  assert.equal(await chat.consent({ accept: true, scope: "openid" }), "done", "keeping both permissions needs none")
+  for (const scope of ["services:read", "services:write"]) assert.equal(await chat.widen(["openid", scope]), "PASSKEY_CHECK_NEEDED", `adding ${scope} later`)
+  assert.deepEqual(chat.scopes(), ["openid"])
+
+  await max.use(key)
+  assert.equal(await chat.widen(["openid", "services:read"]), undefined)
+  assert.deepEqual(chat.scopes(), ["openid", "services:read"])
   context.mock.timers.tick(6 * 60_000)
-  assert.equal(await (await assistant(eli, "openid")).consent(), "done", "without services again")
+  assert.equal(await chat.widen(["openid"]), undefined, "taking it back needs none")
+
+  await max.use(key)
+  await chat.widen(["openid", "services:read", "services:write"])
+  await max.ask("/api/services", undefined, "DELETE")
+  assert.deepEqual(chat.scopes(), ["openid"], "disconnecting everything takes them back too")
 })
 
 test("an assistant that the person already allowed shows its page again, unless they used their passkey in the last minutes", async context => {
   const mia = await person("mia"), key = device()
   await mia.add(key)
-  const writer = await assistant(mia, "openid services:write"), reader = await assistant(mia, "openid")
-  assert.deepEqual([await writer.consent(), await reader.consent()], ["done", "done"])
-  assert.deepEqual([await writer.again(), await reader.again()], ["in", "in"])
+  const reader = await assistant(mia, "openid services:read"), library = await assistant(mia, "openid")
+  assert.deepEqual([await reader.consent(), await library.consent()], ["done", "done"])
+  assert.deepEqual([await reader.again(), await library.again()], ["in", "in"])
 
   context.mock.timers.enable({ apis: ["Date"], now: Date.now() + 6 * 60_000 })
-  assert.deepEqual([await writer.again(), await reader.again()], ["page", "in"], "only the one that may ask for changes")
-  await mia.use(key)
-  await connect(mia, "mia.example")
-  context.mock.timers.tick(6 * 60_000)
-  assert.deepEqual([await writer.again(), await reader.again()], ["page", "page"], "both, now that the person has a service")
+  assert.deepEqual([await reader.again(), await library.again()], ["page", "in"], "only the one that uses online services")
   assert.equal(await reader.again(mia.ask, "&prompt=none"), "interaction_required", "one that cannot show a page")
   const { location } = await mia.ask(`/api/auth/oauth2/authorize?${reader.asked}`), oauth_query = new URL(location!, origin).search.slice(1)
   const press = () => mia.ask("/api/auth/oauth2/consent", { accept: true, oauth_query })
   assert.equal((await press()).code, "PASSKEY_CHECK_NEEDED")
   await mia.use(key)
   assert.equal(landed(await press()), "in", "after the passkey, on the same page")
-  assert.deepEqual([await writer.again(), await reader.again()], ["in", "in"])
+  assert.equal(await reader.again(), "in")
 })
 
 test("every way to sign in ends at the page of the assistant without a recent passkey", async context => {

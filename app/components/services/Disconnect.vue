@@ -44,7 +44,7 @@ async function disconnect() {
       v-if="dialogMounted"
       v-model:open="open"
       :title="service ? `Disconnect ${service.name}?` : 'Disconnect all your services?'"
-      :description="`Your assistant can’t use ${service ? 'it' : 'them'} any more, and requests that wait for you end. What it already did there stays.`"
+      :description="service ? 'Your assistant can’t use it any more, and requests that wait for you end. What it already did there stays.' : 'Your assistants can’t use them any more, and requests that wait for you end. What they already did there stays. To use services again, you also connect each assistant again.'"
       :busy="pending"
     >
       <template #footer>
