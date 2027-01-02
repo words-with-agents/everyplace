@@ -145,8 +145,8 @@ function toolResult(target, input, content, structuredContent) {
     if (containsCredential(text)) return null
     return { result: { content: [{ type: "text", text }], structuredContent: d1 }, screened: true, structuredJson: d1Json }
   }
-  // An answer for another account, or in another shape, misses the column check above, so an account id still stops it.
-  if (isD1(target) && containsSecret(JSON.stringify({ content, structuredContent }))) return null
+  // An answer from another origin, for another account or in another shape, misses the column check above, so an account id still stops it.
+  if (target.name === "d1_studio" && containsSecret(JSON.stringify({ content, structuredContent }))) return null
   const dropBody = target.name === "read_drop" && isRecord(structuredContent) && typeof structuredContent.content === "string" && containsCredential(structuredContent.content)
   if (dropBody || (["read_drop", "list_drops", "publish", "reply"].includes(target.name) && isRecord(structuredContent) && Object.hasOwn(structuredContent, "watch"))) {
     // Drop duplicates watch credentials in the text representation. Rebuild it from the document.

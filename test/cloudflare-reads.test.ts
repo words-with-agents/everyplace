@@ -102,7 +102,8 @@ test("the gateway still withholds sensitive D1 rows, mismatched account metadata
     ]) }] }), undefined],
     ["wrong account", toolResult({ database: { ...database, accountId: "b".repeat(32) }, answer: { outcome: queryOutcome("password", [["example-value"]]) } }), undefined],
     ["text alone", { content: [{ type: "text", text: JSON.stringify({ database, outcome: queryOutcome("password", [["example-value"]]) }) }] }, undefined],
-    ["other provider", toolResult({ database, rows: [{ password: "not-a-real-password" }] }), "https://example.com"],
+    ["other provider", toolResult({ database }), "https://example.com"],
+    ["other provider column", toolResult({ database, answer: { outcome: queryOutcome("password", [["example-value"]]) } }), "https://example.com"],
   ] as const) {
     const { run } = gateway(t, { d1_studio: result }, origin)
     const [read] = await run([request("execute", one("cloudflare.d1_studio", d1Input))], ["d1_studio"])
