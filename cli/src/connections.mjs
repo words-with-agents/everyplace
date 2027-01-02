@@ -1,4 +1,5 @@
 import { execFile, spawn } from "node:child_process"
+import { createHash } from "node:crypto"
 import { once } from "node:events"
 import { readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
@@ -49,11 +50,18 @@ export function configStamp(home) {
 export function signInStamp(home) {
   const saved = join(home, ".credentials.json")
   let signIns = fileStamp(saved)
+  const grants = createHash("sha256")
   try {
-    signIns = JSON.stringify(Object.entries(JSON.parse(readFileSync(saved, "utf8"))).map(([key, row]) =>
-      [key, row.server_name, row.server_url, row.issuer, row.client_id, row.scopes]))
+    const rows = JSON.parse(readFileSync(saved, "utf8"))
+    signIns = JSON.stringify(Object.keys(rows).sort().map(key => {
+      const row = rows[key]
+      const scopes = Array.isArray(row.scopes) ? row.scopes.toSorted() : row.scopes
+      grants.update(JSON.stringify([key, row.refresh_token]))
+      return [key, row.server_name, row.server_url, row.issuer, row.client_id, row.account_id, row.grant_id, scopes]
+    }))
   } catch {}
-  return [fileStamp(join(home, "config.toml")), fileStamp(join(home, "auth.json")), signIns].join("|")
+  const identity = [fileStamp(join(home, "config.toml")), fileStamp(join(home, "auth.json")), signIns].join("|")
+  return { identity, grants: grants.digest("hex") }
 }
 
 function usesFileCredentials(home) {

@@ -13,7 +13,7 @@ import { serveGateway } from "../cli/src/gateway.mjs"
 // @ts-expect-error plain JavaScript package
 import { closeWarm, prewarmWorker, runScript } from "../cli/src/gateway-code.mjs"
 // @ts-expect-error plain JavaScript package
-import { publicDocs } from "../cli/src/connections.mjs"
+import { publicDocs, signInStamp } from "../cli/src/connections.mjs"
 
 const execFileAsync = promisify(execFile)
 
@@ -712,6 +712,26 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   await activeWave
   assert.equal(prewarmedWhileActive, false, "prewarmWorker must not exceed MAX_WARM while 4 workers are active")
   assert.equal(spawns, 4)
+})
+
+test("renewing a token can reorder saved sign-ins and scopes", t => {
+  const home = mkdtempSync(join(tmpdir(), "gateway-stamp-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  function stamp(rows: object) {
+    writeFileSync(join(home, ".credentials.json"), JSON.stringify(rows))
+    return signInStamp(home)
+  }
+  const docs = { client_id: "docs", scopes: ["read", "write"], access_token: "old" }
+  const mail = { client_id: "mail" }
+  const original = stamp({ docs, mail })
+  assert.deepEqual(stamp({ mail, docs: { ...docs, scopes: ["write", "read"], access_token: "new" } }), original)
+  const rotated = stamp({ docs: { ...docs, refresh_token: "rotated" }, mail })
+  assert.equal(rotated.identity, original.identity)
+  assert.notEqual(rotated.grants, original.grants)
+  assert.notEqual(stamp({ docs: { ...docs, account_id: "other" }, mail }).identity, original.identity)
+  assert.notEqual(stamp({ docs }).identity, original.identity)
+  assert.notEqual(stamp({ docs: { ...docs, scopes: ["read"] }, mail }).identity, original.identity)
+  assert.notEqual(stamp({ docs: { ...docs, client_id: "other" }, mail }).identity, original.identity)
 })
 
 test("a token renewed during a search keeps its results, and a replaced sign-in asks to search again", async t => {
