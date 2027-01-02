@@ -33,7 +33,7 @@ function select(item: Item) {
     <MenuTrigger>
       <template #render="{ props }"><slot :trigger="props" /></template>
     </MenuTrigger>
-    <MenuContent v-bind="content" :side-offset="6" :collision-padding="8" class="everyplace-menu w-58 divide-y divide-default">
+    <MenuContent v-bind="content" :side-offset="6" :collision-padding="8" class="everyplace-menu w-58 divide-y divide-default p-0">
       <slot name="header" />
       <MenuGroup v-for="(group, index) in items" :key="index" class="p-1">
         <template v-for="(item, key) in group" :key="key">

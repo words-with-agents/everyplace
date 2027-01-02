@@ -40,6 +40,19 @@ export const everyplaceWorkspaces = sqliteTable(
     uniqueIndex("workspaces_user_name_idx").on(table.userId, table.name),
     uniqueIndex("workspaces_user_profile_idx").on(table.userId, table.importProfile),
     index("workspaces_primary_machine_idx").on(table.primaryMachineId),
+    // Covers user workspace listings in (created_at, name) order without touching logo/model_rules overflow pages.
+    index("workspaces_user_list_idx").on(
+      table.userId,
+      table.createdAt,
+      table.name,
+      table.id,
+      table.importProfile,
+      table.agentAccess,
+      table.agentUsageAccess,
+      table.revision,
+      table.primaryMachineId,
+      table.logoTag,
+    ),
   ],
 )
 
@@ -79,8 +92,20 @@ export const everyplaceItems = sqliteTable(
     uniqueIndex("items_name_idx").on(table.workspaceId, table.kind, table.name),
     // Seeks only items written after a client's revision on dashboard delta polls and held device syncs.
     index("items_workspace_revision_idx").on(table.workspaceId, table.revision),
-    // Covers item target metadata and ordering without touching body/files overflow pages on delta polls and held syncs.
-    index("items_workspace_targets_idx").on(table.workspaceId, table.kind, table.name, table.id, table.optIn, table.targetDefaults),
+    // Covers item target, summary, and library list metadata without touching body/files overflow pages.
+    index("items_workspace_targets_idx").on(
+      table.workspaceId,
+      table.kind,
+      table.name,
+      table.id,
+      table.optIn,
+      table.targetDefaults,
+      table.version,
+      table.updatedAt,
+      table.following,
+      table.grantId,
+      table.digest,
+    ),
   ],
 )
 
@@ -203,7 +228,12 @@ export const everyplaceUsage = sqliteTable(
     updatedAt: integer("updated_at").notNull(),
     rows: text("rows", { mode: "json" }).notNull().$type<InferOutput<typeof UsageBody>["rows"]>(),
   },
-  (table) => [primaryKey({ columns: [table.machineId, table.day] }), index("usage_days_day_idx").on(table.day)],
+  (table) => [
+    primaryKey({ columns: [table.machineId, table.day] }),
+    index("usage_days_day_idx").on(table.day),
+    // Covers 304 ETag metadata aggregates without walking rows JSON leaf/overflow pages.
+    index("usage_days_machine_day_updated_idx").on(table.machineId, table.day, table.updatedAt),
+  ],
 )
 
 export const everyplaceWorkflows = sqliteTable(
@@ -225,7 +255,12 @@ export const everyplaceLimitations = sqliteTable(
     updatedAt: integer("updated_at").notNull(),
     rows: text("rows", { mode: "json" }).notNull().$type<LimitationRow[]>(),
   },
-  table => [primaryKey({ columns: [table.machineId, table.day] }), index("limitation_days_day_idx").on(table.day)],
+  table => [
+    primaryKey({ columns: [table.machineId, table.day] }),
+    index("limitation_days_day_idx").on(table.day),
+    // Covers 304 ETag metadata aggregates without walking rows JSON leaf/overflow pages.
+    index("limitation_days_machine_day_updated_idx").on(table.machineId, table.day, table.updatedAt),
+  ],
 )
 
 export const directLimitations = sqliteTable(
@@ -291,7 +326,11 @@ export const skillReleases = sqliteTable("skill_releases", {
   itemId: skillId(),
   digest: text("digest").notNull(),
   publisher: text("publisher").notNull(),
-}, t => [primaryKey({ columns: [t.itemId, t.version] })])
+}, t => [
+  primaryKey({ columns: [t.itemId, t.version] }),
+  // Covers skill release history metadata without walking body/files overflow pages.
+  index("skill_releases_meta_idx").on(t.itemId, t.version, t.createdAt, t.digest, t.publisher),
+])
 
 export const skillGrants = sqliteTable("skill_grants", {
   memberId: text("member_id").references(() => member.id, { onDelete: "cascade" }),
@@ -428,6 +467,21 @@ export const webhooks = sqliteTable("webhooks", {
   index("webhooks_workspace_tasks_meta_idx").on(t.workspaceId, t.createdAt, t.id, t.rowVersion, t.machineId, t.enabled, t.nextRunAt).where(sql`${t.schedule} IS NOT NULL`),
   // Covers webhook ETag checks without touching prompt/filters/signature blobs.
   index("webhooks_workspace_hooks_meta_idx").on(t.workspaceId, t.createdAt, t.id, t.rowVersion, t.machineId, t.enabled).where(sql`${t.schedule} IS NULL`),
+  // Covers enabled webhook/task dispatch checks and claim scans without touching prompt/filters overflow pages.
+  index("webhooks_workspace_dispatch_idx").on(
+    t.workspaceId,
+    t.enabled,
+    t.machineId,
+    t.anyComputer,
+    t.nextRunAt,
+    t.id,
+    t.provider,
+    t.schedule,
+    t.rowVersion,
+    t.project,
+    t.worktreeBase,
+    t.options,
+  ).where(sql`${t.enabled} = 1`),
 ])
 
 /** One row per request. `state` follows an accepted delivery from queued to the session the computer started. */
@@ -449,8 +503,8 @@ export const webhookDeliveries = sqliteTable("webhook_deliveries", {
 }, t => [
   index("webhook_deliveries_webhook_at_idx").on(t.webhookId, t.at),
   uniqueIndex("webhook_deliveries_replay_idx").on(t.webhookId, t.replayKey).where(sql`${t.outcome} = 'accepted' AND ${t.replayKey} IS NOT NULL`),
-  // Scopes waiting-delivery lookups and cleanup to the caller's webhooks instead of scanning every workspace's pending queue.
-  index("webhook_deliveries_webhook_pending_idx").on(t.webhookId, t.state, t.at).where(sql`${t.state} IN ('queued', 'claimed')`),
+  // Covers waiting-delivery lease checks and keeps queued claim scans ordered by `at` without touching payload overflow pages.
+  index("webhook_deliveries_webhook_pending_idx").on(t.webhookId, t.state, t.at, t.claimedAt).where(sql`${t.state} IN ('queued', 'claimed')`),
   // Supports ON DELETE SET NULL on machines without scanning webhook_deliveries.
   index("webhook_deliveries_machine_idx").on(t.machineId).where(sql`${t.machineId} IS NOT NULL`),
 ])

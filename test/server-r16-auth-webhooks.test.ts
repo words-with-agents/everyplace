@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
 import { eq } from "drizzle-orm"
+import { drizzle } from "drizzle-orm/node-sqlite"
 import { betterAuth } from "better-auth"
 import { drizzleAdapter } from "better-auth/adapters/drizzle"
 import { makeSignature } from "better-auth/crypto"
@@ -19,7 +20,7 @@ import { apiKeys } from "../server/utils/machine-keys.ts"
 import { organizationPlugin } from "../server/utils/organization-plugin.ts"
 import { createTask, TaskBody } from "../server/utils/tasks.ts"
 import { claimDeliveriesFromToken, KEEP_DELIVERIES_MS } from "../server/utils/webhooks.ts"
-import { pairComputer, privateWorkspaces, testDb } from "./helpers.ts"
+import { pairComputer, privateWorkspaces, testD1, testDb } from "./helpers.ts"
 
 const SECRET = "test-only-auth-secret-2uz8en6tvw4m3ypq"
 const ORIGIN = "https://everyplace.test"
@@ -430,4 +431,80 @@ test("concurrent claimDeliveriesFromToken calls on 10 due tasks queue each slot 
   assert.equal(deliveriesForSlot.length, 10, "each due task queues exactly one delivery under concurrency")
   const rows = await db.select({ nextRunAt: webhooks.nextRunAt }).from(webhooks)
   assert.ok(rows.every(row => row.nextRunAt === SLOT + 3_600_000))
+})
+
+/** Tasks due together on D1, which refuses a compound SELECT of more than 5 terms. `hooks.before` runs ahead of each request. */
+async function dueOnD1(count: number) {
+  const hooks: { before?: () => void } = {}
+  const { db, sqlite } = testD1(async () => hooks.before?.())
+  // Pairing needs the SQLite driver. Claims go through the driver of production, on the same database.
+  const local = drizzle({ client: sqlite })
+  const [ws] = await privateWorkspaces(local, "owner")
+  const pair = async (name: string) => `Bearer ${(await pairComputer(local, "owner", ws!.id, name)).token}`
+  const laptop = await pair("Laptop")
+  const ids: string[] = []
+  for (let i = 0; i < count; i++) {
+    ids.push((await createTask(local, "owner", v.parse(TaskBody, {
+      id: ws!.id, name: `Due ${i}`, prompt: "Due.", provider: "claudeAgent", model: "claude-sonnet-5-5", project: "everyplace", schedule: hourly,
+    }), T0)).id)
+  }
+  sqlite.limits.compoundSelect = 5
+  const claim = (auth: string) => claimDeliveriesFromToken(db, auth, runners, SLOT)
+  const drain = async (auth: string) => {
+    const taken: string[] = []
+    for (;;) {
+      const { deliveries } = await claim(auth)
+      if (!deliveries.length) return taken
+      taken.push(...deliveries.map(delivery => delivery.webhook.id))
+    }
+  }
+  const runs = () => db.select().from(webhookDeliveries)
+  const slots = async () => new Map((await db.select({ id: webhooks.id, next: webhooks.nextRunAt }).from(webhooks)).map(row => [row.id, row.next]))
+  return { db, sqlite, hooks, ids: ids.sort(), pair, laptop, claim, drain, runs, slots }
+}
+
+for (const count of [1, 5, 6, 16, 40]) test(`${count} due at once: each task runs once within D1's compound SELECT limit`, async () => {
+  const { ids, laptop, drain, runs, slots } = await dueOnD1(count)
+  assert.deepEqual((await drain(laptop)).sort(), ids)
+  const queued = await runs()
+  assert.deepEqual(queued.map(run => run.webhookId).sort(), ids)
+  for (const run of queued) assert.deepEqual([run.replayKey, run.outcome, run.at], [`schedule:${SLOT}`, "accepted", SLOT])
+  assert.deepEqual([...(await slots()).values()], ids.map(() => SLOT + 3_600_000))
+})
+
+for (const change of ["row_version = row_version + 1", "next_run_at = next_run_at - 1"]) test(`an edit (${change}) keeps only that task out of 16 due at once`, async () => {
+  const { ids, sqlite, hooks, laptop, claim, runs, slots } = await dueOnD1(16)
+  const edited = ids[7]!, others = ids.filter(id => id !== edited)
+  let trips = 0
+  // The first request finds the due tasks and the second queues them.
+  hooks.before = () => {
+    if (++trips === 2) sqlite.prepare(`UPDATE webhooks SET ${change} WHERE id = ?`).run(edited)
+  }
+  await claim(laptop)
+  hooks.before = undefined
+  assert.deepEqual((await runs()).map(run => run.webhookId).sort(), others)
+  const next = await slots()
+  assert.ok(next.get(edited)! <= SLOT)
+  for (const id of others) assert.equal(next.get(id), SLOT + 3_600_000)
+  await claim(laptop)
+  assert.equal((await runs()).filter(run => run.webhookId === edited).length, 1)
+})
+
+test("two computers asking at once share 16 due tasks without running one twice", async () => {
+  const { ids, pair, laptop, drain, runs } = await dueOnD1(16)
+  const office = await pair("Office")
+  const taken = await Promise.all([drain(laptop), drain(office)])
+  assert.ok(taken.every(list => list.length))
+  assert.deepEqual(taken.flat().sort(), ids)
+  assert.equal((await runs()).length, 16)
+})
+
+test("16 runs queued before a crash are not queued again, and every slot still advances", async () => {
+  const { db, ids, laptop, drain, runs, slots } = await dueOnD1(16)
+  for (const [i, webhookId] of ids.entries()) await db.insert(webhookDeliveries).values({ id: `wd_crashed${i}`, webhookId, at: SLOT, outcome: "accepted", state: "queued", replayKey: `schedule:${SLOT}` })
+  assert.deepEqual((await drain(laptop)).sort(), ids)
+  const queued = await runs()
+  assert.equal(queued.length, 16)
+  assert.ok(queued.every(run => run.id.startsWith("wd_crashed")))
+  assert.ok([...(await slots()).values()].every(next => next === SLOT + 3_600_000))
 })

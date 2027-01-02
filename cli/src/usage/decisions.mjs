@@ -8,17 +8,13 @@ const stageSet = new Set(stages)
 const digest = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value)
 const cache = new Map()
 
-function summarize(rounds) {
-  const counts = Object.fromEntries(stages.map(stage => [stage, 0]))
-  let awaitingAnswer = 0
-  let awaitingResumption = 0
-  for (const { stages: observed, answers, retired } of rounds.values()) {
-    for (const stage of observed) counts[stage]++
-    if (observed.has("resolved") || observed.has("superseded")) continue
-    if (observed.has("delivered") && !answers.size) awaitingAnswer++
-    if (!answers.isSubsetOf(retired)) awaitingResumption++
-  }
-  return { ...counts, awaitingAnswer, awaitingResumption }
+const emptyReport = () => ({ ...Object.fromEntries(stages.map(stage => [stage, 0])), awaitingAnswer: 0, awaitingResumption: 0 })
+
+/** Adds what a round waits for to the report, or takes it out again with a `delta` of -1. */
+function countWaiting(report, { stages: observed, pending }, delta) {
+  if (observed.has("resolved") || observed.has("superseded")) return
+  if (observed.has("delivered") && !observed.has("answered")) report.awaitingAnswer += delta
+  if (pending.size) report.awaitingResumption += delta
 }
 
 export function decisionReport(data, workspaceId) {
@@ -28,7 +24,7 @@ export function decisionReport(data, workspaceId) {
   const file = join(data, relative)
   if (!regularFile(data, relative)) {
     cache.delete(file)
-    return summarize(new Map())
+    return emptyReport()
   }
   const stat = statSync(file)
   const ino = String(stat.ino)
@@ -37,6 +33,9 @@ export function decisionReport(data, workspaceId) {
   const incremental = prev && prev.ino === ino && stat.size > prev.size
   const seen = incremental ? prev.seen : new Set()
   const rounds = incremental ? prev.rounds : new Map()
+  // A failed read must never leave partially updated rounds under the old cursor.
+  if (incremental) cache.delete(file)
+  const report = incremental ? prev.report : emptyReport()
   const cursor = readNew(file, stat, incremental ? prev.cursor : null, line => {
     let row
     try {
@@ -50,18 +49,28 @@ export function decisionReport(data, workspaceId) {
     if (Object.keys(row).length !== (withReceipt ? 5 : 4) || (withReceipt && !digest(receipt))) return
     if (!digest(decision) || !digest(event) || !stageSet.has(stage) || !Number.isSafeInteger(at) || at < 0 || seen.has(event)) return
     seen.add(event)
-    const round = rounds.get(decision) ?? { stages: new Set(), answers: new Set(), retired: new Set() }
-    if (stage === "answered") round.answers.add(receipt)
-    else if (withReceipt) round.retired.add(receipt)
-    if (stage !== "superseded" || !withReceipt) round.stages.add(stage)
+    const round = rounds.get(decision) ?? { stages: new Set(), pending: new Set(), retired: new Set() }
+    countWaiting(report, round, -1)
+    if (stage === "answered") {
+      // A retirement can arrive before its answer.
+      if (!round.retired.has(receipt)) round.pending.add(receipt)
+    } else if (withReceipt) {
+      round.retired.add(receipt)
+      round.pending.delete(receipt)
+    }
+    if ((stage !== "superseded" || !withReceipt) && !round.stages.has(stage)) {
+      round.stages.add(stage)
+      report[stage]++
+    }
+    countWaiting(report, round, 1)
     rounds.set(decision, round)
   }, {
     onReset() {
       seen.clear()
       rounds.clear()
+      Object.assign(report, emptyReport())
     },
   })
-  const report = summarize(rounds)
   if (cache.size > 64) cache.clear()
   cache.set(file, { ino, size: stat.size, mtimeMs: stat.mtimeMs, cursor: cursor ?? prev?.cursor ?? null, seen, rounds, report })
   return { ...report }
