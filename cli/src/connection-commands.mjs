@@ -8,7 +8,7 @@ import { parse as parseToml } from "smol-toml"
 import { listedRequests, requestsFile } from "./access-requests.mjs"
 import { locations } from "./agent-files.mjs"
 import { SERVER } from "./connection-state.mjs"
-import { checkSeparate, checkWriteGrant, editGrants, gatewayGrants as readGrants, grantRows, grantsFile, isReadGrant, isToolPath } from "./gateway-grants.mjs"
+import { checkSeparate, checkWriteGrant, editGrants, gatewayGrants as readGrants, grantRows, grantsFile, isFollowable, isToolPath } from "./gateway-grants.mjs"
 
 const USAGE = "Run everyplace connections add <name> [--as <key>] [--client-id <id> [--client-secret-file <file>] | --client-from <key>], login <key> [--access metadata|read] [--write <tool>]... [--scopes <a,b>], grant|revoke <key> (<tool>... | --reads | '*'), grant <key>.<tool> --write --match ('<json>' | any) [--destructive], revoke <key>.<tool> --write, grants [import -- <gateway flags>], or requests [--clear]."
 
@@ -82,29 +82,32 @@ async function changeGrants(command, args, { file, env, log }) {
     return 0
   }
   if (!SERVER.test(target ?? "") || values.reads === Boolean(tools.length) || values.match !== undefined || values.destructive) throw new Error(USAGE)
-  const paths = tools.map(tool => `${target}.${tool}`)
-  if (!paths.every(isReadGrant)) throw new Error(USAGE)
+  const all = tools.includes("*")
+  const paths = tools.filter(tool => tool !== "*").map(tool => `${target}.${tool}`)
+  if (!paths.every(isToolPath) || (all && !isFollowable(target))) throw new Error(USAGE)
   if (command === "grant") {
     const reads = values.reads ? await readTools(target, env) : paths
     await editGrants(file, grants => {
       grants.reads.push(...reads)
+      if (all) grants.follow.push(target)
       checkSeparate(grants)
     })
   } else {
     await editGrants(file, grants => {
       const held = [...grants.reads, ...grants.prompts]
-      const missing = paths.find(path => !held.includes(path))
+      const follows = grants.follow.includes(target)
+      const missing = all && !follows ? `${target}.*` : paths.find(path => !held.includes(path))
       if (missing) throw new Error(`${missing} has no read grant. Nothing was revoked.`)
-      const all = `${target}.*`
-      if (paths.length && !paths.includes(all) && held.includes(all))
-        throw new Error(`${all} still covers ${paths.join(", ")}. Revoke it first with everyplace connections revoke ${target} '*'. Nothing was revoked.`)
-      if (values.reads && !held.some(path => path.startsWith(target + "."))) throw new Error(`${target} has no read grants.`)
+      if (paths.length && !all && follows)
+        throw new Error(`${target}.* still covers ${paths.join(", ")}. Revoke it first with everyplace connections revoke ${target} '*'. Nothing was revoked.`)
+      if (values.reads && !follows && !held.some(path => path.startsWith(target + "."))) throw new Error(`${target} has no read grants.`)
       const keep = path => values.reads ? !path.startsWith(target + ".") : !paths.includes(path)
       grants.reads = grants.reads.filter(keep)
       grants.prompts = grants.prompts.filter(keep)
+      if (all || values.reads) grants.follow = grants.follow.filter(server => server !== target)
     })
   }
-  log(`${command === "grant" ? "Granted" : "Revoked"} ${values.reads ? `the reads of ${target}` : paths.join(", ")}.`)
+  log(`${command === "grant" ? "Granted" : "Revoked"} ${values.reads ? `the reads of ${target}` : tools.map(tool => `${target}.${tool}`).join(", ")}.`)
   return 0
 }
 

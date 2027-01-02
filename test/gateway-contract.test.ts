@@ -512,7 +512,7 @@ test("live setup hints need no second listing and keep the sign-in note for othe
   assert.equal(existsSync(join(home, "listed")), false)
 })
 
-function delayedSearch(t: TestContext, authStatus = "oAuth") {
+function delayedSearch(t: TestContext, authStatus = "oAuth", follow: string[] = []) {
   const { home, env } = fixture(t)
   writeFileSync(join(home, "codex"), `#!${process.execPath}
 const fs = require("node:fs")
@@ -530,9 +530,12 @@ rl.on("line", line => {
   send({ data: [${JSON.stringify({ ...docs, authStatus })}] })
 })
 `)
+  const grants = join(home, "grants.json")
+  writeFileSync(grants, JSON.stringify({ version: 1, follow }), { mode: 0o600 })
+  const named = [page, "notes.note-1"].filter(path => !follow.includes(path.split(".")[0]))
   const input = new PassThrough()
   const output = new PassThrough()
-  const done = main(["gateway", "--codex-home", home, ...allow(page, "notes.note-1")], { env, input, output })
+  const done = main(["gateway", "--codex-home", home, ...allow(...named), ...follow.length ? ["--grants-from", grants] : []], { env, input, output })
   t.after(async () => {
     input.end()
     await done
@@ -560,6 +563,17 @@ test("word search can return a match while a different connection is still listi
   const later = await search("memo")
   assert.deepEqual(JSON.parse(later.content[0].text)[0].inputSchema, noteInput(1))
   assert.equal(readFileSync(join(home, "asked"), "utf8").split("\n").filter(name => name === "notes").length, 1)
+})
+
+test("following one server leaves a first search waiting only for what it needs", async t => {
+  for (const follow of ["docs", "notes"]) await t.test(`following ${follow}`, async t => {
+    const word = await delayedSearch(t, "oAuth", [follow]).search("document")
+    assert.equal(JSON.parse(word.content[0].text)[0].path, page)
+    assert.match(word.content[1]?.text ?? "", /notes.*loading/, "the slow server was not waited for")
+    const { home, search } = delayedSearch(t, "oAuth", [follow])
+    assert.deepEqual(JSON.parse((await search(page)).content[0].text).map((entry: { path: string }) => entry.path), [page])
+    assert.equal(readFileSync(join(home, "asked"), "utf8"), "docs\n", "an exact path asks its own server only")
+  })
 })
 
 test("auto storage reuses completed background discovery for unsupported auth", async t => {

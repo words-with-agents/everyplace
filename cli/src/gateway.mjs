@@ -718,8 +718,8 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
     const prompts = [...new Set([...promptFlags, ...file?.prompts ?? []])]
     if (writes.size && (prepare || [...reads, ...prompts].some(path => writes.has(path))))
       throw new Error("Keep write grants separate from prepared searches, reads and prompts.")
-    if (![...allowFlags, ...prompts, ...writes.keys()].every(isToolPath)) throw new Error(usage)
-    return { writes, allowed: [...reads, ...writes.keys()], promptGrants: prompts }
+    if (![...reads, ...prompts, ...writes.keys()].every(isToolPath)) throw new Error(usage)
+    return { writes, allowed: [...(file?.follow ?? []).map(server => `${server}.*`), ...reads, ...writes.keys()], promptGrants: prompts }
   }
   // A path that cannot be checked, such as a symlink loop, is left for the strict reader to refuse.
   const stampGrants = () => {

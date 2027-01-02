@@ -11,9 +11,9 @@ const PATH = /^(?!executor\.)[a-z0-9_-]+\.[a-z0-9_-]+$/i
 export const grantsFile = data => join(data, "gateway", "grants.json")
 /** A path the gateway accepts as a grant. One path it refuses would stop it from serving the whole file. */
 export const isToolPath = path => typeof path === "string" && PATH.test(path) && !containsSecret(path)
-/** A tool path, or `<server>.*` for every read-only tool the server lists at the time. */
-export const isReadGrant = path => isToolPath(typeof path === "string" ? path.replace(/\.\*$/, ".all") : path)
-export const emptyGrants = () => ({ version: GRANTS_VERSION, reads: [], prompts: [], writes: {} })
+/** A server whose read-only tools are all granted, whatever it lists at the time. */
+export const isFollowable = server => typeof server === "string" && isToolPath(`${server}.all`)
+export const emptyGrants = () => ({ version: GRANTS_VERSION, reads: [], prompts: [], writes: {}, follow: [] })
 
 /**
  * Throws unless `grant` is an HTTPS endpoint with the fields the input must match, or "any" for every input.
@@ -61,14 +61,16 @@ function parseGrants(text) {
   }
   if (!isRecord(grants) || grants.version !== GRANTS_VERSION)
     throw new Error("The gateway grants use a version this release does not know. Install the current Everyplace CLI.")
-  const { reads = [], prompts = [], writes = {} } = grants
-  if (!Array.isArray(reads) || !reads.every(isReadGrant) || !Array.isArray(prompts) || !prompts.every(isToolPath) || !isRecord(writes))
+  // Releases up to 0.3.8 skip `follow` and keep it when they save. In `reads`, `<server>.*` would make them refuse the file.
+  const { reads = [], prompts = [], writes = {}, follow = [] } = grants
+  if (![reads, prompts].every(list => Array.isArray(list) && list.every(isToolPath)) || !isRecord(writes)
+      || !Array.isArray(follow) || !follow.every(isFollowable))
     throw new Error("The gateway grants are malformed.")
   for (const [path, grant] of Object.entries(writes)) {
     if (!isToolPath(path)) throw new Error("The gateway grants are malformed.")
     checkWriteGrant(grant)
   }
-  return { ...grants, reads, prompts, writes }
+  return { ...grants, reads, prompts, writes, follow }
 }
 
 /** Reads the grants, applies `change` and saves them under one lock, so two commands never drop each other's change. */
@@ -94,12 +96,14 @@ export function checkSeparate(grants) {
 
 function saveGrants(file, grants) {
   const sorted = list => [...new Set(list)].sort()
-  writeFile(file, JSON.stringify({ ...grants, reads: sorted(grants.reads), prompts: sorted(grants.prompts) }, null, 2) + "\n")
+  const follow = grants.follow.length ? sorted(grants.follow) : undefined
+  writeFile(file, JSON.stringify({ ...grants, reads: sorted(grants.reads), prompts: sorted(grants.prompts), follow }, null, 2) + "\n")
 }
 
 /** Every granted path, for listing: [kind, path, match?, destructive?]. */
 export function grantRows(grants) {
   return [
+    ...grants.follow.map(server => ["read", `${server}.*`]),
     ...grants.reads.map(path => ["read", path]),
     ...grants.prompts.map(path => ["prompt", path]),
     ...Object.entries(grants.writes).map(([path, { match, destructive }]) => ["write", path, match, destructive]),

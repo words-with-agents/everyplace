@@ -62,7 +62,7 @@ everyplace connections revoke my_server '*'
 
 The gateway then serves every tool the server lists with `readOnlyHint: true` and no `destructiveHint`, including ones it adds later, and stops serving one that loses that marking. Nobody reviews a new tool before agents can read with it, so use `*` only for servers you run yourself. Writes, prompts and the `--allow` flag never take `*`, and a tool with a write grant stays a write. `revoke my_server --reads` removes the `*` too. While it is there, one tool cannot be revoked by name.
 
-Before the first `*`, update Everyplace and restart every gateway that reads this grants file. An older release refuses the whole file and serves nothing.
+The grants file keeps followed servers in its own `follow` list. Releases up to 0.3.8 ignore that list: their gateways keep serving every named read and write, without the followed tools, until you update and restart them. Their CLI keeps the list when it saves the file, but `grants` does not show it and `revoke my_server --reads` does not remove it. Revoke `*` with a newer release.
 
 A write is granted one tool at a time, tied to the connection's address and to the input it may carry:
 

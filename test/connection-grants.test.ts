@@ -104,7 +104,7 @@ test("grant '*' follows a server's reads until '*' or --reads is revoked", { tim
   const run = (...args: string[]) => box.cli(["connections", ...args])
   assert.equal((await run("grant", "notes", "*")).code, 0)
   assert.equal((await run("grant", "notes", "list_notes")).code, 0)
-  assert.deepEqual(box.grants().reads, ["notes.*", "notes.list_notes"])
+  assert.deepEqual(box.grants(), { version: 1, reads: ["notes.list_notes"], prompts: [], writes: {}, follow: ["notes"] }, "older releases read the named grants and skip follow")
   assert.match((await run("grants")).stdout, /^read notes\.\*$/m)
   for (const args of [["grant", "notes.*", "--write", "--match", "any"], ["grant", "*", "--reads"], ["grant", "executor", "*"], ["grants", "import", "--", "--allow", "notes.*"]])
     assert.notEqual((await run(...args)).code, 0, args.join(" "))
@@ -112,11 +112,11 @@ test("grant '*' follows a server's reads until '*' or --reads is revoked", { tim
   assert.notEqual(named.code, 0)
   assert.match(named.stderr, /notes\.\* still covers notes\.list_notes/)
   assert.equal((await run("revoke", "notes", "*")).code, 0)
-  assert.deepEqual(box.grants().reads, ["notes.list_notes"])
+  assert.deepEqual(box.grants(), { version: 1, reads: ["notes.list_notes"], prompts: [], writes: {} })
   assert.match((await run("revoke", "notes", "*")).stderr, /notes\.\* has no read grant/)
   assert.equal((await run("grant", "notes", "*")).code, 0)
   assert.equal((await run("revoke", "notes", "--reads")).code, 0)
-  assert.deepEqual(box.grants().reads, [])
+  assert.deepEqual(box.grants(), { version: 1, reads: [], prompts: [], writes: {} })
 })
 
 test("grants import keeps the match of a write the file already holds", { timeout: 30_000 }, async t => {
