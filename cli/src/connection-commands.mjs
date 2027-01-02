@@ -54,15 +54,16 @@ async function readTools(key, env) {
   return reads
 }
 
-/** Refuses named tools the server declares as writes, and returns those it declares nothing about. */
+/** Refuses named tools the server declares as writes, and returns those it declares nothing about, or undefined when it cannot be asked. */
 async function undeclaredReads(key, names, env) {
   let tools
   try {
     if (codexServers(codexHome(env))[key]) tools = await listedTools(key, env)
   } catch {
-    // A grant by name does not need the server. The gateway checks the tool again before it serves it.
+    // A grant by name does not need the server, and the gateway checks the tool again before it serves it.
   }
-  const listed = names.filter(name => tools?.[name])
+  if (!tools) return
+  const listed = names.filter(name => tools[name])
   const write = listed.find(name => declaredKind(tools[name]) === "write")
   if (write) throw new Error(`The server says ${key}.${write} can change data, so it cannot be granted as a read. Nothing was granted.`)
   return listed.filter(name => !declaredKind(tools[name])).map(name => `${key}.${name}`)
@@ -109,6 +110,7 @@ async function changeGrants(command, args, { file, env, log }) {
     const reads = values.reads ? await readTools(target, env) : paths
     await editGrants(file, grants => {
       grants.reads.push(...reads)
+      grants.undeclared.push(...undeclared ?? [])
       checkSeparate(grants)
     })
   } else {
@@ -123,7 +125,8 @@ async function changeGrants(command, args, { file, env, log }) {
     })
   }
   log(`${command === "grant" ? "Granted" : "Revoked"} ${values.reads ? `the reads of ${target}` : paths.join(", ")}.`)
-  for (const path of undeclared) log(`The server does not say whether ${path} only reads.`)
+  for (const path of undeclared ?? []) log(`The server does not say whether ${path} only reads.`)
+  if (!undeclared) log(`The server could not say whether that only reads. If the gateway does not serve it, connect ${target} and grant it again.`)
   return 0
 }
 

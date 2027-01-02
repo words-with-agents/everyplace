@@ -352,9 +352,9 @@ function writeRefusal(server, name, tool, grant) {
   if (tool.annotations.destructiveHint !== false && !grant.destructive) return 'the tool may be destructive and the grant lacks "destructive": true'
 }
 
-// `refused` collects the writes writeRefusal stops, by path. `paths` name tools exactly, so the owner vouches for a read
-// whose server declares nothing. A path that comes from a server's own list must be a declared read before it gets here.
-function catalog(servers, paths, writes, refused) {
+// `refused` collects the granted tools that are not served and why, by path. `undeclared` holds the reads the owner
+// granted by name although their server declares nothing, and without it only declared reads are served.
+function catalog(servers, paths, writes, refused, undeclared) {
   const available = new Map()
   if (!paths.length) return available
   const byName = serversByName(servers)
@@ -382,6 +382,10 @@ function catalog(servers, paths, writes, refused) {
         continue
       }
     } else if (tool?.name !== name || declaredKind(tool) === "write") continue
+    else if (!declaredKind(tool) && !undeclared?.has(path)) {
+      refused?.set(path, "the server does not say whether the tool only reads, so it needs its own grant by name")
+      continue
+    }
     let serverCache = screenedTools.get(server)
     if (!serverCache) {
       serverCache = new Map()
@@ -405,7 +409,7 @@ function catalog(servers, paths, writes, refused) {
       if (grant) refused?.set(path, "the tool metadata failed the gateway's safety checks")
       continue
     }
-    available.set(path, { server, name, ...screened, grant, kind: declaredKind(tool) })
+    available.set(path, { server, name, ...screened, grant })
   }
   return available
 }
@@ -457,8 +461,8 @@ function emptySearch(entries, writes) {
   return `No tool here has every word of the query. This gateway offers only: ${held.join(", ")}. Search with fewer words to list them. Any other server or tool, such as a change with no write grant, is not available through this gateway.`
 }
 
-// One entry per server and cause, so a server with many refused writes stays one phrase.
-function refusedWrites(refused) {
+// One entry per server and cause, so a server with many refused tools stays one phrase.
+function refusedTools(refused) {
   const groups = new Map()
   for (const [path, why] of refused) {
     const key = `${path.slice(0, path.indexOf("."))}\n${why}`
@@ -466,7 +470,7 @@ function refusedWrites(refused) {
   }
   return Array.from(groups, ([key, paths]) => {
     const [alias, why] = key.split("\n")
-    return `${paths.length === 1 ? paths[0] : `${paths.length} writes of ${alias}`} (${why})`
+    return `${paths.length === 1 ? paths[0] : `${paths.length} tools of ${alias}`} (${why})`
   }).join(", ")
 }
 
@@ -718,7 +722,7 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
     if (writes.size && (prepare || [...reads, ...prompts].some(path => writes.has(path))))
       throw new Error("Keep write grants separate from prepared searches, reads and prompts.")
     if (![...reads, ...prompts, ...writes.keys()].every(isToolPath)) throw new Error(usage)
-    return { writes, allowed: [...reads, ...writes.keys()], promptGrants: prompts }
+    return { writes, undeclared: new Set(file?.undeclared), allowed: [...reads, ...writes.keys()], promptGrants: prompts }
   }
   // A path that cannot be checked, such as a symlink loop, is left for the strict reader to refuse.
   const stampGrants = () => {
@@ -743,11 +747,11 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
   const runtime = env.XDG_RUNTIME_DIR || (process.platform === "linux" ? "/run/user/" + process.getuid() : undefined)
   const profile = { ...childEnv, CODEX_HOME: home, EVERYPLACE_GATEWAY: "1" }
   if (runtime && existsSync(runtime)) profile.CODEX_SQLITE_HOME = join(runtime, "everyplace", "codex")
-  let writes, allowed, promptGrants, allowedSet, watchAllowed, watchAllowedSet, promptGrantSet, readable, readableSet
+  let writes, undeclared, allowed, promptGrants, allowedSet, watchAllowed, watchAllowedSet, promptGrantSet, readable, readableSet
   let promptListPaths, allowedAliases, promptAliases, grantedAliases, docsAliases, session
   const retired = []
   function useGrants() {
-    ;({ writes, allowed, promptGrants } = grants)
+    ;({ writes, undeclared, allowed, promptGrants } = grants)
     allowedSet = new Set(allowed)
     watchAllowed = allowed.filter(path => !writes.has(path) && path.endsWith(".get_watch_prompt"))
     watchAllowedSet = new Set(watchAllowed)
@@ -801,7 +805,7 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
     try {
       prepared = openIndex()
       const saved = prepared && await session.use((servers, _, publicSearch) => {
-        const available = catalog(servers, allowed)
+        const available = catalog(servers, allowed, writes, undefined, undeclared)
         return saveSearch(available, publicSearch, searchEntries(available))
       }, { ...waitTarget(allowedAliases), search: true, publicOnly: true })
       if (!saved) throw new Error("Cannot prepare search. Check all grants and use public docs with optional local Node servers.")
@@ -823,7 +827,7 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
       return await session.use(async (servers, invoke) => {
         const listed = new Map()
         for (const [entryPath, target] of catalog(servers, paths)) {
-          if (target.kind !== "read" || (!target.watch && !promptGrantSet.has(entryPath))) continue
+          if (!target.watch && !promptGrantSet.has(entryPath)) continue
           const prompt = toolPrompt(entryPath, target)
           if (prompt) listed.set(entryPath, { target, prompt })
         }
@@ -1040,7 +1044,7 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
       note(`Not loaded, so their tools are missing from this list although they may exist: ${names}. Retry once. If it repeats, sign in to or check that server in the selected Codex home.`)
     }
     if (refused?.size)
-      note(`Granted but not served, so missing from this list: ${refusedWrites(refused)}. The owner fixes the grant with everyplace connections grant or the server in the selected Codex home.`)
+      note(`Granted but not served, so missing from this list: ${refusedTools(refused)}. The owner fixes the grant with everyplace connections grant or the server in the selected Codex home.`)
     if (cached && matches.length) note("Cached tool list. Schemas may have changed since discovery.")
     return reply
   }
@@ -1185,7 +1189,7 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
       let dispatching = false
       try {
         const availableTools = (servers, refused) => {
-          const available = catalog(servers, remote, writes, refused)
+          const available = catalog(servers, remote, writes, refused, undeclared)
           const owned = paths.filter(path => localPaths.has(path))
           for (const [path, target] of catalog(localServers, owned, writes, refused)) available.set(path, target)
           if (lists) {
@@ -1229,7 +1233,7 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
             const faults = connectorFaults(servers, aliases)
             const named = Array.from(faults, ([alias, { why, next }]) => `Connector ${alias} ${why}. ${next}`)
             if (named.length) return failure(`${named.join(" ")} No calls were made.`)
-            if (refused.size) return failure(`Granted but not served: ${refusedWrites(refused)}. The owner fixes the grant with everyplace connections grant or the server in the selected Codex home. No calls were made.`)
+            if (refused.size) return failure(`Granted but not served: ${refusedTools(refused)}. The owner fixes the grant with everyplace connections grant or the server in the selected Codex home. No calls were made.`)
             return failure("Tool unavailable. Search this gateway for allowed tools.")
           }
           if (calls.some(call => call.expectedEndpoint !== undefined && call.expectedEndpoint !== available.get(call.path).server.httpUrl))

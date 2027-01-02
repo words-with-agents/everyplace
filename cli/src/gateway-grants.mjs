@@ -19,7 +19,7 @@ export function declaredKind({ annotations }) {
   return readOnlyHint === true && !destructiveHint ? "read" : "write"
 }
 
-export const emptyGrants = () => ({ version: GRANTS_VERSION, reads: [], prompts: [], writes: {} })
+export const emptyGrants = () => ({ version: GRANTS_VERSION, reads: [], prompts: [], writes: {}, undeclared: [] })
 
 /**
  * Throws unless `grant` is an HTTPS endpoint with the fields the input must match, or "any" for every input.
@@ -67,14 +67,16 @@ function parseGrants(text) {
   }
   if (!isRecord(grants) || grants.version !== GRANTS_VERSION)
     throw new Error("The gateway grants use a version this release does not know. Install the current Everyplace CLI.")
-  const { reads = [], prompts = [], writes = {} } = grants
+  const { reads = [], prompts = [], writes = {}, undeclared } = grants
   if (![reads, prompts].every(list => Array.isArray(list) && list.every(isToolPath)) || !isRecord(writes))
     throw new Error("The gateway grants are malformed.")
   for (const [path, grant] of Object.entries(writes)) {
     if (!isToolPath(path)) throw new Error("The gateway grants are malformed.")
     checkWriteGrant(grant)
   }
-  return { ...grants, reads, prompts, writes }
+  // The reads the owner granted by name although the server declares nothing about them. Releases up to 0.3.9 skip this
+  // list and keep it when they save, so a path whose read grant is gone no longer counts.
+  return { ...grants, reads, prompts, writes, undeclared: reads.filter(path => Array.isArray(undeclared) && undeclared.includes(path)) }
 }
 
 /** Reads the grants, applies `change` and saves them under one lock, so two commands never drop each other's change. */
@@ -100,7 +102,8 @@ export function checkSeparate(grants) {
 
 function saveGrants(file, grants) {
   const sorted = list => [...new Set(list)].sort()
-  writeFile(file, JSON.stringify({ ...grants, reads: sorted(grants.reads), prompts: sorted(grants.prompts) }, null, 2) + "\n")
+  const undeclared = sorted(grants.undeclared.filter(path => grants.reads.includes(path)))
+  writeFile(file, JSON.stringify({ ...grants, reads: sorted(grants.reads), prompts: sorted(grants.prompts), undeclared: undeclared.length ? undeclared : undefined }, null, 2) + "\n")
 }
 
 /** Every granted path, for listing: [kind, path, match?, destructive?]. */
