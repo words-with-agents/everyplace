@@ -176,6 +176,7 @@ test("Workspace.vue gates /executor-catalog.v2.json fetch to connections/plugins
     useRequestFetch: () => async () => null,
     useColorMode: () => vue.reactive({ value: "light", preference: "system" }),
     useEveryplaceSession: () => ({ data: vue.ref(null) }),
+    useNuxtApp: () => ({}),
     useRoute: () => route,
     useRouter: () => ({
       resolve: (loc: { path?: string }) => ({ href: loc.path ?? "/" }),
@@ -490,6 +491,7 @@ test("Workspace.vue bootstraps index and active workspace in one /api/workspaces
     },
     useColorMode: () => vue.reactive({ value: "light", preference: "system" }),
     useEveryplaceSession: () => ({ data: vue.ref(null) }),
+    useNuxtApp: () => ({}),
     useRoute: () => route,
     useRouter: () => ({ resolve: (loc: { path?: string }) => ({ href: loc.path ?? "/" }), replace: async () => {}, push: async () => {} }),
     useCookie: (_name: string, opts?: { default?: () => unknown }) => vue.ref(opts?.default ? opts.default() : null),
