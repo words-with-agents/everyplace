@@ -78,10 +78,15 @@ const skills = computed(() => items.value
   .map(item => enrich(item, hydratedItems.value.get(itemCacheKey(item))))
   .sort((a, b) => collator.compare(a.name, b.name)))
 const selection = ref<string | null>()
-const selectedId = computed(() => selection.value === undefined ? props.itemId : selection.value)
+const fileEditor = ref<InstanceType<typeof SkillFileType>>()
+const selectedId = computed<string | null | undefined>(previous => {
+  if (selection.value !== undefined) return selection.value
+  // A poll can invalidate the deep link while the route still points to this skill.
+  if (props.itemId === "" && fileEditor.value?.pending) return previous
+  return props.itemId
+})
 const liveSkill = computed(() => skills.value.find(skill => skill.id === selectedId.value))
 const editor = ref<InstanceType<typeof ItemEditorType>>()
-const fileEditor = ref<InstanceType<typeof SkillFileType>>()
 // Keep the panel mounted across a remote deletion until the draft is safe to close.
 const panel = computed<{ workspaceId: string; skill: Skill } | undefined>(previous => {
   const workspaceId = props.workspace.id
