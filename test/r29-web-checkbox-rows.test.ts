@@ -533,6 +533,7 @@ function sharing(t: TestContext, shared: boolean) {
   answers.push(details(3))
   const pending = vue.shallowRef<string>()
   const { component, state } = compile("SkillSharing", "draft, email, show", {
+    useRequestURL: () => new URL("https://everyplace.test/"),
     useSkillActions: () => ({ pending, error: vue.ref(""), run: async (body: { action: string }) => {
       pending.value = body.action
       await Promise.resolve()

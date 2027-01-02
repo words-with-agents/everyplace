@@ -5,6 +5,7 @@ import { defineHandler } from "h3"
 import { test } from "node:test"
 import { user } from "../server/databases/default/auth.ts"
 import { initializeWorkspaces, saveItem, getWorkspace, setTargetDefault, setSkillTarget } from "../server/utils/everyplace.ts"
+import { linkedSkill } from "../server/utils/skill-links.ts"
 import { skillLibrary, skillTokenRequest } from "../server/utils/skill-library.ts"
 import { privateWorkspaces, testAuth, testDb, testKeys, pairComputer } from "./helpers.ts"
 
@@ -128,6 +129,49 @@ test("the workspace connector can propose against upstream without upgrading a p
   assert.deepEqual(await connector.read(guest.id, local), installed)
   await owner.library.run({ action: "revoke", itemId, grantId: invitation.id })
   await assert.rejects(connector.proposalBase(guest.id, local), { status: 404 })
+})
+
+test("a link shares one release without listing it and revocation survives creating another link", async () => {
+  const { owner: { library }, db } = await setup()
+  const { itemId } = await library.run({ action: "publish", ...folder("one") })
+  const show = () => library.show(itemId, undefined, true, "test-secret")
+  const read = (token: string) => linkedSkill(db, "Bearer " + token, "test-secret")
+  await library.request({ action: "create-link", itemId, version: 1 })
+  const { link } = await show()
+  assert.ok(link)
+  assert.equal((await library.show(itemId)).link, undefined)
+  assert.deepEqual(await library.request({ action: "browse" }), { skills: [] })
+  await assert.rejects(linkedSkill(db, null, "test-secret"), { status: 404 })
+  await assert.rejects(read(link.id), { status: 404 })
+  await assert.rejects(linkedSkill(db, "Bearer " + link.token, "different-secret"), { status: 404 })
+  await library.run({ action: "publish", itemId, version: 1, ...folder("two") })
+  assert.deepEqual((await show()).link, link)
+  assert.deepEqual(await read(link.token), { ...folder("one"), version: 1 })
+  await assert.rejects(library.request({ action: "create-link", itemId, version: 2 }), { status: 409 })
+  assert.deepEqual((await show()).link, link)
+  await library.request({ action: "revoke-link", itemId, linkId: link.id })
+  assert.equal((await show()).link, undefined)
+  await assert.rejects(read(link.token), { status: 404 })
+  await assert.rejects(library.run({ action: "create-link", itemId, version: 1 }), { status: 409 })
+  await library.request({ action: "create-link", itemId, version: 2 })
+  await assert.rejects(read(link.token), { status: 404 })
+  assert.deepEqual(await read((await show()).link!.token), { ...folder("two"), version: 2 })
+})
+
+test("only the verified owner can issue a link, even when a teammate can publish", async () => {
+  const { owner: { library }, guest, account } = await setup()
+  const { itemId } = await library.run({ action: "publish", ...folder("one") })
+  await library.run({ action: "share", itemId, email: "luis@example.org", role: "publish" })
+  const invitationId = (await guest.library.list()).invitations[0]!.id
+  const { itemId: local } = await guest.library.run({ action: "accept", invitationId, version: 1 })
+  await library.run({ action: "create-link", itemId, version: 1 })
+  const { link } = await library.show(itemId, undefined, true, "test-secret")
+  assert.equal((await guest.library.show(local, undefined, true, "test-secret")).link, undefined)
+  await assert.rejects(guest.library.run({ action: "create-link", itemId: local, version: 1 }), { status: 403 })
+  await assert.rejects(guest.library.run({ action: "revoke-link", itemId: local, linkId: link!.id }), { status: 403 })
+  const unverified = await account("unverified", false)
+  const own = await unverified.library.run({ action: "publish", ...folder("own") })
+  await assert.rejects(unverified.library.run({ action: "create-link", itemId: own.itemId, version: 1 }), { status: 403 })
 })
 
 test("only the chosen public release is discoverable and makes a complete independent copy", async () => {

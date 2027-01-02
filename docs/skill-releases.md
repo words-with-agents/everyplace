@@ -51,6 +51,12 @@ The CLI writes `skills/review/SKILL.md` and its attachments in one commit. The r
 
 To keep a copy in Everyplace as well, publish the same folder to your profile separately. Neither destination tracks later edits to the other.
 
+## Share a version by link
+
+In **Skills**, open your skill and choose **Share → Access → Create link**, then **Copy link**. Anyone who receives the link can read and download every file in that version without signing in. The link stays on that version and does not add it to the public index.
+
+Choose **Revoke** beside the link to stop future access through it. You can then create a new link for the latest version. Invitations and public listings are separate.
+
 ## Publish and invite
 
 Start with a directory named `review`. Its `SKILL.md` needs frontmatter with `name: review` and a description. Put the checklist in `references/checklist.md`. Review the preview before uploading.
@@ -120,4 +126,4 @@ Choose **Read only** for one skill when creating a token. Copy the release URL f
 
 For an MCP client, add `/mcp` to the release URL and use the same token. List and read `skill://` resources to get the files for that version. The separate profile OAuth connector can submit `propose_skill` with **Read and publish** access and the appropriate skill role. First call `get_skill_proposal_base` with the local `itemId` to get the latest upstream `version`, `body`, and `files` together. You can omit the profile `id` for this read when only one profile is enabled. Always pass the profile `id` to `propose_skill`. Use that version and preserve unchanged files in the proposal. This does not change the installation: `get_skill` still returns the installed revision. If the owner publishes again before submission, read the new proposal base and review your changes again. Use the CLI to approve changes.
 
-Public releases appear in `/.well-known/agent-skills/index.json` and `/.well-known/skills/index.json`. Both indexes and their downloads work without a token. Making a listing private stops future downloads from Everyplace. It cannot recall copies already downloaded.
+Public releases appear in `/.well-known/agent-skills/index.json` and `/.well-known/skills/index.json`. Both indexes and their downloads work without a token. Removing a listing stops downloads through the public index. It cannot recall copies already downloaded.

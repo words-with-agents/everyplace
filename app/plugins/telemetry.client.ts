@@ -6,7 +6,8 @@ import type { BrowserEvent } from "../../shared/telemetry"
 export default defineNuxtPlugin((app) => {
   // The framed Link view sets no cookie and calls no Everyplace API.
   if (location.pathname === LINK_EMBED_PATH) return
-  if (staticPublicRoute(new URL(location.href)) === "catalog") return
+  const page = staticPublicRoute(new URL(location.href))
+  if (page === "catalog" || page === "shared-skill") return
   const visit = useCookie("everyplace-visit", { maxAge: 1800, sameSite: "lax", secure: location.protocol === "https:" })
   if (!visit.value) visit.value = crypto.randomUUID()
   const router = useRouter()

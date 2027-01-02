@@ -9,9 +9,10 @@ import { folderSkill, publicEntry, publicIndex, publicReleases } from "./skill-c
 import { apikey, user, organization } from "../databases/default/auth.ts"
 import { DESIGN_SHEET } from "../../shared/design-sheet.ts"
 import type { SkillAction, SkillLibrary, SkillDetails, SkillFolder, SkillSummary, SkillUpdates } from "../../shared/skill-releases.ts"
-import { everyplaceItems as items, skillGrants as grants, skillReleases as releases, skillActivity, publicSkills, skillProposals as proposals, everyplaceMachines, everyplaceWorkspaces } from "../databases/default/everyplace.ts"
+import { everyplaceItems as items, skillGrants as grants, skillReleases as releases, skillActivity, skillLinks, publicSkills, skillProposals as proposals, everyplaceMachines, everyplaceWorkspaces } from "../databases/default/everyplace.ts"
 import { type Db, batchQueries, newId, ownWorkspace, ownWorkspaceQuery, parseIfNoneMatch, setSkillTarget, isUniqueViolation } from "./everyplace.ts"
 import { keysInWorkspace, type MachineKeys } from "./machine-keys.ts"
+import { skillLinkToken } from "./skill-links.ts"
 import { sha256 } from "./tokens.ts"
 
 const missing = () => new HTTPError({ status: 404, message: "Skill or release unavailable." })
@@ -281,7 +282,7 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
 
   type Access = Awaited<ReturnType<typeof resolve>>
 
-  async function show(itemId: string, version?: number, privateSession = false): Promise<SkillDetails> {
+  async function show(itemId: string, version?: number, privateSession = false, linkSecret?: string): Promise<SkillDetails> {
     const access = await resolve(itemId)
     const { original, item } = access
     const visible = !personal || access.role === "owner"
@@ -293,6 +294,8 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
     const readVersions = enqueue(true, () => db.select({ version: releases.version, createdAt: releases.createdAt, digest: releases.digest,
       ...(visible && { publisher: releases.publisher }) })
       .from(releases).where(eq(releases.itemId, original.id)).orderBy(desc(releases.version)), [])
+    const readLink = enqueue(access.role === "owner" && !!linkSecret, () => db.select({ id: skillLinks.id, version: skillLinks.version })
+      .from(skillLinks).where(eq(skillLinks.itemId, item.id)), [])
     const readPublic = enqueue(true, () => db.select({ version: publicSkills.version }).from(publicSkills)
       .where(eq(publicSkills.itemId, original.id)), [])
     const readRelease = enqueue(Boolean(original.digest), () => skillReleaseQuery(db, original.id, version ?? item.version), [])
@@ -306,6 +309,7 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
 
     const results = await batchQueries(db, batch)
     const versions = readVersions(results)
+    const [link] = readLink(results)
     const [publicRow] = readPublic(results)
     const foundRelease = readRelease(results)[0]
     const release = original.digest
@@ -335,6 +339,7 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
       ...proposal, byline: formatAuthor(proposal.author, authorship?.agent?.harness ?? authorship?.client),
     }))
     return { ...overview, release, history, grants: recipients, proposals: requests,
+      ...(link && linkSecret && { link: { ...link, token: skillLinkToken(link.id, linkSecret) } }),
       ...("from" in access && { from: access.from, grantId: item.grantId ?? undefined, organizationInstall: access.memberId !== null }) }
   }
 
@@ -637,6 +642,28 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
       }
       case "rollback":
         await restore(access, input.version, input.restore, actionHistory(input, item.id, recordAction))
+        break
+      case "create-link": {
+        if (role !== "owner" || !person.emailVerified) throw forbidden()
+        if (input.version !== original.version) throw stale()
+        await manage(access)
+        const [created] = await writeWithAction(
+          () => db.insert(skillLinks).values({ itemId: item.id, id: crypto.randomUUID(), version: input.version })
+            .onConflictDoNothing({ target: skillLinks.itemId }).returning({ id: skillLinks.id }),
+          input, item.id, recordAction,
+        )
+        if (!created) {
+          const [existing] = await db.select({ version: skillLinks.version }).from(skillLinks).where(eq(skillLinks.itemId, item.id))
+          if (existing?.version !== input.version) throw stale()
+        }
+        break
+      }
+      case "revoke-link":
+        if (role !== "owner") throw forbidden()
+        await writeWithAction(
+          () => db.delete(skillLinks).where(and(eq(skillLinks.itemId, item.id), eq(skillLinks.id, input.linkId))),
+          input, item.id, recordAction,
+        )
         break
       case "visibility": {
         if (role !== "owner") throw forbidden()

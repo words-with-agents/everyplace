@@ -35,6 +35,8 @@ export const SkillActionBody = v.variant("action", [
   v.strictObject({ action: v.literal("update"), itemId, version, following: v.boolean() }),
   v.strictObject({ action: v.literal("review"), itemId, proposalId: id, approve: v.boolean() }),
   v.strictObject({ action: v.literal("rollback"), itemId, version, restore: version }),
+  v.strictObject({ action: v.literal("create-link"), itemId, version }),
+  v.strictObject({ action: v.literal("revoke-link"), itemId, linkId: id }),
   v.strictObject({ action: v.literal("visibility"), itemId, version, public: v.boolean() }),
   v.strictObject({ action: v.literal("token"), itemId: v.optional(itemId) }),
   v.strictObject({ action: v.literal("revoke-token"), tokenId: id }),

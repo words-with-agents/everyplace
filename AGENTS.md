@@ -67,6 +67,7 @@ These hold for D1 and local SQLite alike. The profile's event history follows it
 | --- | --- |
 | Profile event history | in D1, high-volume recording stops at 25 GB per profile, never deleted by age |
 | `webhook_deliveries` | 14 days, payload cleared once a computer reports on it |
+| `skill_links` | one active link per skill until revoked or the skill is deleted |
 | `pairings`, `session` | used or expired rows swept 100 at a time when a new one is created |
 | `verification` | one row per passkey check while connected services are on; it counts for 5 minutes. A session has one at a time, so a new check replaces it. Better Auth deletes all expired rows when somebody comes back from GitHub or Google, or when an assistant trades its code for a token, at most once a minute per Worker instance. With neither, they stay |
 | `services` | one row per service a person connected, at most 50 per person, removed when they disconnect it or their account is deleted |

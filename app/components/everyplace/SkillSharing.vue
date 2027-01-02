@@ -12,6 +12,8 @@ const notice = ref("")
 const { run, pending, error } = useSkillActions(props.workspaceId)
 defineExpose({ pending })
 const detail = shallowRef<SkillDetails>()
+const origin = useRequestURL().origin
+const linkUrl = computed(() => detail.value?.link ? `${origin}/shared-skill#${detail.value.link.token}` : "")
 const selected = computed(() => detail.value?.history.find(row => row.version === detail.value?.release.version))
 const session = computed(() => {
   const thread = selected.value?.agent?.session?.thread
@@ -113,12 +115,32 @@ function submit(body: string, action: "publish" | "propose") {
               <UiButton v-else size="sm" variant="ghost" label="Revoke" @click="confirm = grant.id" />
             </div>
           </div>
+          <section v-if="detail.link || detail.publicVersion !== detail.latest" class="space-y-2 border-t border-default pt-4">
+            <h3 class="flex items-center gap-2 font-medium">
+              <UiIcon name="i-lucide-link" />
+              Share by link · v{{ detail.link?.version ?? detail.latest }}
+            </h3>
+            <p class="text-xs text-muted">Anyone with the link can read and download all files in this version without signing in. Later edits stay separate.</p>
+            <template v-if="detail.link">
+              <div v-if="confirm === 'revoke-link'" class="space-y-2">
+                <p>Stop everyone from using this link?</p>
+                <UiButton label="Cancel" variant="ghost" @click="confirm = ''" />
+                <UiButton label="Revoke link" color="error" :loading="pending === 'revoke-link'" @click="change({ action: 'revoke-link', itemId, linkId: detail.link.id }, 'Link revoked')" />
+              </div>
+              <div v-else class="flex flex-wrap items-center gap-2">
+                <a :href="linkUrl" class="min-w-32 flex-1 truncate text-sm underline underline-offset-2" target="_blank" rel="noreferrer">{{ linkUrl }}</a>
+                <UiCopyButton :value="linkUrl" label="Copy link" variant="outline" />
+                <UiButton label="Revoke" size="sm" variant="ghost" @click="confirm = 'revoke-link'" />
+              </div>
+            </template>
+            <UiButton v-else label="Create link" variant="outline" :loading="pending === 'create-link'" @click="change({ action: 'create-link', itemId, version: detail.latest }, 'Link created')" />
+          </section>
           <section class="space-y-2 border-t border-default pt-4">
             <p class="flex items-center gap-2 font-medium">
               <UiIcon :name="detail.public ? 'i-lucide-globe' : 'i-lucide-lock'" />
-              {{ detail.public ? `Public · v${detail.publicVersion}` : "Private" }}
+              {{ detail.public ? `Public · v${detail.publicVersion}` : "Not listed in the public index" }}
             </p>
-            <p class="text-xs text-muted">Anyone can download all files of a public version. New versions stay private until you make them public.</p>
+            <p class="text-xs text-muted">Anyone can find and download a public version without a link.</p>
             <div v-if="confirm === 'public'" class="space-y-2">
               <p>List these files in the public skill index?</p>
               <ul class="font-mono text-xs"><li v-for="[path] in skillFiles(detail.release)" :key="path">{{ path }}</li></ul>
@@ -127,7 +149,7 @@ function submit(body: string, action: "publish" | "propose") {
             </div>
             <div v-else class="flex flex-wrap gap-2">
               <UiButton v-if="detail.publicVersion !== detail.latest" variant="outline" :label="`Make v${detail.latest} public`" @click="confirm = 'public'" />
-              <UiButton v-if="detail.public" variant="outline" label="Make private" @click="change({ action: 'visibility', itemId, public: false, version: detail.latest }, 'Removed from the public index')" />
+              <UiButton v-if="detail.public" variant="outline" label="Remove public listing" @click="change({ action: 'visibility', itemId, public: false, version: detail.latest }, 'Removed from the public index')" />
             </div>
           </section>
         </template>
