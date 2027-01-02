@@ -88,6 +88,7 @@ function validEndpoint(endpoint) {
 }
 
 const isD1 = target => target.name === "d1_studio" && target.server.httpOrigin === "https://mcp.cloudflare.com"
+const uncheckedD1ContainsSecret = (name, result) => name === "d1_studio" && containsSecret(JSON.stringify(result))
 
 function d1Document(target, input, document) {
   if (!isD1(target) || typeof input.account_id !== "string" || !/^[a-f0-9]{32}$/i.test(input.account_id)
@@ -146,7 +147,7 @@ function toolResult(target, input, content, structuredContent) {
     return { result: { content: [{ type: "text", text }], structuredContent: d1 }, screened: true, structuredJson: d1Json }
   }
   // An answer from another origin, for another account or in another shape, misses the column check above, so an account id still stops it.
-  if (target.name === "d1_studio" && containsSecret(JSON.stringify({ content, structuredContent }))) return null
+  if (uncheckedD1ContainsSecret(target.name, { content, structuredContent })) return null
   const dropBody = target.name === "read_drop" && isRecord(structuredContent) && typeof structuredContent.content === "string" && containsCredential(structuredContent.content)
   if (dropBody || (["read_drop", "list_drops", "publish", "reply"].includes(target.name) && isRecord(structuredContent) && Object.hasOwn(structuredContent, "watch"))) {
     // Drop duplicates watch credentials in the text representation. Rebuild it from the document.
@@ -624,7 +625,7 @@ function serviceReply(name, args, answer, origin) {
       || (structuredContent !== undefined && !isRecord(structuredContent))) throw new UnreadableAnswer()
     // Online replies identify no provider. A tool name alone cannot identify Drop.
     const result = { content, structuredContent }
-    if (resultContainsSecret(result)) return failure("Everyplace withheld a potentially sensitive reply. The outcome is unknown. Check the service before trying again.")
+    if (uncheckedD1ContainsSecret(args.tool, result) || resultContainsSecret(result)) return failure("Everyplace withheld a potentially sensitive reply. The outcome is unknown. Check the service before trying again.")
     return { result: { ...result, ...(answer.status === "failed" && { isError: true }) } }
   }
   if (name === "read_service") {

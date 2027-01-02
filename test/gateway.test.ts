@@ -2390,6 +2390,9 @@ test("a computer with no connections of its own reads online services", async t 
   assert.deepEqual(asked, [{ tool: "search_services", input: { query: "notes" } }])
 
   const read = (result: object, tool = "find_notes", status = "done") => ask("read_service", { service: "sv_1", tool }, () => Response.json({ status, result }))
+  const accountResult = { content: [{ type: "text", text: "Database" }], structuredContent: { database: { accountId: "a".repeat(32) } } }
+  assert.deepEqual(await read(accountResult), accountResult)
+  assert.equal((await read(accountResult, "d1_studio")).isError, true)
   assert.deepEqual(await read({ content: [{ type: "text", text: "Milk" }] }), { content: [{ type: "text", text: "Milk" }] })
   assert.equal((await read({ content: [{ type: "text", text: "Not found" }], isError: "api_key=abcdefgh12345678" }, "find_notes", "failed")).isError, true)
   const withheld = await read({ content: [{ type: "text", text: "api_key=abcdefgh12345678" }] })
