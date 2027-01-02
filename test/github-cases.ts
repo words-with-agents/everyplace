@@ -9,7 +9,7 @@ import { rankEntries } from "../shared/command-palette.ts"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
-import { checkPublishPaths, serveGithub } from "../cli/src/github.mjs"
+import { checkPublishPaths, serveGithub as serve } from "../cli/src/github.mjs"
 
 // @ts-expect-error plain JavaScript package
 import { rejection } from "../cli/src/rejection.mjs"
@@ -27,6 +27,12 @@ const treeBody = (sha: string, tree: unknown[]) => ({ sha, url: gitUrl("trees", 
 const entry = (path: string, sha: string, mode = "100644", type = "blob") => ({ path, sha, mode, type })
 const blobBody = (sha: string, content: string | Buffer, extra: Record<string, unknown> = {}) => ({
   sha, url: gitUrl("blobs", sha), size: Buffer.from(content).length, encoding: "base64", content: Buffer.from(content).toString("base64"), ...extra,
+})
+
+type Run = (args: string[], token?: string) => Promise<string>
+// The gh token stays the same unless a test answers "auth token" itself.
+const serveGithub = ({ run, ...options }: { run: Run, [option: string]: unknown }) => serve({
+  ...options, run: async (args: string[], token?: string) => (args[0] === "auth" ? "token-octo\n" : run(args, token)),
 })
 
 function fakeGh(user = "Octo", bodies: Record<string, unknown> = {}) {
@@ -217,6 +223,94 @@ test("a read can name any repository passed as --repo, and none besides", async 
   assert.deepEqual(calls.map(args => args.at(-1)).sort(), ["repos/acme/gadgets", "repos/acme/widgets", "user", "user"])
 })
 
+test("owner/* reads any repository of that owner, without regard to case, and no other owner", async () => {
+  const gadgets = { ...repoBody, full_name: "acme/gadgets" }
+  const named = (...names: unknown[]) => names.map((repo, id) => call(id, "github_repo", { repo }))
+  const options = { repo: ["beta/tools", "acme/*"], bodies: { "repos/acme/gadgets": gadgets, "repos/acme/Gadgets": gadgets, "repos/beta/tools": { ...repoBody, full_name: "beta/tools" } } }
+  const good = await session([...named("acme/gadgets", "ACME/Gadgets", "Beta/Tools"), call(3, "github_repo")], options)
+  assert.deepEqual(good.replies.sort((a, b) => a.id - b.id).map(reply => payload(reply).fullName), ["acme/gadgets", "acme/gadgets", "beta/tools", "beta/tools"])
+  const bad = await session(named(
+    "other/gadgets", "beta/secret", "acme", "acme/", "/gadgets", "acme/..", "acme/.", "acme/*", "../acme/gadgets", "acme/../other/gadgets", "acme/gadgets/pulls", "acme/gadgets?x=1",
+    "acme/gadgets#x", "acme/%2e%2e", "acme/a b", "acme/gadgets\n", "acme\\gadgets", " acme/gadgets", "https://github.com/acme/gadgets", `acme/${"a".repeat(101)}`, "", null, 1, ["acme/gadgets"],
+  ), options)
+  assert.ok(bad.replies.every(reply => reply.error.code === -32602))
+  assert.equal(bad.calls.length, 0)
+})
+
+test("with owner/* the repo argument is a pattern that names the choices, and required without an exact repository", async () => {
+  const list = async (repo: string[], files?: string[]) => (await session([rpc(1, "tools/list")], { repo, files })).replies[0].result.tools
+  const [identity, ...tools] = await list(["acme/*", "beta/tools"], ["README.md"])
+  const file = tools.pop()
+  assert.deepEqual([identity.inputSchema.properties, Object.keys(file.inputSchema.properties)], [{}, ["path"]])
+  assert.match(file.description, /beta\/tools/)
+  for (const { inputSchema: { properties: { repo }, required = [] } } of tools) {
+    assert.equal(repo.enum, undefined)
+    assert.match("acme/gadgets", new RegExp(repo.pattern, "u"))
+    assert.equal(repo.description, "One of acme/*, beta/tools, where * is any name. Defaults to beta/tools.")
+    assert.ok(!required.includes("repo"))
+  }
+  const [alone, ...needed] = await list(["acme/*"])
+  assert.equal(alone.inputSchema.required, undefined)
+  for (const { inputSchema } of needed) assert.equal(inputSchema.required[0], "repo")
+  const { replies, calls } = await session([call(1, "github_repo"), call(2, "github_identity")], { repo: "acme/*" })
+  assert.equal(replies.find(reply => reply.id === 1).error.message, "Pass repo.")
+  assert.equal(payload(replies.find(reply => reply.id === 2)).matches, true)
+  assert.equal(calls.length, 1)
+})
+
+test("a repository that moved to another owner is not read through the redirect, even when a page is empty", async () => {
+  const names = ["github_repo", "github_last_commit", "github_open_pulls", "github_runs", "github_run_jobs"]
+  for (const repo of ["acme/widgets", "acme/*"]) {
+    for (const full_name of ["other/widgets", "acme/renamed"]) {
+      const bodies = {
+        "repos/acme/widgets": { ...repoBody, full_name }, "repos/acme/widgets/commits?per_page=1": [{ ...commitBody[0], html_url: `https://github.com/${full_name}/commit/aaa` }],
+        "repos/acme/widgets/pulls?state=open&per_page=20&page=1": [], "repos/acme/widgets/actions/runs?per_page=50&page=1": { total_count: 77, workflow_runs: [] },
+        "repos/acme/widgets/actions/runs/5/jobs?per_page=30&page=1": { total_count: 77, jobs: [] },
+      }
+      const { replies, text } = await session(names.map((name, id) => call(id, name, { repo: "acme/widgets", ...(name === "github_run_jobs" && { run: 5 }) })), { repo, bodies })
+      assert.equal(replies.length, names.length)
+      for (const { result } of replies) assert.deepEqual(result, { isError: true, content: [{ type: "text", text: "The repository has moved. Check the configured owner and name." }] })
+      assert.ok(!text.includes(full_name) && !text.includes("77"))
+    }
+  }
+})
+
+test("references from any repository of an allowed owner are told, and others only counted", async () => {
+  const from = (repo: string) => ({ event: "cross-referenced", source: { issue: { repository_url: `https://api.github.com/repos/${repo}`, number: 9, title: "Fix", state: "open" } } })
+  const path = "repos/acme/widgets/issues/8"
+  const { replies } = await session([call(1, "github_issue", { number: 8, repo: "acme/widgets" })], { repo: "acme/*", bodies: {
+    [path]: { repository_url: "https://api.github.com/repos/acme/widgets", labels: [], number: 8 }, [`${path}/timeline?per_page=30&page=1`]: [from("acme/gadgets"), from("other/gadgets")],
+  } })
+  const { timeline, hiddenReferences } = payload(replies[0])
+  assert.deepEqual([timeline.map((item: { repo: string }) => item.repo), hiddenReferences], [["acme/gadgets"], 1])
+})
+
+test("every read runs with the token GitHub confirmed, even if the gh account changes in between", async () => {
+  let signedIn = "octo"
+  const reads: (string | undefined)[] = []
+  const run = async (args: string[], token?: string) => {
+    if (args[0] === "auth") return `token-${signedIn}\n`
+    if (args.at(-1) === "user") {
+      const login = token?.replace("token-", "") ?? signedIn
+      signedIn = "intruder"
+      return JSON.stringify({ login })
+    }
+    reads.push(token)
+    return JSON.stringify(repoBody)
+  }
+  const input = new PassThrough()
+  const output = new PassThrough()
+  const done = serve({ login: "octo", repo: "acme/widgets", input, output, run })
+  input.write(JSON.stringify(call(1, "github_repo")) + "\n")
+  await new Promise(resolve => setTimeout(resolve, 20))
+  input.end(JSON.stringify(call(2, "github_repo")) + "\n")
+  await done
+  const [first, second] = output.read().toString().trim().split("\n").map((line: string) => JSON.parse(line))
+  assert.equal(payload(first).fullName, "acme/widgets")
+  assert.match(second.result.content[0].text, /not the expected/)
+  assert.deepEqual(reads, ["token-octo"])
+})
+
 test("a missing permission and a missing item are named, without GitHub's own text", async () => {
   for (const [status, reason] of [[403, /GitHub refused this read .*403.*lacks a permission/], [404, /^404: .*cannot see it/]] as const) {
     const input = new PassThrough()
@@ -289,7 +383,8 @@ test("everyplace github accepts one valid login and only owner/name repos", asyn
     ["github", "--login", "octo", "--repo", "../etc"], ["github", "--login=-bad", "--repo", "acme/widgets"],
     ["github", "--login", "octo", "--repo", "acme/widgets", "--server", "https://x"],
     ["github", "--login", "octo", "--repo", "acme/widgets", "extra"],
-    ["github", "--login", "octo", "--repo", "acme/widgets", "--repo", "acme/*"],
+    ...["acme/w*", "*/*", "*/widgets", "acme/*/widgets", "acme/**", "../*", "*"].map(repo => ["github", "--login", "octo", "--repo", "acme/widgets", "--repo", repo]),
+    ["github", "--repo", "acme/*"], ["github", "--login", "octo", "--repo", "acme/*", "--file", "README.md"],
     ["github", "--login", "octo", "--repo", "acme/widgets", "--peer", "other"],
   ]
   for (const argv of bad) await assert.rejects(main(argv, { input: none, output }), /everyplace github --login/)
@@ -299,7 +394,7 @@ test("the everyplace binary serves the tools through the gh on PATH, without she
   const dir = mkdtempSync(join(tmpdir(), "everyplace-gh-"))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const log = join(dir, "calls.log")
-  writeFileSync(join(dir, "gh"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\ncase "$*" in\n  *" user") echo '{"login":"octo"}';;\n  *) echo '${JSON.stringify(repoBody)}';;\nesac\n`)
+  writeFileSync(join(dir, "gh"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\ncase "$*" in\n  "auth token"*) echo token-octo;;\n  *" user") echo '{"login":"octo"}';;\n  *) echo '${JSON.stringify(repoBody)}';;\nesac\n`)
   chmodSync(join(dir, "gh"), 0o755)
   const child = spawn(process.execPath, [new URL("../cli/bin/everyplace.mjs", import.meta.url).pathname, "github", "--login", "Octo", "--repo", "acme/widgets"], { env: { PATH: `${dir}:/usr/bin:/bin`, HOME: dir, GH_HOST: "evil.example" } })
   let out = ""
@@ -312,7 +407,7 @@ test("the everyplace binary serves the tools through the gh on PATH, without she
   assert.equal(err, "")
   assert.equal(JSON.parse(out).result.isError, undefined)
   assert.equal(JSON.parse(JSON.parse(out).result.content[0].text).fullName, "acme/widgets")
-  assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), ["api --hostname github.com --method GET user", "api --hostname github.com --method GET repos/acme/widgets"])
+  assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), ["auth token --hostname github.com", "api --hostname github.com --method GET user", "api --hostname github.com --method GET repos/acme/widgets"])
 })
 
 const selected = ["README.md", "docs/guide.md"]
@@ -323,7 +418,7 @@ test("without --file the file tool does not exist and behaviour is unchanged", a
   assert.ok(!replies[0].result.tools.some((tool: { name: string }) => tool.name === "github_read_file"))
   assert.equal(replies[1].error.code, -32602)
   assert.equal(calls.length, 0)
-  await assert.rejects(serveGithub({ login: "octo", repo: "acme/widgets", files: ["../x"], input: new PassThrough().end(), output: new PassThrough() }), /everyplace github/)
+  await assert.rejects(serve({ login: "octo", repo: "acme/widgets", files: ["../x"], input: new PassThrough().end(), output: new PassThrough() }), /everyplace github/)
 })
 
 test("--file exposes github_read_file with an enum of exactly those paths", async () => {
@@ -377,8 +472,8 @@ test("only exact regular files are eligible for a blob read", async () => {
   const { replies, calls } = await session(files.map((path, index) => readFile(index + 1, path)), { files, bodies })
   assert.deepEqual(replies.map((reply) => reply.result.isError), files.map(() => true))
   assert.deepEqual(
-    calls.map((args) => args.at(-1)).sort(),
-    files.flatMap((_, index) => index === 0 ? ["user", "repos/acme/widgets/commits?per_page=1", treePath] : ["user", "repos/acme/widgets/commits?per_page=1"]).sort(),
+    calls.map((args) => args.at(-1)).filter(path => path !== "user").sort(),
+    [...files.map(() => "repos/acme/widgets/commits?per_page=1"), treePath],
   )
 })
 
@@ -445,6 +540,7 @@ test("cached Git trees and blobs skip repeat fetches but still verify identity a
   let currentTree = rootTree
   const calls: string[][] = []
   const run = async (args: string[]) => {
+    if (args[0] === "auth") return `token-${currentUser}\n`
     calls.push(args)
     const path = args.at(-1)!
     if (path === "user") return JSON.stringify({ login: currentUser })
@@ -477,7 +573,7 @@ test("cached Git trees and blobs skip repeat fetches but still verify identity a
     }
     output.on("data", onData)
   })
-  const done = serveGithub({ login: "octo", repo: "acme/widgets", files: ["docs/a.md", "docs/b.md", "README.md"], input, output, run })
+  const done = serve({ login: "octo", repo: "acme/widgets", files: ["docs/a.md", "docs/b.md", "README.md"], input, output, run })
 
   const ask = async (id: number, path: string) => {
     const pending = waitReply()
@@ -507,10 +603,10 @@ test("cached Git trees and blobs skip repeat fetches but still verify identity a
   await done
   assert.deepEqual(calls.map(args => args.at(-1)), [
     "user", "repos/acme/widgets/commits?per_page=1", treePath, docsPath, blob1,
-    "user", "repos/acme/widgets/commits?per_page=1", blob2,
-    "user", "repos/acme/widgets/commits?per_page=1",
+    "repos/acme/widgets/commits?per_page=1", blob2,
+    "repos/acme/widgets/commits?per_page=1",
     "user",
-    "user", "repos/acme/widgets/commits?per_page=1", nextTreePath, blob3,
+    "repos/acme/widgets/commits?per_page=1", nextTreePath, blob3,
   ])
 })
 
@@ -541,7 +637,7 @@ test("open PRs use the pinned base repo even for forks and return only summaries
   const byId = [...replies].sort((a, b) => a.id - b.id)
   assert.deepEqual(payload(byId[0]), [{ number: 42, title: "Test change", state: "open", draft: true, url: "https://github.com/acme/widgets/pull/42" }])
   assert.deepEqual(payload(byId[1]), [])
-  assert.deepEqual(calls.map(args => args.at(-1)).sort(), [listPath + 1, listPath + 2, "user", "user"])
+  assert.deepEqual(calls.map(args => args.at(-1)).sort(), ["repos/acme/widgets", listPath + 1, listPath + 2, "user", "user"])
   assert.ok(!text.includes(SECRET) && !text.includes("fork/widgets"))
 })
 
@@ -748,7 +844,7 @@ test("title search rejects a mismatched account, unsafe phrases and extra fields
   assert.equal(calls.length, 0)
 })
 
-test("serveGithub runs up to 4 read-only tool calls concurrently and verifies identity on every call", async () => {
+test("serveGithub runs up to 4 read-only tool calls concurrently and asks GitHub for the account once per token", async () => {
   let inFlight = 0
   let maxInFlight = 0
   let userChecks = 0
@@ -787,7 +883,7 @@ test("serveGithub runs up to 4 read-only tool calls concurrently and verifies id
   await done
   const replies = text.split("\n").filter(Boolean).map(line => JSON.parse(line))
   assert.equal(replies.length, 6)
-  assert.equal(userChecks, 6)
+  assert.ok(userChecks >= 1 && userChecks <= 4, "only the first calls, which start together, can ask")
   assert.deepEqual(replies.map(r => r.id).sort((a, b) => a - b), [1, 2, 3, 4, 5, 6])
 })
 
@@ -841,7 +937,7 @@ test("concurrent cold github_read_file calls deduplicate gitObject tree fetches 
   assert.equal(replies[0].result.isError, true)
   assert.equal(replies[1].result.isError, true)
   assert.deepEqual(replies.slice(2).map(r => payload(r).content), ["a", "b", "c", "d"])
-  assert.equal(counts.get("user"), 6)
+  assert.ok(counts.get("user")! <= 2)
   assert.equal(counts.get(treePath), 2, "1 failed cold wave + 1 deduplicated retry wave")
   assert.equal(counts.get(docsPath), 1, "4 concurrent reads share 1 docsTree fetch")
 })
