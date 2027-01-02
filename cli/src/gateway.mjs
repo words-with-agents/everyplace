@@ -593,7 +593,7 @@ function serviceContentBlock(block) {
 // What an online service answered goes through the same checks as what a local connection answers.
 function serviceReply(name, tool, answer) {
   if (!isRecord(answer)) throw new UnreadableAnswer()
-  if (["done", "failed"].includes(answer.status)) {
+  if (name === "read_service" && ["done", "failed"].includes(answer.status)) {
     if (!isRecord(answer.result)) throw new UnreadableAnswer()
     const { content, structuredContent, isError } = answer.result
     if (answer.status === "done" && isError !== undefined && isError !== false) throw new UnreadableAnswer()
@@ -603,10 +603,16 @@ function serviceReply(name, tool, answer) {
     if (!read || (!read.screened && resultContainsSecret(read.result))) return failure("Everyplace withheld a potentially sensitive reply. The outcome is unknown. Check the service before trying again.")
     return { result: { ...read.result, ...(answer.status === "failed" && { isError: true }) } }
   }
-  if (name === "read_service" && answer.status !== "needs_person") throw new UnreadableAnswer()
+  if (name === "read_service") {
+    if (answer.status !== "needs_person" || typeof answer.message !== "string" || !answer.message.trim()
+      || typeof answer.url !== "string" || !/^https?:$/.test(URL.parse(answer.url)?.protocol)) throw new UnreadableAnswer()
+  }
+  else if (!Array.isArray(answer.services) || !answer.services.every(service => isRecord(service) && Array.isArray(service.tools))) {
+    throw new UnreadableAnswer()
+  }
   // The words of one tool or the name of an account can look like a secret. The rest is still of use.
   const safe = value => !valueContainsSecret(JSON.stringify(value ?? ""))
-  const shown = answer.services
+  const shown = name === "search_services"
     ? { ...answer, services: answer.services.map(({ account, tools, ...service }) => ({ ...service, ...(safe(account) && { account }), tools: tools.filter(safe) })) }
     : answer
   return safe(shown) ? json(shown) : sensitive
