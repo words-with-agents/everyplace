@@ -492,6 +492,7 @@ export function codexFailure(error, subject, stopped = false, read) {
   const after = stopped ? " Nothing after it ran." : ""
   switch (error?.code) {
     case "CODEX_TIMEOUT":
+    case "LOCAL_TIMEOUT":
       // A long script is not a slow server, so the advice is fewer reads and not a connection check.
       if (read && cutShort(read.ms)) {
         const done = read.before ? ` The ${read.before} read${read.before === 1 ? "" : "s"} before it finished.` : ""
@@ -1176,6 +1177,7 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
       const wait = calls
         ? { ...waitTarget(aliases), fresh }
         : { ...waitTarget(aliases), search: true, broad: !exact, publicOnly: Boolean(prepared) }
+      const deadline = performance.now() + REQUEST_TIMEOUT_MS
       let subject = name === "execute" ? "Listing the connections" : `The ${name} request`
       let stopped = false
       let reading
@@ -1258,7 +1260,7 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
             steps.push(planned(target))
             reading = { step: steps.at(-1), before: position - 1 }
             return readOne(invoke, target, input, reading.step, subject)
-          }, runMs === undefined ? undefined : { runMs })
+          }, { runMs, deadline })
           if (run.reply) {
             if (run.reply.result?.isError) invalidateSearch()
             return run.reply
@@ -1282,7 +1284,12 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
         if (remote.length === paths.length) return await session.use(handle, wait)
         const withLocal = (servers, invoke, publicSearch, invalidateStatus) => handle(servers, (server, name, input) => {
           const item = local.find(item => item.server === server)
-          return item ? item.invoke(name, input) : invoke(server, name, input)
+          if (!item) return invoke(server, name, input)
+          if (writing) return item.invoke(name, input)
+          const signal = AbortSignal.timeout(Math.max(0, Math.ceil(deadline - performance.now())))
+          return item.invoke(name, input, signal).catch(error => {
+            throw signal.aborted ? Object.assign(new Error("Local read timed out"), { code: "LOCAL_TIMEOUT" }) : error
+          })
         }, publicSearch, invalidateStatus)
         if (!remote.length) return await withLocal([])
         return await session.use(withLocal, wait)
