@@ -326,6 +326,14 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
   }
   const isInstruction = rel => /^instructions\/[^/\\]+$/.test(rel) || rel === "project/AGENTS.md" || rel === "project/CLAUDE.md"
   const recovering = manifest.pendingInstructions
+  // Unmatched pending attachments need inspection, but their contents aren't ours.
+  // Keep one name per interrupted skill until it refreshes or leaves the profile.
+  const interruptedSkills = new Set(manifest.interruptedSkills ?? [])
+  const stillInterrupted = []
+  for (const rel of Object.keys(recovering ?? {})) {
+    const [, name, ...parts] = rel.split("/")
+    if (rel.startsWith("skills/") && parts.join("/") !== "SKILL.md") interruptedSkills.add(name)
+  }
   const previousFiles = recovering ? { ...manifest.files } : manifest.files
   const oldModes = recovering ? { ...manifest.modes } : (manifest.modes ?? {})
   const unflushed = new Set()
@@ -355,7 +363,7 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
   let savedManifest = rawManifest
   const checkpointLinks = { ...manifest.links }
   const saveCheckpoint = () => {
-    savedManifest = JSON.stringify({ ...manifest, files: previousFiles, modes: oldModes, links: checkpointLinks, global: checkpoint, globalPending, pendingInstructions, pendingModes: Object.keys(pendingModes).length ? pendingModes : undefined }, null, 2) + "\n"
+    savedManifest = JSON.stringify({ ...manifest, interruptedSkills: interruptedSkills.size ? [...interruptedSkills] : undefined, files: previousFiles, modes: oldModes, links: checkpointLinks, global: checkpoint, globalPending, pendingInstructions, pendingModes: Object.keys(pendingModes).length ? pendingModes : undefined }, null, 2) + "\n"
     writeDurableFile(manifestPath, savedManifest)
   }
   const storeWrites = []
@@ -383,12 +391,6 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
       report.written.push(path)
     })
   }
-  // Unmatched pending attachments need inspection, but their contents aren't ours.
-  const interruptedSkills = new Set()
-  for (const rel of Object.keys(recovering ?? {})) {
-    const [, name, ...parts] = rel.split("/")
-    if (rel.startsWith("skills/") && parts.join("/") !== "SKILL.md") interruptedSkills.add(name)
-  }
   const oldSkillFiles = new Map()
   for (const rel of Object.keys(previousFiles)) {
     if (!rel.startsWith("skills/")) continue
@@ -403,6 +405,7 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
     list.push(rel)
   }
   const preserveSkill = (name, previous) => {
+    if (interruptedSkills.has(name)) stillInterrupted.push(name)
     for (const rel of previous) {
       nextFiles[rel] = previousFiles[rel]
       if (oldModes[rel] !== undefined) nextModes[rel] = oldModes[rel]
@@ -593,7 +596,7 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
     if (files.has(rel)) continue
     if (rel.startsWith("skills/") && managedSkills.has(rel.split("/")[1])) continue
     const path = join(store, rel)
-    if (!regularFile(store, rel, storeDirs)) {
+    if (!regularFile(store, rel)) {
       if (lexists(path)) report.kept.push(path)
       continue
     }
@@ -855,6 +858,7 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
     && manifest.global !== undefined
     && manifest.globalPending === undefined
     && manifest.pendingInstructions === undefined
+    && manifest.interruptedSkills === undefined
     && savedManifest === rawManifest
     && sameFlatRecord(nextFiles, manifest.files)
     && sameFlatRecord(nextModes, manifest.modes)
@@ -862,7 +866,7 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
     && (pendingSidecars.length === 0 && manifest.pendingSidecars.length === 0)
     && sameFlatRecord(nextGlobal, manifest.global)
   if (!canSkipManifestSerialize) {
-    const nextManifest = JSON.stringify({ skillsOnly, files: nextFiles, links: nextLinks, modes: nextModes, sidecarRequirements: nextRequirements, pendingSidecars, global: nextGlobal, globalPending: Object.keys(remaining).length ? remaining : undefined }, null, 2) + "\n"
+    const nextManifest = JSON.stringify({ skillsOnly, interruptedSkills: stillInterrupted.length ? stillInterrupted : undefined, files: nextFiles, links: nextLinks, modes: nextModes, sidecarRequirements: nextRequirements, pendingSidecars, global: nextGlobal, globalPending: Object.keys(remaining).length ? remaining : undefined }, null, 2) + "\n"
     if (nextManifest !== savedManifest) writeDurableFile(manifestPath, nextManifest)
   }
   // Unpair needs both the old targets and the manifest even if a swap is interrupted.
@@ -890,7 +894,7 @@ export function checkInstallation(store) {
       const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false })
       if (stat?.isFile() && stat.size > 16n * 1024n * 1024n) return null
       const mode = modes?.[rel]
-      if (!stat?.isFile() || (mode !== undefined && (Number(stat.mode) & 0o7777) !== mode)) {
+      if (!stat?.isFile() || modeChanged(stat, mode)) {
         changed++
         continue
       }

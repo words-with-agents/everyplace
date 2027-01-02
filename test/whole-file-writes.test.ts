@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
 import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
-import { apply } from "../cli/src/apply.mjs"
+import { apply, checkInstallation } from "../cli/src/apply.mjs"
 // @ts-expect-error plain JavaScript package
 import { createFile, unfinishedWrites } from "../cli/src/files.mjs"
 // @ts-expect-error plain JavaScript package
@@ -363,6 +363,7 @@ test("an interrupted install recovers when the filesystem does not track POSIX m
   try { assert.throws(() => sync(2), /interrupted install/) } finally { restore() }
 
   assert.deepEqual(sync(3).kept, [])
+  assert.equal(checkInstallation(store), 0)
   assert.equal(readFileSync(attachment, "utf8"), "Reference 3")
   assert.equal(JSON.parse(readFileSync(connection, "utf8"))[0].url, "https://test.invalid/3")
 })
@@ -520,10 +521,27 @@ test("an interrupted first install keeps edited skills whole and removes abandon
     ] }), /interrupted install/)
   } finally { restore() }
   writeFileSync(join(skill, "guide.md"), "My edit")
-  const report = apply({ home, store, items: [{ kind: "skill", name: "backup", body: "Version 2" }] })
-  assert.ok(report.kept.includes(join(skill, "guide.md")))
+  const retry = () => apply({ home, store, items: [{ kind: "skill", name: "backup", body: "Version 2" }] })
+  assert.ok(retry().kept.includes(join(skill, "guide.md")))
+  assert.ok(retry().kept.includes(join(skill, "guide.md")))
   assert.match(readFileSync(join(skill, "SKILL.md"), "utf8"), /Version 1/)
   const obsolete = links.filter(link => basename(link) === "obsolete")
   assert.ok(obsolete.length)
   for (const link of obsolete) assert.equal(fs.lstatSync(link, { throwIfNoEntry: false }), undefined)
+})
+
+test("cleanup skips a scripts folder replaced by a link during the checkpoint", (t) => {
+  const home = folder(t)
+  const store = join(home, "workspace")
+  const scripts = join(store, "scripts")
+  const outside = join(home, "outside")
+  const script = (name: string, body: string) => ({ kind: "script", name, body })
+  apply({ home, store, items: [script("one", "Old"), script("two", "Keep")] })
+  const restore = watchDisk(t, ({ call, path }) => {
+    if (call !== "rename" || path !== join(store, ".everyplace-manifest.json") || existsSync(outside)) return
+    fs.renameSync(scripts, outside)
+    fs.symlinkSync(outside, scripts, "dir")
+  })
+  try { apply({ home, store, items: [script("one", "New")] }) } finally { restore() }
+  assert.equal(readFileSync(join(outside, "two"), "utf8"), "Keep")
 })
