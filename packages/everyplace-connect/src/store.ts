@@ -29,6 +29,8 @@ export interface Notice extends NewNotice {
   takenBy?: string | null
   /** One identifier per current claim, replaced on retry and cleared on release. */
   claimId?: string | null
+  /** One predecessor per live claim, replaced on retry and cleared on release. */
+  previousHolder?: string
   /** Listeners that answered `elsewhere`. */
   declined: string[]
 }
@@ -47,6 +49,8 @@ export type NoticePatch = Partial<Pick<Notice, "status" | "via" | "session" | "a
   /** Restore the prior claim unless it declined. In that case release it as
    * untaken and check for superseding answers atomically at this time. */
   restoreAt?: number
+  /** The restored claim’s immediate predecessor, if any. */
+  restorePrevious?: string
 }
 
 /** A filter every field of which must hold. Absent fields don't filter. */
@@ -168,8 +172,6 @@ function applyPatch(notice: Notice, patch: NoticePatch): void {
 
 /** Keeps everything in this process. For tests and as the reference for a database-backed store. */
 export function memoryStore(): ConnectStore {
-  // One previous holder per live claim, replaced on retry and cleared on release.
-  const previous = new WeakMap<Notice, string>()
   const notices: Notice[] = []
   const byId = new Map<string, Notice[]>()
   const byOwner = new Map<string, Notice[]>()
@@ -262,7 +264,7 @@ export function memoryStore(): ConnectStore {
       const changed: Notice[] = []
       for (const notice of of(owner, match)) {
         const prevStatus = notice.status
-        const prior = previous.get(notice)
+        const prior = notice.previousHolder
         let change = patch
         if (patch.declineBy !== undefined) {
           if (notice.takenBy !== patch.declineBy) {
@@ -273,16 +275,16 @@ export function memoryStore(): ConnectStore {
             takenAt: null, takenBy: null, claimId: null,
             declined: [...notice.declined, patch.declineBy], cancelSupersededAt: patch.cancelSupersededAt,
           }
-        } else if (patch.restoreAt !== undefined && prior !== undefined && prior === patch.takenBy && notice.declined.includes(prior)) {
+        } else if (patch.restoreAt !== undefined && patch.takenBy != null && notice.declined.includes(patch.takenBy)) {
           change = {
             takenAt: null, takenBy: null, claimId: null,
             cancelSupersededAt: patch.restoreAt,
           }
         }
         if (change.takenBy !== undefined) {
-          if (change.takenBy && notice.takenBy && change.restoreAt === undefined) {
-            previous.set(notice, notice.takenBy)
-          } else previous.delete(notice)
+          const holder = change.restoreAt === undefined ? notice.takenBy : change.restorePrevious
+          if (change.takenBy && holder) notice.previousHolder = holder
+          else delete notice.previousHolder
         }
         changed.push(notice)
         applyPatch(notice, change)

@@ -177,8 +177,7 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
     const claimId = randomId()
     const taken = await store.update(owner, { ...due, ids, notDeclinedBy: listener }, { takenAt: now, takenBy: listener, claimId })
     if (signal.aborted && taken.length) {
-      // An intervening elsewhere appends a decline and clears takenAt. Compare
-      // against the declines returned atomically with the claim.
+      // The store checks for intervening declines atomically when restoring a claim.
       const previous = new Map(page.map((notice) => [notice.id, notice]))
       // Notices claimed together can restore the same holder and timestamp in one write.
       const batches = new Map<string, { ids: string[], patch: NoticePatch }>()
@@ -187,8 +186,8 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
       batches.set(JSON.stringify(first), { ids: [], patch: first })
       for (const notice of taken) {
         const prior = previous.get(notice.id)
-        const patch = prior && prior.takenAt != null && prior.takenAt > RELEASED_FIRST && !(prior.takenBy && notice.declined.includes(prior.takenBy))
-          ? { takenAt: prior.takenAt, takenBy: prior.takenBy ?? null, claimId: prior.claimId ?? null, restoreAt: now }
+        const patch = prior && prior.takenAt != null && prior.takenAt > RELEASED_FIRST
+          ? { takenAt: prior.takenAt, takenBy: prior.takenBy ?? null, claimId: prior.claimId ?? null, restoreAt: now, restorePrevious: prior.previousHolder }
           : first
         const key = JSON.stringify(patch)
         const batch = batches.get(key)

@@ -938,7 +938,36 @@ for (const extraRetry of [false, true]) test(`a predecessor's decline survives a
   assert.deepEqual((await store.find("ada", {}))[0]!.declined, ["one", "two"])
 })
 
-for (const timing of ["before", "after", "after with goodbye", "stalled"]) test(`a decline ${timing} the replacement update survives an aborted retry`, async () => {
+test("rolling back a third claim restores the second holder's predecessor", async () => {
+  const controller = new AbortController()
+  const store = memoryStore()
+  const app = createConnectApp({
+    authenticate: () => "ada",
+    store: {
+      ...store,
+      async update(owner, match, patch) {
+        const result = await store.update(owner, match, patch)
+        if (patch.takenBy === "three") controller.abort()
+        return result
+      },
+    },
+  })
+  const notice = await app.add(decision())
+  assert.ok(notice)
+  for (const id of ["one", "two"]) {
+    assert.equal((await read(app, { id })).status, 200)
+    await advance(RESEND_MS, 10_000)
+  }
+  const request = new Request(`${ORIGIN}/api/agent/feed?id=three&after=0`, { signal: controller.signal })
+  assert.equal((await app.feed(request)).status, 204)
+  await post(app, "bye", { id: "three" })
+  const decline = (listener: string) => ack(app, { id: notice.id, status: "elsewhere", listener })
+  await decline("one")
+  assert.equal((await decline("two")).body.status, "gone")
+  assert.deepEqual((await store.find("ada", {}))[0]!.declined, ["one", "two"])
+})
+
+for (const timing of ["before", "before with goodbye", "after", "after with goodbye", "stalled"]) test(`an aborted retry preserves a decline (timing: ${timing})`, async () => {
   const controller = new AbortController()
   const store = memoryStore()
   const { channel, notices } = fakeChannel()
@@ -949,10 +978,10 @@ for (const timing of ["before", "after", "after with goodbye", "stalled"]) test(
       ...store,
       async update(owner, match, patch) {
         if (patch.takenBy === "replacement") {
-          const claimed = timing !== "before" ? await store.update(owner, match, patch) : undefined
+          const claimed = !timing.startsWith("before") ? await store.update(owner, match, patch) : undefined
           const result = await ack(app, { id: match.ids![0]!, status: "elsewhere", listener: "one" })
           assert.deepEqual(result.body, { recorded: true, status: "sent" })
-          if (timing === "after with goodbye" || timing === "stalled") await post(app, "bye", { id: "replacement" })
+          if (timing.endsWith("with goodbye") || timing === "stalled") await post(app, "bye", { id: "replacement" })
           controller.abort()
           if (claimed) return claimed
         }
@@ -974,7 +1003,7 @@ for (const timing of ["before", "after", "after with goodbye", "stalled"]) test(
   assert.equal((await pending).status, 204)
   const [notice] = await store.find("ada", {})
   assert.deepEqual(notice!.declined, ["one"])
-  if (timing === "after with goodbye") {
+  if (timing.endsWith("with goodbye")) {
     assert.equal(notice!.status, "gone")
     return
   }
