@@ -835,6 +835,8 @@ test("a read the gateway makes itself ends with the request and is named", async
     try { process.kill(Number(readFileSync(pid, "utf8"))) } catch {}
     rmSync(home, { recursive: true, force: true })
   })
+  // Starting the first script thread can take longer than this request's second.
+  assert.deepEqual(await runScript("return 1", assert.fail), { text: "1" })
   const input = new PassThrough()
   const output = new PassThrough()
   const began = performance.now()
