@@ -724,6 +724,7 @@ test("renewing a token can reorder saved sign-ins and scopes", t => {
   const docs = { client_id: "docs", scopes: ["read", "write"], access_token: "old" }
   const mail = { client_id: "mail" }
   const original = stamp({ docs, mail })
+  assert.notEqual(stamp({ account: { id: "A" } }).identity, stamp({ account: { id: "other" } }).identity)
   assert.equal(stamp({ mail, docs: { ...docs, scopes: ["write", "read"], access_token: "new" } }).identity, original.identity)
   assert.equal(stamp({ docs: { ...docs, refresh_token: "rotated" }, mail }).identity, original.identity)
   assert.notEqual(stamp({ docs: { ...docs, account_id: "other" }, mail }).identity, original.identity)

@@ -65,7 +65,8 @@ export function signInStamp(home) {
   const servers = {}
   try {
     const rows = JSON.parse(readFileSync(saved, "utf8"))
-    if (!isRecord(rows) || !Object.values(rows).every(isRecord)) throw new TypeError("Unknown credential format")
+    if (!isRecord(rows) || !Object.values(rows).every(row => isRecord(row) && (typeof row.server_name === "string" || typeof row.client_id === "string")))
+      throw new TypeError("Unknown credential format")
     signIns = JSON.stringify(Object.keys(rows).sort().map(key => {
       const row = rows[key]
       const scopes = Array.isArray(row.scopes) ? row.scopes.toSorted() : row.scopes
