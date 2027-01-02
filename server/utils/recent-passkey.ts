@@ -1,6 +1,6 @@
 import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api"
 import type { PasskeyOptions } from "@better-auth/passkey"
-import { and, eq, gt, inArray, ne, sql } from "drizzle-orm"
+import { and, eq, gt, inArray, isNotNull, ne, sql } from "drizzle-orm"
 import { HTTPError } from "h3"
 import { passkey, session as sessions, verification } from "../databases/default/auth.ts"
 import { services } from "../databases/default/everyplace.ts"
@@ -41,7 +41,7 @@ export async function requireRecentPasskey(db: Db, session: { id: string; userId
 }
 
 const hasServices = async (db: Db, userId: string) =>
-  (await db.select({ id: services.id }).from(services).where(eq(services.userId, userId)).limit(1)).length > 0
+  (await db.select({ id: services.id }).from(services).where(and(eq(services.userId, userId), isNotNull(services.tools))).limit(1)).length > 0
 
 /**
  * A computer that syncs more than skills can read the services of its owner, so somebody who has services uses a passkey
