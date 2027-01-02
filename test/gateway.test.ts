@@ -2187,7 +2187,7 @@ test("following a moved or unrelated everyplace server does not grant the local 
   Object.assign(env, { EVERYPLACE_ACTIONS_HELPER: join(home, "actions"), EVERYPLACE_TEST_URL: other })
   const path = "everyplace.actions-access"
   for (const address of ["https://everyplace.dev/mcp", other]) {
-    const [search, execute] = await run([request("search", {}), request("execute", one(path, { repository: "example/project" }))], granted(home, { everyplace: address }))
+    const [search, execute] = await run([request("search", { query: path }), request("execute", one(path, { repository: "example/project" }))], granted(home, { everyplace: address }))
     assert.equal(schema(search, path), undefined)
     assert.match(execute.result.content[0].text, /Tool unavailable|address changed/)
   }

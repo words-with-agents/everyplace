@@ -1198,7 +1198,7 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
           const byName = serversByName(servers)
           for (const alias of aliases) {
             const server = byName.get(alias)
-            if (server && follow.has(alias) && server.httpUrl !== follow.get(alias))
+            if (server && !connectorFault(server) && follow.has(alias) && server.httpUrl !== follow.get(alias))
               refused?.set(`${alias}.*`, `the server's address changed since it was followed. Follow it again with everyplace connections grant ${alias} '*'`)
           }
           const available = dropMoved(catalog(servers, remote, writes, refused), path => allowedSet.has(path))

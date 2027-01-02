@@ -568,6 +568,7 @@ test("word search can return a match while a different connection is still listi
 test("following one server leaves a first search waiting only for what it needs", async t => {
   for (const follow of ["docs", "notes"]) await t.test(`following ${follow}`, async t => {
     const word = await delayedSearch(t, "oAuth", [follow]).search("document")
+    assert.doesNotMatch(JSON.stringify(word.content), /address changed/)
     assert.equal(JSON.parse(word.content[0].text)[0].path, page)
     assert.match(word.content[1]?.text ?? "", /notes.*loading/, "the slow server was not waited for")
     const { home, search } = delayedSearch(t, "oAuth", [follow])
