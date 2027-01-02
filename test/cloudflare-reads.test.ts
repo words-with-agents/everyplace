@@ -96,13 +96,13 @@ test("the gateway limits D1 discovery to the two granted tools", async t => {
 test("the gateway still withholds sensitive D1 rows, mismatched account metadata and other providers", async t => {
   for (const [label, result, origin] of [
     ["secret row", toolResult({ database, rows: [{ password: "not-a-real-password" }] }), undefined],
-    ["account ID row", toolResult({ database, rows: [{ accountId }] }), undefined],
     ["answer column", toolResult({ database, answer: { outcome: queryOutcome("password", [["example-value"]]) } }), undefined],
-    ["step column outside the preview", toolResult({ database, steps: [{ outcome: queryOutcome("accountId", [
-      ...Array.from({ length: 20 }, () => [""]), [accountId],
+    ["step column outside the preview", toolResult({ database, steps: [{ outcome: queryOutcome("password", [
+      ...Array.from({ length: 20 }, () => [""]), ["example-value"],
     ]) }] }), undefined],
-    ["wrong account", toolResult({ database: { ...database, accountId: "b".repeat(32) } }), undefined],
-    ["other provider", toolResult({ database }), "https://example.com"],
+    ["wrong account", toolResult({ database: { ...database, accountId: "b".repeat(32) }, answer: { outcome: queryOutcome("password", [["example-value"]]) } }), undefined],
+    ["text alone", { content: [{ type: "text", text: JSON.stringify({ database, outcome: queryOutcome("password", [["example-value"]]) }) }] }, undefined],
+    ["other provider", toolResult({ database, rows: [{ password: "not-a-real-password" }] }), "https://example.com"],
   ] as const) {
     const { run } = gateway(t, { d1_studio: result }, origin)
     const [read] = await run([request("execute", one("cloudflare.d1_studio", d1Input))], ["d1_studio"])
@@ -133,8 +133,6 @@ test("D1 outcome redaction catches camelCase and secret column names while allow
     ["apiKey", "example-key-value"],
     ["api_key", "example-key-value"],
     ["api-key", "example-key-value"],
-    ["accountId", accountId],
-    ["account_id", accountId],
     ["token", "example-token-value"],
     ["user-token", "example-token-value"],
     ["secret", "example-secret-value"],
@@ -145,6 +143,12 @@ test("D1 outcome redaction catches camelCase and secret column names while allow
     const [read] = await run([request("execute", one("cloudflare.d1_studio", d1Input))], ["d1_studio"])
     assert.equal(read.result.isError, true, column)
     assert.match(read.result.content[0].text, /potentially sensitive data/, column)
+  }
+
+  for (const column of ["accountId", "account_id"]) {
+    const { run } = gateway(t, { d1_studio: toolResult({ database, answer: { outcome: queryOutcome(column, [[accountId]]) } }) })
+    const [read] = await run([request("execute", one("cloudflare.d1_studio", d1Input))], ["d1_studio"])
+    assert.deepEqual(value(read.result).structuredContent.answer.outcome.rows, [[accountId]], column)
   }
 
   const columns = Array.from({ length: 15 }, (_, index) => `col_${index}`)

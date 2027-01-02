@@ -12,7 +12,7 @@ import { checkWriteGrant, gatewayGrants, isToolPath } from "./gateway-grants.mjs
 import { preparedSearch } from "./gateway-search.mjs"
 import { MAX_READS, MAX_SOURCE, prewarmWorker, runScript } from "./gateway-code.mjs"
 import { serveTools } from "./mcp-stdio.mjs"
-import { containsSecret } from "./redaction.mjs"
+import { containsCredential, containsSecret } from "./redaction.mjs"
 import { quotaRefusal, rejection, rejectionMessage, safeReason } from "./rejection.mjs"
 import { computerUseInstructions } from "./computer-use.mjs"
 import { servicesInstructions, serviceTools } from "./online-services.mjs"
@@ -87,9 +87,10 @@ function validEndpoint(endpoint) {
   return url?.protocol === "https:" || url?.protocol === "http:"
 }
 
+const isD1 = target => target.name === "d1_studio" && target.server.httpOrigin === "https://mcp.cloudflare.com"
+
 function d1Document(target, input, document) {
-  if (target.name !== "d1_studio" || target.server.httpOrigin !== "https://mcp.cloudflare.com"
-    || typeof input.account_id !== "string" || !/^[a-f0-9]{32}$/i.test(input.account_id)
+  if (!isD1(target) || typeof input.account_id !== "string" || !/^[a-f0-9]{32}$/i.test(input.account_id)
     || !isRecord(document) || !isRecord(document.database)
     || document.database.accountId !== input.account_id) return null
   const database = { ...document.database }
@@ -97,7 +98,7 @@ function d1Document(target, input, document) {
   return { ...document, database }
 }
 
-const D1_SECRET_COLUMN = /\b(?:api[_-]?key|secret|token|password|passwd|account[_-]?id)\b/i
+const D1_SECRET_COLUMN = /\b(?:api[_-]?key|secret|token|password|passwd)\b/i
 
 function d1OutcomeContainsSecret(outcome) {
   if (!Array.isArray(outcome?.columns) || !Array.isArray(outcome.rows)) return false
@@ -109,7 +110,7 @@ function d1OutcomeContainsSecret(outcome) {
   if (!indices.length) return false
   return outcome.rows.some(row => Array.isArray(row) && indices.some(index => {
     const value = row[index]
-    return value != null && value !== "" && containsSecret(JSON.stringify({ [outcome.columns[index]]: value }))
+    return value != null && value !== "" && containsCredential(JSON.stringify({ [outcome.columns[index]]: value }))
   }))
 }
 
@@ -136,15 +137,17 @@ function toolResult(target, input, content, structuredContent) {
   const d1 = d1Document(target, input, structuredContent)
   if (d1) {
     const d1Json = JSON.stringify(d1)
-    if (containsSecret(d1Json) || d1StepContainsSecret(d1) || d1StepContainsSecret(d1.answer)) return null
+    if (containsCredential(d1Json) || d1StepContainsSecret(d1) || d1StepContainsSecret(d1.answer)) return null
     const preview = d1PreviewStep(d1)
     if (isRecord(d1.answer)) preview.answer = d1PreviewStep(d1.answer)
     if (Array.isArray(d1.tables)) preview.tables = d1.tables.slice(0, 20)
     const text = JSON.stringify(preview)
-    if (containsSecret(text)) return null
+    if (containsCredential(text)) return null
     return { result: { content: [{ type: "text", text }], structuredContent: d1 }, screened: true, structuredJson: d1Json }
   }
-  const dropBody = target.name === "read_drop" && isRecord(structuredContent) && typeof structuredContent.content === "string" && containsSecret(structuredContent.content)
+  // An answer for another account, or in another shape, misses the column check above, so an account id still stops it.
+  if (isD1(target) && containsSecret(JSON.stringify({ content, structuredContent }))) return null
+  const dropBody = target.name === "read_drop" && isRecord(structuredContent) && typeof structuredContent.content === "string" && containsCredential(structuredContent.content)
   if (dropBody || (["read_drop", "list_drops", "publish", "reply"].includes(target.name) && isRecord(structuredContent) && Object.hasOwn(structuredContent, "watch"))) {
     // Drop duplicates watch credentials in the text representation. Rebuild it from the document.
     const document = { ...structuredContent }
@@ -166,19 +169,19 @@ function isPlainTextBlock(block) {
 const MIN_SECRET_LENGTH = 11
 
 // JSON escapes quotes and line breaks, which can hide a secret inside a string, so each string is screened as written too.
-export function valueContainsSecret(text, parsed) {
-  if (containsSecret(text)) return true
+export function valueContainsSecret(text, parsed, holds = containsCredential) {
+  if (holds(text)) return true
   if (!text.includes("\\")) return false
   const pending = [parsed !== undefined ? parsed : JSON.parse(text)]
   while (pending.length) {
     const value = pending.pop()
     if (typeof value === "string") {
-      if (value.length >= MIN_SECRET_LENGTH && containsSecret(value)) return true
+      if (value.length >= MIN_SECRET_LENGTH && holds(value)) return true
     } else if (Array.isArray(value)) {
       for (let i = 0; i < value.length; i++) {
         const item = value[i]
         if (typeof item === "string") {
-          if (item.length >= MIN_SECRET_LENGTH && containsSecret(item)) return true
+          if (item.length >= MIN_SECRET_LENGTH && holds(item)) return true
         } else if (item !== null && typeof item === "object") {
           pending.push(item)
         }
@@ -186,10 +189,10 @@ export function valueContainsSecret(text, parsed) {
     } else if (isRecord(value)) {
       for (const key in value) {
         if (!Object.hasOwn(value, key)) continue
-        if (key.length >= MIN_SECRET_LENGTH && containsSecret(key)) return true
+        if (key.length >= MIN_SECRET_LENGTH && holds(key)) return true
         const item = value[key]
         if (typeof item === "string") {
-          if (item.length >= MIN_SECRET_LENGTH && containsSecret(item)) return true
+          if (item.length >= MIN_SECRET_LENGTH && holds(item)) return true
         } else if (item !== null && typeof item === "object") {
           pending.push(item)
         }
@@ -206,21 +209,21 @@ function secretPlace(input) {
   let place = "input"
   while (typeof value === "object" && value !== null) {
     const fields = Array.isArray(value) ? value.map((item, index) => [`[${index}]`, item, item]) : Object.keys(value).map(key => [`.${key}`, value[key], { [key]: value[key] }])
-    const found = fields.find(([, , part]) => containsSecret(JSON.stringify(part)))
-    if (!found || !/^(?:\.[\w-]{1,40}|\[\d+\])$/.test(found[0]) || containsSecret(place + found[0])) break
+    const found = fields.find(([, , part]) => containsCredential(JSON.stringify(part)))
+    if (!found || !/^(?:\.[\w-]{1,40}|\[\d+\])$/.test(found[0]) || containsCredential(place + found[0])) break
     place += found[0]
     value = found[1]
   }
   if (typeof value !== "string" || !value.includes("\n")) return place
   // Each line is screened as it is sent, with its quotes escaped.
-  const lines = value.split("\n").flatMap((line, index) => containsSecret(JSON.stringify(line)) ? [index + 1] : [])
+  const lines = value.split("\n").flatMap((line, index) => containsCredential(JSON.stringify(line)) ? [index + 1] : [])
   if (!lines.length) return place
   const shown = lines.slice(0, 5).join(", ")
   return `${place}, line${lines.length === 1 ? "" : "s"} ${shown}${lines.length > 5 ? ` and ${lines.length - 5} more` : ""}`
 }
 
 function resultContainsSecret({ content, structuredContent }, structuredJson = structuredContent !== undefined ? JSON.stringify(structuredContent) : undefined) {
-  if (structuredJson !== undefined && containsSecret(structuredJson)) return true
+  if (structuredJson !== undefined && containsCredential(structuredJson)) return true
   if (structuredJson !== undefined && Array.isArray(content) && content.length === 1
       && isPlainTextBlock(content[0]) && content[0].text === structuredJson) {
     return false
@@ -228,14 +231,14 @@ function resultContainsSecret({ content, structuredContent }, structuredJson = s
   if (Array.isArray(content)) {
     for (const block of content) {
       if (isPlainTextBlock(block)) {
-        if (containsSecret(block.text)) return true
+        if (containsCredential(block.text)) return true
       } else if (isRecord(block) && block.type === "text" && typeof block.text === "string") {
-        if (containsSecret(block.text) || containsSecret(JSON.stringify({ ...block, text: "" }))) return true
-      } else if (containsSecret(JSON.stringify(block))) {
+        if (containsCredential(block.text) || containsCredential(JSON.stringify({ ...block, text: "" }))) return true
+      } else if (containsCredential(JSON.stringify(block))) {
         return true
       }
     }
-  } else if (content !== undefined && containsSecret(JSON.stringify(content))) {
+  } else if (content !== undefined && containsCredential(JSON.stringify(content))) {
     return true
   }
   return false
@@ -248,7 +251,7 @@ function watchResult(origin, content) {
   // Only the first line can carry one subscription from this connection's origin.
   const checked = text.replace(/^(Watch URL for [^\n]+: )(https:\/\/[^/\s]+)\/api\/watch\?key=([\w-]+)\n/,
     (line, label, host, key) => host === origin ? label + key + "\n" : line)
-  if (containsSecret(checked)) return sensitive
+  if (containsCredential(checked)) return sensitive
   return { result: { content: [{ type: "text", text }] } }
 }
 
@@ -280,10 +283,10 @@ function promptMessages(target, input, content, structuredContent) {
   if (target.watch) {
     if (watchResult(target.server.httpOrigin, blocks).result.isError) return
   } else if (blocks.length === 1) {
-    if (!read.screened && containsSecret(blocks[0].text)) return
+    if (!read.screened && containsCredential(blocks[0].text)) return
   } else {
     const text = blocks.map(block => block.text)
-    if (text.some(containsSecret) || containsSecret(text.join("")) || containsSecret(text.join("\n"))) return
+    if (text.some(containsCredential) || containsCredential(text.join("")) || containsCredential(text.join("\n"))) return
   }
   return blocks.map(({ text }) => ({ role: "user", content: { type: "text", text } }))
 }
@@ -634,7 +637,7 @@ function serviceReply(name, args, answer, origin) {
     throw new UnreadableAnswer()
   }
   // The words of one tool or the name of an account can look like a secret. The rest is still of use.
-  const safe = value => !valueContainsSecret(JSON.stringify(value ?? ""))
+  const safe = value => !valueContainsSecret(JSON.stringify(value ?? ""), value ?? "", containsSecret)
   const shown = name === "search_services"
     ? { ...answer, services: answer.services.map(({ account, tools, ...service }) => ({ ...service, ...(safe(account) && { account }), tools: tools.filter(safe) })) }
     : answer
@@ -1241,7 +1244,7 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
             const input = args.input ?? {}
             if (target.grant.match !== "any" && !Object.entries(target.grant.match).every(([key, value]) => Object.hasOwn(input, key) && isDeepStrictEqual(input[key], value)))
               return failure("The input does not match the write grant. No change was attempted.")
-            if (containsSecret(JSON.stringify(input)))
+            if (containsCredential(JSON.stringify(input)))
               return failure(`Stopped before sending potentially sensitive data. It is in ${secretPlace(input)}. Remove or reword that part, then retry. No change was sent.`)
             dispatching = true
             const { content, structuredContent, isError } = await dispatch(invoke, target, input, steps[0])
@@ -1269,7 +1272,7 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
             return run.reply
           }
           // A script can join screened pieces into a secret, so its own words are screened again.
-          if (run.stopped ? containsSecret(run.stopped) : valueContainsSecret(run.text)) {
+          if (run.stopped ? containsCredential(run.stopped) : valueContainsSecret(run.text)) {
             invalidateSearch()
             return sensitive
           }
