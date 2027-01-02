@@ -258,6 +258,7 @@ async function post(server, path, body, token, redirect, signal, answerWithin) {
     clearTimeout(timer)
   }
   const data = await readJson(res).catch(error => {
+    if (res.ok && path === "/api/device/services") throw new UnreadableAnswer()
     if (res.ok) throw error
     return {}
   })
