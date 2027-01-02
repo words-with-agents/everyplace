@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { accessLevels, answerConsent, nothingEnabled, type Access, type ConsentWorkspace } from "~/utils/consent-access"
 import { ASK_SCOPE, readOnlyScope } from "#shared/service-scope"
+import { problemText } from "~/utils/services"
+import { passkeyClient } from "@better-auth/passkey/client"
+import { createAuthClient } from "vite-hub/auth/vue"
 const { services = false } = defineProps<{ email: string; services?: boolean }>()
 const auth = useAuthClient()
 const params = useRequestURL().searchParams
@@ -22,6 +25,10 @@ const failed = ref(false)
 const unconfirmed = ref(false)
 const saveFailed = ref(false)
 const accessMayHaveChanged = ref(false)
+/** Why the person has to use their passkey first, when they did not do it yet. */
+const passkeyFirst = ref("")
+// On this page the other client takes every sign-in as the answer to the assistant, and leaves before the person answered.
+const { confirmed, noPasskey } = useDecision(createAuthClient({ plugins: [passkeyClient()] }))
 const { data: listed, status, refresh } = await useFetch<{ workspaces: ConsentWorkspace[] }>("/api/workspaces/access")
 const workspaces = computed(() => status.value === "success" ? listed.value?.workspaces : undefined)
 const choices = ref<Record<string, Access>>({})
@@ -48,6 +55,7 @@ async function answer(accept: boolean) {
   if (unconfirmed.value || pending.value || settingUp.value || (accept && (!ready.value || (canAsk && onlyRead.value && !readingScope)))) return
   pending.value = true
   saveFailed.value = false
+  passkeyFirst.value = ""
   try {
     const result = await answerConsent({
       accept,
@@ -58,7 +66,11 @@ async function answer(accept: boolean) {
         accessMayHaveChanged.value = true
         return $fetch(`/api/workspaces/${id}/access`, { method: "POST", body: { access } })
       },
-      consent: accept => auth.oauth2.consent(accept && canAsk && onlyRead.value ? { accept, scope: readingScope } : { accept }),
+      consent: accept => confirmed(async () => {
+        const answer = await auth.oauth2.consent(accept && canAsk && onlyRead.value ? { accept, scope: readingScope } : { accept })
+        if (answer.error && "passkey" in answer.error) throw Object.assign(new Error(answer.error.message), { data: { message: answer.error.message, data: answer.error } })
+        return answer
+      }),
     })
     if (result === "load-failed") return
     if (result === "save-failed") {
@@ -67,8 +79,9 @@ async function answer(accept: boolean) {
       await refresh()
     } else if (result.error?.status === 400) failed.value = true
     else if (!result.data?.url) unconfirmed.value = true
-  } catch {
-    unconfirmed.value = true
+  } catch (error) {
+    if ((error as { data?: unknown }).data) passkeyFirst.value = problemText(error)
+    else unconfirmed.value = true
   } finally {
     pending.value = false
   }
@@ -136,9 +149,10 @@ async function answer(accept: boolean) {
       </div>
       <p v-if="saveFailed" role="alert">The agent was not authorized. Some changes may already be in effect for agents you previously authorized. Review the current levels before trying again.</p>
       <p class="text-muted">{{ services ? "It gets your name and email, and stays connected when you sign out. You can disconnect it in Settings, under Sign-in." : "This can include access to your account details and access while signed out. Disconnect the agent in Settings, under Sign-in." }}</p>
+      <p v-if="passkeyFirst" role="alert">{{ passkeyFirst }}</p>
       <div class="flex justify-end gap-2">
         <UiButton :label="services ? 'Cancel' : 'Deny'" variant="outline" :disabled="!mounted || pending || settingUp" @click="answer(false)" />
-        <UiButton :label="!services ? 'Allow access' : pending ? 'Connecting…' : 'Connect'" :disabled="!mounted || pending || settingUp || !ready" :loading="pending" @click="answer(true)" />
+        <UiButton :label="!services ? 'Allow access' : pending ? 'Connecting…' : noPasskey ? 'Add a passkey and connect' : 'Connect'" :disabled="!mounted || pending || settingUp || !ready" :loading="pending" @click="answer(true)" />
       </div>
     </template>
     <a class="underline" href="/">Back to Everyplace</a>

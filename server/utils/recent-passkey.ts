@@ -3,7 +3,9 @@ import type { PasskeyOptions } from "@better-auth/passkey"
 import { and, eq, gt, inArray, ne, sql } from "drizzle-orm"
 import { HTTPError } from "h3"
 import { passkey, session as sessions, verification } from "../databases/default/auth.ts"
+import { services } from "../databases/default/everyplace.ts"
 import { PASSKEY_CHECK_NEEDED, PASSKEY_OF_ANOTHER_ACCOUNT } from "../../shared/recent-passkey.ts"
+import { ASK_SCOPE } from "../../shared/service-scope.ts"
 import type { Db } from "./everyplace.ts"
 
 /** How long a passkey check counts. It is one row of `verification` per session. An expired one stays until the next check in that session, or until Better Auth clears them. */
@@ -27,21 +29,42 @@ async function passkeyStep(db: Db, session: { id: string; userId: string }) {
   return owned ? "check" : "add"
 }
 
-/** Refuses what only the person may decide until they use their passkey. */
-export async function requireRecentPasskey(db: Db, session: { id: string; userId: string }) {
-  const step = await passkeyStep(db, session)
-  if (step) throw new HTTPError({
-    status: 403,
-    message: step === "check" ? "Confirm this with your passkey first. Nothing happened yet."
-      : "You need a passkey for this, and you don’t have one yet. You make one here, with the fingerprint, face or code that unlocks your device. Nothing happened yet.",
-    data: { passkey: step },
-  })
+const steps = {
+  check: "Confirm this with your passkey first. Nothing happened yet.",
+  add: "You need a passkey for this, and you don’t have one yet. You make one here, with the fingerprint, face or code that unlocks your device. Nothing happened yet.",
 }
 
-/** Somebody who has a passkey uses it before they add, rename or remove one. The first one needs only the session, because the account has nothing yet that proves more. */
+/** Refuses what only the person may decide until they use their passkey. */
+export async function requireRecentPasskey(db: Db, session: { id: string; userId: string }) {
+  const passkey = await passkeyStep(db, session)
+  if (passkey) throw new HTTPError({ status: 403, message: steps[passkey], data: { passkey } })
+}
+
+type Answer = { accept?: unknown; scope?: unknown; oauth_query?: unknown; update?: { scopes?: unknown } }
+
+/**
+ * Whether this answer lets an assistant use online services: it may ask for changes, or the person has services, which every
+ * assistant may read where they allowed it. Better Auth has not checked the body yet.
+ */
+async function letsIn(db: Db, userId: string, path: string, body?: Answer) {
+  if (path === "/oauth2/update-consent") return Array.isArray(body?.update?.scopes) && body.update.scopes.includes(ASK_SCOPE)
+  if (path !== "/oauth2/consent" || body?.accept !== true) return false
+  const scope = String(body.scope ?? new URLSearchParams(String(body.oauth_query)).get("scope"))
+  return scope.split(" ").includes(ASK_SCOPE) || (await db.select({ id: services.id }).from(services).where(eq(services.userId, userId)).limit(1)).length > 0
+}
+
+/**
+ * A person uses a passkey before they let an assistant use their online services, and somebody who has one before they add,
+ * rename or remove one. The first one needs only the session, because the account has nothing yet that proves more.
+ */
 export const guardPasskeys = (db: Db) => createAuthMiddleware(async ctx => {
-  if (!["/passkey/generate-register-options", "/passkey/verify-registration", "/passkey/update-passkey", "/passkey/delete-passkey"].includes(ctx.path)) return
+  if (!["/oauth2/consent", "/oauth2/update-consent", "/passkey/generate-register-options", "/passkey/verify-registration", "/passkey/update-passkey", "/passkey/delete-passkey"].includes(ctx.path)) return
   const session = await getSessionFromCtx(ctx)
+  if (ctx.path.startsWith("/oauth2/")) {
+    const passkey = session && await letsIn(db, session.user.id, ctx.path, ctx.body) && await passkeyStep(db, session.session)
+    if (passkey) throw new APIError("FORBIDDEN", { code: PASSKEY_CHECK_NEEDED, message: steps[passkey], passkey })
+    return
+  }
   if (session && await passkeyStep(db, session.session) === "check")
     throw new APIError("FORBIDDEN", { code: PASSKEY_CHECK_NEEDED, message: "Confirm this with one of your passkeys first." })
 })

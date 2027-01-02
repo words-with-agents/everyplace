@@ -8,6 +8,7 @@ const url = connection?.url
 const tier = url && serviceTier(url.href)
 const mounted = useMounted()
 const pending = ref(false)
+const { send, noPasskey } = useDecision()
 const failure = ref(problem === "cancelled"
   ? "You didn’t finish signing in, so nothing was connected."
   : problem ? "The service didn’t complete the sign-in, so nothing was connected. You can try again." : "")
@@ -17,7 +18,7 @@ async function connect() {
   pending.value = true
   failure.value = ""
   try {
-    const { url: page } = await $fetch<{ url: string }>("/api/services", { method: "POST", body: { address: connection.address } })
+    const { url: page } = await send<{ url: string }>("/api/services", { address: connection.address })
     location.assign(page)
   } catch (error) {
     failure.value = problemText(error)
@@ -50,7 +51,7 @@ async function connect() {
     <p v-if="failure" role="alert">{{ failure }}</p>
     <div class="flex flex-wrap items-center justify-end gap-4">
       <a class="underline" href="/services">Cancel</a>
-      <UiButton :label="pending ? `Opening ${url.host}…` : `Continue to ${url.host}`" :disabled="!mounted" :loading="pending" @click="connect" />
+      <UiButton :label="pending ? `Opening ${url.host}…` : noPasskey ? 'Add a passkey and continue' : `Continue to ${url.host}`" :disabled="!mounted" :loading="pending" @click="connect" />
     </div>
   </template>
   <template v-else>

@@ -81,7 +81,7 @@ export async function openService(send: (body: string, headers: Record<string, s
         const page = v.parse(v.object({ tools: v.array(toolSchema), nextCursor: v.optional(v.string()) }), await ask("tools/list", cursor ? { cursor } : {}))
         tools.push(...page.tools.map(tool => ({
           ...tool,
-          reads: tool.annotations?.readOnlyHint === true,
+          reads: tool.annotations?.readOnlyHint === true && tool.annotations.destructiveHint !== true,
           hash: createHash("sha256").update(sorted(tool)).digest("base64url"),
         })))
         cursor = page.nextCursor

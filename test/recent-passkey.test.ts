@@ -100,10 +100,15 @@ async function person(name: string) {
 }
 type Person = Awaited<ReturnType<typeof person>>
 
+/** What the person gets when they start to connect a service: its page, or what they have to do with a passkey first. */
+const start = async ({ ask }: Person, host: string) => {
+  const { url, data } = await ask("/api/services", { address: `https://${host}/mcp` })
+  return data?.passkey ?? url
+}
+
 /** Connects a service. What it returns decides about it, and answers what the person gets. */
-async function connect({ ask }: Person, host: string) {
-  const online = goOnline(host)
-  const page = new URL((await ask("/api/services", { address: `https://${host}/mcp` })).url)
+async function connect(person: Person, host: string) {
+  const { ask } = person, online = goOnline(host), page = new URL(await start(person, host))
   const { location } = await ask(new URL(page.searchParams.get("redirect_uri")!).pathname + `?code=code&state=${page.searchParams.get("state")}`)
   const id = new URL(location!, origin).searchParams.get("service")!
   const answer = async (approve: boolean) => {
@@ -122,9 +127,9 @@ async function connect({ ask }: Person, host: string) {
 }
 
 test("an approval needs a passkey that the person used in this browser in the last minutes", async context => {
-  const ana = await person("ana"), notes = await connect(ana, "notes.example"), key = device()
-  assert.equal(await notes.answer(true), "add", "with GitHub alone")
+  const ana = await person("ana"), key = device()
   assert.equal((await ana.add(key)).status, 200)
+  const notes = await connect(ana, "notes.example")
   assert.equal(await notes.answer(true), "done", "after making a passkey")
 
   context.mock.timers.enable({ apis: ["Date"], now: Date.now() + 6 * 60_000 })
@@ -141,10 +146,95 @@ test("an approval needs a passkey that the person used in this browser in the la
   assert.equal(notes.online.calls.length, 3)
 })
 
+test("connecting a service needs a recent passkey, and nothing leaves before it", async context => {
+  const lou = await person("lou"), key = device(), { requests } = goOnline("lou.example")
+  assert.equal(await start(lou, "lou.example"), "add", "with GitHub alone")
+  await lou.add(key)
+  context.mock.timers.enable({ apis: ["Date"], now: Date.now() + 6 * 60_000 })
+  assert.equal(await start(lou, "lou.example"), "check", "six minutes after making a passkey")
+  assert.deepEqual([requests, (await lou.ask("/api/services")).services], [[], []])
+  await lou.use(key)
+  const notes = await connect(lou, "lou.example")
+
+  const { 0: { id } } = await lou.ask("/api/auth/passkey/list-user-passkeys")
+  await lou.ask("/api/auth/passkey/delete-passkey", { id })
+  context.mock.timers.tick(6 * 60_000)
+  assert.deepEqual([await start(lou, "lou.example"), await notes.answer(true), await notes.allow("one"), await notes.allow("all")], ["add", "add", "add", "add"], "without a passkey again")
+  assert.equal(await notes.answer(false), "denied")
+  assert.deepEqual(notes.online.calls, [])
+})
+
+/** An assistant that asks the person for these permissions. `consent` answers it, as the page does, and tells what came of it. */
+async function assistant({ ask }: Person, scope: string) {
+  const redirect = "https://chat.example/callback"
+  const client = (await ask("/api/auth/oauth2/register", { client_name: "Chat", redirect_uris: [redirect], token_endpoint_auth_method: "none", grant_types: ["authorization_code"], response_types: ["code"] })).client_id
+  const asked = new URLSearchParams({ response_type: "code", client_id: client, redirect_uri: redirect, state: "state", scope, code_challenge: randomBytes(32).toString("base64url"), code_challenge_method: "S256" })
+  const consent = async (body: object = { accept: true }) => {
+    const { location } = await ask(`/api/auth/oauth2/authorize?${asked}`)
+    const { passkey, code, url } = await ask("/api/auth/oauth2/consent", { ...body, oauth_query: new URL(location!, origin).search.slice(1) })
+    return passkey ? [passkey, code] : new URL(url).searchParams.get("error") ?? "done"
+  }
+  const kept = () => sqlite.prepare("SELECT id, scopes FROM oauth_consent WHERE client_id = ?").get(client) as { id: string; scopes: string } | undefined
+  return { consent, scopes: () => JSON.parse(JSON.parse(kept()?.scopes ?? '"[]"')) as string[], widen: async (scopes: string[]) => (await ask("/api/auth/oauth2/update-consent", { id: kept()!.id, update: { scopes } })).code }
+}
+
+test("an assistant that may ask for changes needs a recent passkey, now and when it is allowed later", async context => {
+  const max = await person("max"), key = device()
+  for (const scope of ["openid services:write", "services:write"]) {
+    const chat = await assistant(max, scope)
+    assert.deepEqual([await chat.consent(), chat.scopes()], [["add", "PASSKEY_CHECK_NEEDED"], []], scope)
+    assert.equal(await chat.consent({ accept: false }), "access_denied", "no passkey is needed to refuse")
+  }
+  const chat = await assistant(max, "openid services:write")
+  assert.equal(await chat.consent({ accept: true, scope: "openid" }), "done", "the person keeps the permission")
+  assert.equal(await chat.widen(["openid", "services:write"]), "PASSKEY_CHECK_NEEDED")
+  assert.deepEqual(chat.scopes(), ["openid"])
+
+  await max.add(key)
+  context.mock.timers.enable({ apis: ["Date"], now: Date.now() + 6 * 60_000 })
+  assert.deepEqual(await chat.consent(), ["check", "PASSKEY_CHECK_NEEDED"])
+  assert.equal(await chat.widen(["openid", "services:write"]), "PASSKEY_CHECK_NEEDED")
+  assert.deepEqual(chat.scopes(), ["openid"])
+
+  await max.use(key)
+  assert.equal(await chat.widen(["openid", "services:write"]), undefined)
+  assert.deepEqual(chat.scopes(), ["openid", "services:write"])
+  context.mock.timers.tick(6 * 60_000)
+  assert.equal(await chat.widen(["openid"]), undefined, "taking it back needs none")
+  await max.use(key)
+  assert.equal(await chat.consent(), "done")
+  assert.deepEqual(chat.scopes(), ["openid", "services:write"])
+})
+
+test("an assistant that asks for nothing in online services connects as before, until the person has one", async context => {
+  const eli = await person("eli"), key = device()
+  const library = await assistant(eli, "openid")
+  assert.equal(await library.consent(), "done", "without a passkey")
+  assert.equal(await library.widen(["openid"]), undefined)
+
+  await eli.add(key)
+  await connect(eli, "eli.example")
+  context.mock.timers.enable({ apis: ["Date"], now: Date.now() + 6 * 60_000 })
+  const reader = await assistant(eli, "openid")
+  assert.deepEqual([await reader.consent(), reader.scopes()], [["check", "PASSKEY_CHECK_NEEDED"], []])
+  await eli.use(key)
+  assert.equal(await reader.consent(), "done")
+  await eli.ask("/api/services", undefined, "DELETE")
+  context.mock.timers.tick(6 * 60_000)
+  assert.equal(await (await assistant(eli, "openid")).consent(), "done", "without services again")
+})
+
+test("Everyplace is not a service of itself", async () => {
+  const ivy = await person("ivy")
+  await ivy.add(device())
+  for (const host of ["everyplace.test", "EVERYPLACE.test.", "everyplace.test:8443"])
+    assert.match((await ivy.ask("/api/services", { address: `https://${host}/mcp` })).message, /address of Everyplace itself/, host)
+})
+
 for (const how of ["one", "all"] as const) test(`allowing ${how === "one" ? "one tool" : "all that reads"} needs a recent passkey, and stopping needs none`, async context => {
-  const fay = await person(`fay-${how}`), notes = await connect(fay, `${how}.example`), key = device()
-  assert.deepEqual([await notes.allow(how), await notes.allowed()], ["add", false], "with GitHub alone")
+  const fay = await person(`fay-${how}`), key = device()
   await fay.add(key)
+  const notes = await connect(fay, `${how}.example`)
   context.mock.timers.enable({ apis: ["Date"], now: Date.now() + 6 * 60_000 })
   assert.deepEqual([await notes.allow(how), await notes.allowed()], ["check", false], "six minutes after making a passkey")
   await fay.use(key)
@@ -155,9 +245,9 @@ for (const how of ["one", "all"] as const) test(`allowing ${how === "one" ? "one
 
 test("a passkey of another account decides nothing for either account", async context => {
   const gil = await person("gil"), hal = await person("hal"), key = device(), other = device()
-  const notes = await connect(gil, "gil.example"), theirs = await connect(hal, "hal.example")
   await gil.add(key)
   await hal.add(other)
+  const notes = await connect(gil, "gil.example"), theirs = await connect(hal, "hal.example")
   context.mock.timers.enable({ apis: ["Date"], now: Date.now() + 6 * 60_000 })
   const passkeys = (who: Person) => who.ask("/api/auth/passkey/list-user-passkeys"), { 0: { id } } = await passkeys(gil)
   const signedIn = async () => (await gil.ask("/api/auth/get-session")).user.name
@@ -196,8 +286,9 @@ test("somebody who has a passkey uses it before they add, rename or remove one",
 
 test("removing a passkey ends what the other browsers of the account checked, and keeps its own check", async () => {
   const ira = await person("ira"), key = device(), other = device()
-  const joe = await person("joe"), theirs = await connect(joe, "joe.example")
+  const joe = await person("joe")
   await joe.add(device())
+  const theirs = await connect(joe, "joe.example")
   await ira.add(key)
   await ira.add(other)
   const notes = await connect(ira, "ira.example"), phone = await person("ira")
@@ -235,13 +326,13 @@ test("while connected services are off, passkeys work as before and nothing more
   assert.equal(kept(), before)
 })
 
-test("a failed first registration leaves approvals locked", async context => {
-  const pat = await person("pat"), notes = await connect(pat, "pat.example")
+test("a failed first registration counts as no passkey", async context => {
+  const pat = await person("pat"), { requests } = goOnline("pat.example")
   sqlite.exec("CREATE TEMP TRIGGER fail_registration BEFORE INSERT ON passkey BEGIN SELECT RAISE(ABORT, 'registration failed'); END")
   context.after(() => { sqlite.exec("DROP TRIGGER fail_registration") })
   assert.equal((await pat.add(device())).status, 500)
-  assert.equal(await notes.answer(true), "add")
-  assert.deepEqual(notes.online.calls, [])
+  assert.equal(await start(pat, "pat.example"), "add")
+  assert.deepEqual(requests, [])
 })
 
 test("removing the last passkey signs other browsers out before they can replace it", async () => {
