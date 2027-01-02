@@ -81,7 +81,9 @@ Change **Skills only** in the computer’s **Settings**. The next sync removes u
 
 Select a computer and open **Sync** to check its revision and skill assignments. To change where a skill goes, open the skill and choose **Computers**. **Sync all** asks every paired computer to fetch a fresh copy, even if nothing changed.
 
-**Up to date** means the computer reported applying the revision. An agent may need a new session to see it. **Local changes kept** means a file or link was left alone. Check the terminal, move the conflicting file somewhere safe if appropriate, then sync again.
+**Up to date** means the computer reported applying the revision. An agent may need a new session to see it. **Local changes kept** means a file or link was left alone. Check the terminal, move the conflicting file somewhere safe if appropriate, then sync again. If one of your own hooks or allow rules runs the file, run `everyplace sync` in a terminal on that computer: it asks before it takes the new version.
+
+When a hook command or an allow rule in your personal Claude Code or Codex settings names a synced script by its full path, sync keeps the version you have until you accept the new one or its removal. This does not cover rules for a whole folder or pattern, scripts that the named script calls, project settings, a settings folder you moved with `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, Codex rules, other agents or Markdown files.
 
 ### Agent activity
 
