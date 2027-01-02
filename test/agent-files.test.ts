@@ -545,7 +545,7 @@ test("an edit to stored instructions during the checkpoint survives", (t) => {
   })
   syncBuiltinESMExports()
   try {
-    assert.throws(() => sync("Replacement"), /changed during sync/)
+    assert.deepEqual(sync("Replacement").kept, [file])
   } finally {
     edit.mock.restore()
     syncBuiltinESMExports()
