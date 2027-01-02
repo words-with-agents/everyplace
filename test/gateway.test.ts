@@ -1891,7 +1891,10 @@ test("a grant that follows a server serves the read tools it gains and drops one
   const first = ["my-docs.get-page", "my-docs.read_drop"]
   assert.deepEqual(await listed(), [])
   save({ follow })
+  const partial = async () => value((await ask("search", { query: "my-docs.get" })).result).map((entry: { path: string }) => entry.path)
+  assert.deepEqual(await partial(), ["my-docs.get-page"])
   assert.deepEqual(await listed(), [...first, "my-docs.secret"].sort(), "the grant applies without a restart")
+  assert.deepEqual(await partial(), ["my-docs.get-page"])
 
   change({
     "find-page": { readOnlyHint: true }, "new-plain": {}, "new-unmarked": null, "new-write": { readOnlyHint: false, destructiveHint: false },

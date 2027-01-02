@@ -1176,7 +1176,9 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
       const fresh = writing || Boolean(calls?.some(call => call.expectedEndpoint !== undefined))
       if (!calls || fresh || !previous?.live.length) searchIndex = undefined
       if (writing && !writes.has(args.path)) return wrongTool
-      const paths = calls ? calls.map(call => call.path) : exact ? [exact] : allowed
+      // A path under a follow grant may be a prefix. Rank the server's tools if there is no exact hit.
+      const lookup = exact && !allowedSet.has(exact) ? `${aliasOf(exact)}.*` : exact
+      const paths = calls ? calls.map(call => call.path) : exact ? [lookup] : allowed
       const remote = remotePaths(paths)
       const aliases = calls || exact ? new Set(remote.map(path => path.slice(0, path.indexOf(".")))) : allowedAliases
       if (!calls && !exact && ownHome) {
@@ -1233,7 +1235,10 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
             const setup = exact ? [] : await setupEntries(servers, stamp, nextIndex)
             if (changed()) return retrySearch()
             searchIndex = nextIndex
-            if (exact) return search(entries, exact, steps, faults, undefined, false, refused)
+            if (exact) {
+              const hit = entries.find(entry => entry.label === exact)
+              return search(hit ? [hit] : entries, exact, steps, faults, undefined, false, refused)
+            }
             if (prepared && publicSearch) {
               try {
                 if (!saveSearch(available, publicSearch, entries)) prepared = undefined
