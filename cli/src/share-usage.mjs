@@ -98,10 +98,15 @@ export async function shareUsage(data, machineId, summary, send, updatedAt = Dat
     }
   })
   await Promise.all(workers)
-  if (authError) throw authError
+  // Keep confirmed days even if a 401 stopped the rest, so the next run sends only what is missing.
   if (Object.keys(sent).length !== Object.keys(previous).length || Object.entries(sent).some(([day, hash]) => previous[day] !== hash)) {
     cache.machines[machine] = sent
-    writeFile(file, JSON.stringify(cache))
+    try {
+      writeFile(file, JSON.stringify(cache))
+    } catch (error) {
+      failure ??= error
+    }
   }
+  if (authError) throw authError
   if (failure) throw failure
 }

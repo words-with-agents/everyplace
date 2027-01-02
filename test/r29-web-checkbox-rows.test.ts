@@ -6,7 +6,11 @@ import * as vue from "vue"
 import { compileScript, parse } from "vue/compiler-sfc"
 import * as computer from "../app/utils/computer.ts"
 import * as disk from "../app/utils/disk.ts"
+import * as deliveries from "../app/utils/deliveries.ts"
+import * as organizationSkills from "../app/utils/organization-skills.ts"
+import * as skillReview from "../app/utils/skill-review.ts"
 import * as chat from "../shared/chat.ts"
+import * as computerRuns from "../shared/computer-runs.ts"
 import * as itemRules from "../shared/item-rules.ts"
 import * as skillFields from "../shared/skill-fields.ts"
 
@@ -61,7 +65,7 @@ function compile(name: string, expose: string, globals: Record<string, unknown>,
   const source = readFileSync(new URL(`../app/components/everyplace/${name}.vue`, import.meta.url), "utf8")
   const marked = source.replace("</script>", `expose(() => ({ ${expose} }))\n</script>`)
   const { content } = compileScript(parse(marked, { filename: name }).descriptor, { id: name, inlineTemplate: true })
-  const { code } = transformSync(`import { computed, ref, shallowRef, watch } from "vue"\n${content}`, {
+  const { code } = transformSync(`import { computed, onMounted, reactive, ref, shallowRef, watch } from "vue"\n${content}`, {
     loader: "ts", format: "cjs", define: { "import.meta.server": "false" },
   })
   const module: { exports: { default?: vue.Component } } = { exports: {} }
@@ -70,7 +74,9 @@ function compile(name: string, expose: string, globals: Record<string, unknown>,
   new Function("require", "module", ...Object.keys(names), code)((path: string) => path === "vue" ? vue : modules[path] ?? { render: () => null }, module, ...Object.values(names))
   return { component: module.exports.default!, state }
 }
-const label = vue.defineComponent({ props: ["label"], setup: props => () => vue.h("span", props.label as string) })
+/** The labels of the buttons and badges that rendered, which is how a test sees that a list was left alone. */
+const rendered: string[] = []
+const label = vue.defineComponent({ props: ["label"], setup: props => () => { rendered.push(props.label as string); return vue.h("span", props.label as string) } })
 function mount(t: TestContext, component: vue.Component, props: Record<string, unknown>) {
   const root = new Node("root")
   const current = vue.shallowReactive(props)
@@ -79,7 +85,8 @@ function mount(t: TestContext, component: vue.Component, props: Record<string, u
   for (const name of ["UiButton", "UiCopyButton", "UiBadge"]) app.component(name, label)
   for (const name of ["UiIcon", "UiInput", "UiTextarea"]) app.component(name, { render: () => null })
   app.component("UiTooltip", vue.defineComponent({ setup: (_, { slots }) => () => slots.default?.({ trigger: {} }) }))
-  app.component("LazyUiModal", vue.defineComponent({ setup: (_, { slots }) => () => slots.body?.() }))
+  for (const name of ["UiModal", "LazyUiModal"]) app.component(name, vue.defineComponent({ setup: (_, { slots }) => () => slots.body?.() }))
+  app.component("UiFormField", vue.defineComponent({ setup: (_, { slots }) => () => slots.default?.() }))
   app.component("UiCheckbox", vue.defineComponent({
     props: ["modelValue"], emits: ["update:modelValue"],
     setup: (props, { emit }) => () => vue.h("input", { type: "checkbox", checked: props.modelValue, onChange: (event: { target: { checked: boolean } }) => emit("update:modelValue", event.target.checked) }),
@@ -327,4 +334,276 @@ test("each imported skill shows its own problem or the version it replaces, and 
   candidates.value = [{ ...candidates.value[2]!, name: "plan" }]
   await vue.nextTick()
   assert.deepEqual(rows(), [["plan", false, undefined, undefined]])
+})
+
+/* Lists beside a form: typing leaves them alone, and everything they show still updates them. */
+
+async function press(root: Node, text: string, index = 0) {
+  const node = all(root, item => item.tag === "span" && item.text === text && Boolean(item.props.onClick))[index]
+  assert.ok(node, `no button ${text} ${index}`);
+  (node.props.onClick as () => void)()
+  await settled()
+}
+const settled = async () => { await new Promise(resolve => setImmediate(resolve)); await vue.nextTick() }
+const sections = (root: Node, tag = "section") => all(root, node => node.tag === tag).map(words)
+const byId = (root: Node, id: string) => all(root, node => node.props.id === id)[0]!
+/** The labels that render again while `change` runs. */
+async function renders(change: () => void) {
+  rendered.length = 0
+  change()
+  await settled()
+  return [...rendered]
+}
+
+test("typing an invitation leaves members and invitations alone, and each of them follows its own changes", async (t) => {
+  const { component, state } = compile("OrganizationPeople", "email, nextRole", {}, { "../../utils/organization-skills": organizationSkills })
+  const people = {
+    selfId: "1", tokens: [], members: [{ id: "1", email: "ana@x", role: "owner" }, { id: "2", email: "bo@x", role: "member" }, { id: "3", email: "cy@x", role: "admin" }],
+    invitations: [{ id: "i1", email: "di@x", role: "member" }, { id: "i2", email: "ed@x", role: "admin" }],
+  }
+  const sent: unknown[] = []
+  const page = mount(t, component, { slug: "acme", role: "owner", people, onChange: (action: unknown) => sent.push(action) })
+  const { email, nextRole } = state.read()
+  const shown = () => sections(page.root).at(-1)!
+  const invited = () => sections(page.root)[0]!
+  assert.deepEqual(await renders(() => { email!.value = "new@x" }), [])
+
+  await press(page.root, "Change role", 0)
+  assert.match(shown(), /bo@x member member admin owner Cancel Save role cy@x/)
+  assert.equal(nextRole!.value, "member")
+  const save = () => all(page.root, node => node.text === "Save role")[0]!
+  assert.equal(save().props.disabled, true)
+  nextRole!.value = "admin"
+  await settled()
+  assert.equal(save().props.disabled, false)
+  page.props.slug = "other"
+  await settled()
+  await press(page.root, "Save role")
+  await press(page.root, "Cancel invitation", 1)
+  assert.deepEqual(sent, [{ action: "role", slug: "other", memberId: "2", role: "admin" }, { action: "cancel", slug: "other", invitationId: "i2" }])
+  await press(page.root, "Cancel")
+  await press(page.root, "Remove", 1)
+  assert.match(shown(), /cy@x admin Access to this organization’s skills will end\. Cancel Confirm removal$/)
+
+  page.props.people = { ...people, members: people.members.map(m => m.id === "2" ? { ...m, role: "owner" } : m).slice(0, 2), invitations: people.invitations.slice(1) }
+  await settled()
+  assert.match(shown(), /ana@x \(you\) owner Change role Leave bo@x owner Change role Remove$/)
+  assert.equal(invited(), "Pending invitations ed@x · admin Cancel invitation")
+  page.props.role = "admin"
+  await settled()
+  assert.equal(invited(), "Pending invitations ed@x · admin")
+  assert.doesNotMatch(shown(), /Change role/)
+
+  page.props.people = { ...people, invitations: [] }
+  await settled()
+  assert.equal(sections(page.root).length, 1)
+  page.props.people = people
+  page.props.role = "owner"
+  await settled()
+  assert.match(invited(), /di@x · member Cancel invitation ed@x · admin Cancel invitation$/)
+})
+
+test("editing a new webhook leaves the list alone, and the list follows its hooks, requests, computers, clock and busy state", async (t) => {
+  const hook = (id: string, extra: object = {}) => ({ id, name: `Hook ${id}`, enabled: true, provider: "codex", model: "", project: "team", machineId: "m1", signature: null, ...extra })
+  const delivery = (id: string, webhookId: string, extra: object = {}) => ({ id, webhookId, at: 1, outcome: "accepted", state: "queued", detail: null, ...extra })
+  const data = vue.shallowRef({ webhooks: [hook("a"), hook("b", { enabled: false })], deliveries: [delivery("d1", "a")] })
+  const now = vue.shallowRef(new Date(10))
+  let answer: (value: unknown) => void
+  const { component, state } = compile("WebhooksView", "form, creating, busy", {
+    useFetch: async () => ({ data, error: vue.ref(null), status: vue.ref("success"), refresh: async () => {} }), useToast: () => ({ add() {} }), useClock: () => now,
+    problemText: String, $fetch: () => new Promise((resolve) => { answer = resolve }),
+  }, {
+    "@vueuse/core": { formatTimeAgo: (at: Date, _: unknown, from: Date) => `${from.getTime() - at.getTime()}ms ago` },
+    "../../../shared/computer-runs": computerRuns, "../../utils/deliveries": deliveries,
+  })
+  const workspace = (name: string) => ({ id: "ws", machines: [{ id: "m1", name }] })
+  const page = mount(t, (props: object) => vue.h(vue.Suspense, null, { default: () => vue.h(component, props) }), { workspace: workspace("Studio") })
+  await settled()
+  const { form, creating, busy } = state.read() as unknown as { form: { provider: string }; creating: vue.Ref<boolean>; busy: vue.Ref<string> }
+  const list = () => words(all(page.root, node => node.tag === "ul")[0]!)
+  const buttons = (text: string) => all(page.root, node => node.text === text).map(node => node.props.loading)
+  creating.value = true
+  await settled()
+  assert.deepEqual((await renders(() => { form.provider = "claudeAgent" })).filter(text => ["Enable", "Disable", "New URL"].includes(text)), [])
+  assert.equal(list(), "Hook a codex · team · Studio Disable New URL Waiting for a computer 9ms ago Hook b codex · team · Studio Disabled Enable New URL No requests yet.")
+
+  now.value = new Date(100)
+  await settled()
+  assert.match(list(), /99ms ago/)
+  page.props.workspace = workspace("Tower")
+  await settled()
+  assert.match(list(), /Hook b codex · team · Tower/)
+
+  await press(page.root, "Enable")
+  assert.equal(busy.value, "b")
+  assert.deepEqual(buttons("New URL"), [false, true])
+  answer!(null)
+  await settled()
+  assert.deepEqual(buttons("New URL"), [false, false])
+
+  data.value = { ...data.value, deliveries: [delivery("d2", "b", { outcome: "expired", detail: "Too late" })] }
+  await settled()
+  assert.match(list(), /Hook a .* No requests yet\. Hook b .* Expired 99ms ago Too late$/)
+  data.value = { ...data.value, webhooks: [hook("b", { name: "Renamed" })] }
+  await settled()
+  assert.match(list(), /^Renamed .* Too late$/)
+  data.value = { webhooks: [], deliveries: [] }
+  await settled()
+  assert.equal(all(page.root, node => node.tag === "ul").length, 0)
+  data.value = { webhooks: [hook("c", { signature: {} })], deliveries: [] }
+  await settled()
+  assert.match(list(), /^Hook c .* Signed Disable/)
+})
+
+test("revoking a token renders its row alone, and the token form and rows follow the library", async (t) => {
+  const reads: unknown[] = []
+  const library = (prefix: string, ids: string[]) => ({
+    invitations: [], skills: [{ itemId: "s1", name: `${prefix}one` }, { itemId: "s2", name: `${prefix}two` }].map(s => counted(s, "name", reads)),
+    tokens: ids.map((id, i) => ({ id, itemId: i ? `s${i}` : null, createdAt: 1 })),
+  })
+  let answer: unknown = library("", ["t0", "t1", "t2"])
+  const pending = vue.shallowRef<string>()
+  const { component, state } = compile("SkillLibraryControls", "open, scope, library, issued", {
+    $fetch: async () => ({ invitations: 0, skills: [] }),
+    useSkillActions: () => ({ pending, error: vue.ref(""), run: async () => answer }), useEventListener() {},
+    useRequestURL: () => ({ origin: "https://everyplace.test" }), useRuntimeConfig: () => ({ public: {} }),
+  }, { "../../utils/skill-review": skillReview, "../../utils/action-prompt": { cliPrefix: () => "" } })
+  const page = mount(t, component, { workspace: { id: "ws", name: "Home", revision: 1 } })
+  const refs = state.read() as Record<"open" | "scope" | "library" | "issued", { value: unknown }>
+  refs.open.value = true
+  await settled()
+  const tokens = () => sections(page.root).at(-1)!.replaceAll(new Date(1).toLocaleDateString(), "DATE")
+  const form = () => sections(page.root, "form")[0]
+  assert.equal(tokens(), "Active tokens Manage skills DATE · t0 Revoke one DATE · t1 Revoke two DATE · t2 Revoke")
+
+  rendered.length = reads.length = 0
+  await press(page.root, "Revoke", 1)
+  assert.deepEqual(rendered, ["Cancel", "Revoke token"])
+  assert.deepEqual(reads, ["one"], "the other row and the form stay as they are")
+  assert.match(tokens(), /one DATE · t1 Cancel Revoke token two DATE · t2 Revoke$/)
+  await press(page.root, "Revoke", 1)
+  assert.match(tokens(), /t1 Revoke two DATE · t2 Cancel Revoke token$/)
+
+  assert.match(form()!, /^Token permissions Manage all skills in Home .* one .* two The CLI can publish/)
+  refs.scope.value = "s1"
+  await settled()
+  assert.match(form()!, /For an agent that reads this skill’s releases\./)
+  page.props.workspace = { id: "ws", name: "Work", revision: 1 }
+  await settled()
+  assert.match(form()!, /Manage all skills in Work/)
+  pending.value = "token"
+  await settled()
+  const create = () => all(page.root, node => node.text === "Create token")[0]!.props.loading
+  assert.equal(create(), true)
+  pending.value = undefined
+  await settled()
+  assert.equal(create(), false)
+
+  refs.issued.value = { token: "secret", id: "t9" }
+  await settled()
+  assert.equal(form(), undefined)
+  refs.issued.value = undefined
+  refs.library.value = library("new ", ["t0", "t2"])
+  await settled()
+  assert.match(form()!, /new one .* new two/)
+  assert.match(tokens(), /Manage skills DATE · t0 Revoke new one DATE · t2 Cancel Revoke token$/)
+
+  refs.library.value = { ...refs.library.value as object, skills: [{ itemId: "s1", name: "renamed" }] }
+  await settled()
+  assert.match(tokens(), /Revoke renamed DATE · t2 Cancel Revoke token$/)
+
+  // The modal removes the rows and renders them again, with the same library until it loads a new one.
+  answer = undefined
+  refs.open.value = false
+  await settled()
+  refs.open.value = true
+  await settled()
+  await press(page.root, "Revoke", 1)
+  assert.match(tokens(), /t2 Cancel Revoke token$/)
+})
+
+function sharing(t: TestContext, shared: boolean) {
+  const answers: (object | undefined)[] = []
+  const reads: unknown[] = []
+  const details = (version: number, prefix = "", extra: object = {}) => ({
+    role: "owner", latest: 3, version: 3, proposals: [], grants: ["g1", "g2"].map(id => ({ id, email: `${prefix}${id}@x`, role: "read", accepted: true })),
+    history: [3, 2, 1].map(v => counted({ version: v, createdAt: 1, publisher: `${prefix}me` }, "publisher", reads)),
+    release: counted({ name: "demo", version, body: `${prefix}body ${version}`, files: { [`${prefix}notes.md`]: `notes ${version}` } }, "files", reads), ...extra,
+  })
+  answers.push(details(3))
+  const pending = vue.shallowRef<string>()
+  const { component, state } = compile("SkillSharing", "draft, email, show", {
+    useSkillActions: () => ({ pending, error: vue.ref(""), run: async (body: { action: string }) => {
+      pending.value = body.action
+      await Promise.resolve()
+      pending.value = undefined
+      return body.action === "show" ? answers.shift() : {}
+    } }),
+  }, { "@everyplace/t3-threads/links": {}, whoacted: { sessionLink: () => undefined }, "../../utils/skill-review": skillReview })
+  const page = mount(t, component, { open: true, workspaceId: "ws", item: { id: "x", name: "demo", source: "", shared } })
+  const tab = async (text: string) => {
+    (all(page.root, node => node.tag === "button" && words(node) === text)[0]!.props.onClick as () => void)()
+    await settled()
+  }
+  return { ...page, answers, reads, details, tab, state: () => state.read() as Record<"draft" | "email", { value: string }> }
+}
+
+test("typing a teammate's email leaves the people with access alone, and switching tabs clears the revoke confirmation", async (t) => {
+  const page = sharing(t, false)
+  await settled()
+  const grants = () => words(all(page.root, node => node.tag === "p" && words(node) === "People with access")[0]!.parent!)
+  assert.deepEqual(await renders(() => { page.state().email.value = "new@x" }), [])
+  await press(page.root, "Revoke", 1)
+  assert.equal(grants(), "People with access g1@x Accepted · Can read Revoke g2@x Accepted · Can read Cancel Revoke access")
+  for (let i = 0; i < 2; i++) {
+    await page.tab("Versions")
+    await page.tab("Access")
+    assert.equal(grants(), "People with access g1@x Accepted · Can read Revoke g2@x Accepted · Can read Revoke")
+  }
+  await press(page.root, "Revoke", 0)
+  assert.match(grants(), /g1@x Accepted · Can read Cancel Revoke access g2@x Accepted · Can read Revoke$/)
+  const next = page.details(3, "new ")
+  page.answers.push({ ...next, grants: next.grants.slice(1) })
+  await press(page.root, "Revoke access")
+  assert.equal(grants(), "People with access new g2@x Accepted · Can read Revoke")
+})
+
+test("editing a shared skill leaves its versions and files alone, and a version that fails to load puts the select back", async (t) => {
+  const page = sharing(t, true)
+  await settled()
+  const select = () => byId(page.root, "release-version")
+  const files = () => all(page.root, node => node.tag === "details").map(words)
+  const pick = async (version: number) => {
+    // A browser sets the select's own value before its change event.
+    select().props.value = version;
+    (select().props.onChange as (event: object) => void)({ target: { value: String(version) } })
+    await settled()
+  }
+  assert.deepEqual(files(), ["SKILL.md body 3", "notes.md notes 3"])
+  assert.equal(select().props.disabled, false)
+  page.reads.length = 0
+  page.state().draft.value = "my edit"
+  await settled()
+  assert.deepEqual(page.reads, [])
+  assert.equal(select().props.disabled, true)
+  page.state().draft.value = "body 3"
+  await settled()
+  assert.equal(select().props.disabled, false)
+
+  page.answers.push(undefined)
+  await pick(1)
+  assert.equal(select().props.value, 3)
+  assert.deepEqual(files(), ["SKILL.md body 3", "notes.md notes 3"])
+
+  const loaded = page.details(2, "new ", { latest: 2 })
+  page.answers.push(loaded)
+  await pick(2)
+  assert.equal(select().props.value, 2)
+  assert.deepEqual(files(), ["SKILL.md new body 2", "new notes.md notes 2"])
+  const options = () => select().children.filter(node => node.tag === "option").map(words)
+  assert.ok(options().every(text => text.includes("new me")))
+  assert.deepEqual(options().map(text => text.includes("Latest")), [false, true, false])
+  page.answers.push({ ...loaded, latest: 3 })
+  await pick(2)
+  assert.deepEqual(options().map(text => text.includes("Latest")), [true, false, false])
 })

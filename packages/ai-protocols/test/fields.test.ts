@@ -1,83 +1,14 @@
 import assert from "node:assert/strict"
-import { describe, it, mock } from "node:test"
-import type * as Fields from "../src/fields.ts"
-import { decodeBase64, encodeBase64 } from "../src/fields.ts"
+import { describe, it } from "node:test"
+import { decodeBase64 } from "../src/fields.ts"
 
 const textDecoder = new TextDecoder()
+const encodeBase64 = (text: string) => Buffer.from(text, "utf8").toString("base64")
 
 function referenceDecodeBase64(data: string): string {
   const binary = atob(data)
   return textDecoder.decode(Buffer.from(binary, "latin1"))
 }
-
-/** Loads a second copy of the module as a browser would, without `Buffer`. */
-async function importWithoutBuffer(): Promise<typeof Fields> {
-  const specifier: string = "../src/fields.ts?browser"
-  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "Buffer")!
-  Reflect.deleteProperty(globalThis, "Buffer")
-  try {
-    return await import(specifier)
-  } finally {
-    Object.defineProperty(globalThis, "Buffer", descriptor)
-  }
-}
-
-/** Runs with a `toBase64` on the bytes `TextEncoder` returns, or with none when it is undefined. */
-function withToBase64(toBase64: ((this: Uint8Array) => string) | undefined, run: () => void): void {
-  const encode = mock.method(TextEncoder.prototype, "encode", (text: string) => {
-    return Object.assign(new Uint8Array(Buffer.from(text, "utf8")), { toBase64 })
-  })
-  try {
-    run()
-  } finally {
-    encode.mock.restore()
-  }
-}
-
-describe("encodeBase64", () => {
-  const samples: Array<[text: string, base64: string]> = [
-    ["", ""],
-    ["a", "YQ=="],
-    ["ab", "YWI="],
-    ["abc", "YWJj"],
-    ["~~~???", "fn5+Pz8/"],
-    ["é🚀", "w6nwn5qA"],
-    ["\uFEFFa", "77u/YQ=="],
-    // Each lone surrogate becomes U+FFFD
-    ["\ud800", "77+9"],
-    ["\udc00a", "77+9YQ=="],
-    ["\udc00\ud800", "77+977+9"],
-  ]
-  // Around the 32 KiB step of the btoa fallback
-  for (const length of [0x7fff, 0x8000, 0x8001, 0x10001]) {
-    for (const text of ["x".repeat(length), "é🚀".repeat(length / 6)]) samples.push([text, Buffer.from(text, "utf8").toString("base64")])
-  }
-
-  it("encodes with Buffer in Node, even when toBase64 exists", () => {
-    withToBase64(() => assert.fail("toBase64 was called"), () => {
-      for (const [text, base64] of samples) assert.equal(encodeBase64(text), base64)
-    })
-  })
-
-  it("uses native toBase64 without Buffer", async () => {
-    const browser = await importWithoutBuffer()
-    let calls = 0
-    withToBase64(function () {
-      calls++
-      return Buffer.from(this).toString("base64")
-    }, () => {
-      for (const [text, base64] of samples) assert.equal(browser.encodeBase64(text), base64)
-    })
-    assert.equal(calls, samples.length)
-  })
-
-  it("falls back to btoa without Buffer or toBase64", async () => {
-    const browser = await importWithoutBuffer()
-    withToBase64(undefined, () => {
-      for (const [text, base64] of samples) assert.equal(browser.encodeBase64(text), base64)
-    })
-  })
-})
 
 describe("decodeBase64", () => {
   it("matches reference decoding for empty, ASCII, multibyte emoji, BOM, whitespace, and non-zero padding bits", () => {

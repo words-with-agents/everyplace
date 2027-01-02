@@ -70,6 +70,7 @@ class StreamTranslator {
         this.#add(index, isRecord(event.item) ? event.item : EMPTY_RECORD)
         break
       case "response.content_part.added": {
+        if (this.#lanes.get(index)?.done) break
         const part = isRecord(event.part) ? event.part : EMPTY_RECORD
         if (part.type !== "output_text" && part.type !== "refusal") {
           throw new UnsupportedFeatureError(`output[${index}].content[${String(event.content_index)}].type`)
@@ -80,6 +81,7 @@ class StreamTranslator {
       case "response.output_text.delta":
       case "response.refusal.delta": {
         const lane = this.#lane(index, "message")
+        if (lane.done) break
         if (type === "response.refusal.delta") this.#refusal = true
         if (!lane.open || (typeof event.content_index === "number" && event.content_index > lane.partIndex)) {
           this.#openText(lane, event.content_index)
@@ -91,6 +93,7 @@ class StreamTranslator {
       case "response.refusal.done":
       case "response.content_part.done": {
         const lane = this.#lane(index, "message")
+        if (lane.done) break
         const part = isRecord(event.part) ? event.part : event
         this.#syncText(lane, event.content_index, part)
         if (type === "response.content_part.done") this.#close(lane)
@@ -179,6 +182,7 @@ class StreamTranslator {
     const type = text(item.type)
     if (type !== "message" && type !== "reasoning" && type !== "function_call") throw new UnsupportedFeatureError(`output[${index}].type`)
     const lane = this.#lane(index, type)
+    if (lane.done) return lane
     lane.signature ||= text(item.encrypted_content)
     this.#setCallId(lane, item.call_id)
     lane.name ||= text(item.name)
@@ -230,6 +234,7 @@ class StreamTranslator {
   }
 
   #thinking(lane: Lane, delta: string): void {
+    if (lane.done) return
     if (!lane.open) {
       lane.open = true
       lane.ops.push({ kind: "start", block: { type: "thinking", thinking: "", signature: "" } })
@@ -248,7 +253,7 @@ class StreamTranslator {
   }
 
   #appendArgs(lane: Lane, delta: string): void {
-    if (!delta) return
+    if (lane.done || !delta) return
     lane.args += delta
     if (lane.started) lane.ops.push({ kind: "delta", delta: { type: "input_json_delta", partial_json: delta } })
   }
@@ -286,6 +291,10 @@ class StreamTranslator {
       this.#close(lane)
     }
     lane.done = true
+    // The queued ops hold what is left to send, and lanes live until the stream ends.
+    lane.text = ""
+    lane.args = ""
+    lane.signature = ""
   }
 
   #complete(reply: Payload): void {

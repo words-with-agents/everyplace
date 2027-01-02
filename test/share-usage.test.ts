@@ -147,3 +147,30 @@ test("parallel uploads stop scheduling on 401 and persist confirmed days on part
   })
   assert.deepEqual(retried.sort(), ["2026-11-04", "2026-11-09"])
 })
+
+test("a 401 keeps the days the server confirmed, so the retry sends only the rest", async (t) => {
+  const { data, bodies, send } = setup(t)
+  const now = Date.parse("2027-01-01T10:00:00Z")
+  const days = Array.from({ length: 90 }, (_, i) => new Date(now - (89 - i) * 86_400_000).toISOString().slice(0, 10))
+  const summary = days.map((day, i) => row(day, "tool", "Read", i + 1))
+  const revoked = Object.assign(new Error("Unauthorized"), { status: 401 })
+  await assert.rejects(shareUsage(data, "m1", summary, async (body: any) => {
+    if (body.day === days.at(-1)) throw revoked
+    return send(body)
+  }, now), revoked)
+  assert.equal(bodies.length, 89)
+  await shareUsage(data, "m1", summary, send, now)
+  assert.deepEqual(bodies.slice(89).map(body => body.day), [days.at(-1)])
+  await shareUsage(data, "m1", summary, send, now)
+  assert.equal(bodies.length, 90)
+})
+
+test("a 401 is reported even when the confirmed days cannot be saved", async (t) => {
+  const { data } = setup(t)
+  mkdirSync(join(data, "usage-shared.json"))
+  const summary = [row("2026-12-01", "tool", "Read"), row("2026-12-02", "tool", "Read")]
+  await assert.rejects(shareUsage(data, "m1", summary, async (body: any) => {
+    if (body.day === "2026-12-02") throw Object.assign(new Error("Unauthorized"), { status: 401 })
+    return { stored: true }
+  }), { status: 401 })
+})
