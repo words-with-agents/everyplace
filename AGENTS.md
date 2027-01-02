@@ -76,6 +76,7 @@ These hold for D1 and local SQLite alike. The profile's event history follows it
 | local `services-enabled` | one discovery marker per profile, replaced on sync. It holds no service, tool or key: the gateway reads those live and keeps none |
 | `machines.load`, local `load.json` | the latest reading and day peaks per computer, overwritten on sync; the hourly readings behind them stay on the computer for 24 hours |
 | local `unfinished-writes` | one line per temporary path the running sync or unpair creates under the store lock, removed when it ends; after a power cut, the next one removes those temporary files and removes it |
+| local `codex-provider-*.json` | one probe config and provider hash pair per catalog, with models only for probe snapshots, overwritten on refresh and removed when rules are disabled |
 | local `codex-bundled-cache.json` | one file per computer holding `codex debug models --bundled`, overwritten when the `codex` binary changes |
 | `machines.blob_tag` | one 12-char digest or dirty sentinel per computer, overwritten lazily on read |
 | `workspaces.logo_tag` | one 12-char digest or dirty sentinel per profile, set eagerly on logo write and overwritten lazily on read |
