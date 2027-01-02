@@ -175,6 +175,8 @@ function applyPatch(notice: Notice, patch: NoticePatch): void {
 
 /** Keeps everything in this process. For tests and as the reference for a database-backed store. */
 export function memoryStore(): ConnectStore {
+  // One displaced predecessor per notice until the claim changes or is released.
+  const displaced = new WeakMap<Notice, { holder: string, declined: boolean }>()
   const notices: Notice[] = []
   const byId = new Map<string, Notice[]>()
   const byOwner = new Map<string, Notice[]>()
@@ -271,7 +273,12 @@ export function memoryStore(): ConnectStore {
         let change = patch
         if (patch.declineBy !== undefined) {
           if (notice.takenBy !== patch.declineBy) {
-            if (prior !== patch.declineBy || notice.declined.includes(prior)) continue
+            if (prior !== patch.declineBy) {
+              const pending = displaced.get(notice)
+              if (pending?.holder === patch.declineBy) pending.declined = true
+              continue
+            }
+            if (notice.declined.includes(prior)) continue
             if (notice.takenBy != null) {
               notice.declined.push(prior)
               delete notice.previousHolder
@@ -290,8 +297,17 @@ export function memoryStore(): ConnectStore {
         }
         if (change.takenBy !== undefined) {
           let predecessor = prior
-          if (change.restoreAt !== undefined) predecessor = change.restorePrevious
-          else if (change.takenBy && notice.takenBy && change.takenBy !== notice.takenBy) predecessor = notice.takenBy
+          const pending = displaced.get(notice)
+          displaced.delete(notice)
+          if (patch.restoreAt !== undefined) {
+            predecessor = patch.restorePrevious
+            if (pending?.declined && pending.holder === predecessor && !notice.declined.includes(predecessor)) {
+              notice.declined.push(predecessor)
+            }
+          } else if (change.takenBy && notice.takenBy && change.takenBy !== notice.takenBy) {
+            if (prior) displaced.set(notice, { holder: prior, declined: false })
+            predecessor = notice.takenBy
+          }
           if (predecessor && !(change.declined ?? notice.declined).includes(predecessor)) notice.previousHolder = predecessor
           else delete notice.previousHolder
         }

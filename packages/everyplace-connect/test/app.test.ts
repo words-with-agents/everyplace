@@ -938,7 +938,7 @@ for (const extraRetry of [false, true]) test(`a predecessor's decline survives a
   assert.deepEqual((await store.find("ada", {}))[0]!.declined, ["one", "two"])
 })
 
-test("rolling back a third claim restores the second holder's predecessor", async () => {
+for (const timing of ["during", "after"]) test(`a predecessor declines ${timing} rollback of a third claim`, async () => {
   const controller = new AbortController()
   const store = memoryStore()
   const app = createConnectApp({
@@ -947,7 +947,10 @@ test("rolling back a third claim restores the second holder's predecessor", asyn
       ...store,
       async update(owner, match, patch) {
         const result = await store.update(owner, match, patch)
-        if (patch.takenBy === "three") controller.abort()
+        if (patch.takenBy === "three") {
+          if (timing === "during") await ack(app, { id: match.ids![0]!, status: "elsewhere", listener: "one" })
+          controller.abort()
+        }
         return result
       },
     },
@@ -962,7 +965,7 @@ test("rolling back a third claim restores the second holder's predecessor", asyn
   assert.equal((await app.feed(request)).status, 204)
   await post(app, "bye", { id: "three" })
   const decline = (listener: string) => ack(app, { id: notice.id, status: "elsewhere", listener })
-  await decline("one")
+  if (timing === "after") await decline("one")
   assert.equal((await decline("two")).body.status, "gone")
   assert.deepEqual((await store.find("ada", {}))[0]!.declined, ["one", "two"])
 })
