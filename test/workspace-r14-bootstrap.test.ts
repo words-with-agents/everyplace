@@ -1,3 +1,4 @@
+import { resolvePromptItemId } from "../app/utils/action-prompt.ts"
 import assert from "node:assert/strict"
 import { Buffer } from "node:buffer"
 import { readFileSync } from "node:fs"
@@ -485,6 +486,12 @@ test("ItemEditor managed-skill save guard fetches missing files, publishes on ve
   const stub = { render: () => null }
   const load = (name: string) => {
     if (name === "vue") return vue
+    if (name === "vite-hub/ui") {
+      const layout = vue.defineComponent({ inheritAttrs: false, setup(_, { slots }) {
+        return () => Object.values(slots).map(slot => slot?.({}))
+      } })
+      return { DocumentEditor: layout, DocumentHeaderRow: layout }
+    }
     if (name === "@vueuse/core") return { useEventListener() {}, formatTimeAgo: () => "" }
     if (name === "../ui/InlineEdit.vue") return inlineEditMod.exports.default
     if (name === "../../../shared/item-rules") return itemRules
@@ -710,10 +717,19 @@ test("SkillsView and DesignSheet hydrate deferred files on select, show loading 
   const fetchedUrls: string[] = []
   let resolver = Promise.withResolvers<Item>()
   const hydratedEvents: [string, number, Record<string, string>][] = []
+  const pendingFile = vue.ref(false)
+  const routeKey = vue.ref(0)
   const skillsViewMod: { exports: { default?: vue.Component } } = { exports: {} }
   new Function("require", "module", "useComputerScope", "useLazyFetch", "$fetch", "problemText", skillsViewCode)(
     (name: string) => {
       if (name === "vue") return vue
+      if (name === "./SkillFile.vue") return {
+        props: ["skill", "path"],
+        setup(props: { skill: Item; path: string }, { expose }: vue.SetupContext) {
+          expose({ pending: pendingFile, finishEditing: () => !pendingFile.value })
+          return () => vue.h("div", props.skill.files?.[props.path])
+        },
+      }
       if (name === "./DesignSheet.vue") return DesignSheetComp
       if (name === "./LoadError.vue") return loadErrorStub
       if (name === "../../utils/skill-source") return skillSourceUtils
@@ -774,7 +790,8 @@ test("SkillsView and DesignSheet hydrate deferred files on select, show loading 
       return () => vue.h(skillsViewMod.exports.default!, {
         workspace: wsRef.value,
         adding: false,
-        itemId: designSkill.id,
+        key: routeKey.value,
+        itemId: resolvePromptItemId(wsRef.value, wsRef.value.id, designSkill.id, "skills"),
         onHydrated: (itemId: string, version: number, files: Record<string, string>) => {
           hydratedEvents.push([itemId, version, files])
         },
@@ -809,7 +826,7 @@ test("SkillsView and DesignSheet hydrate deferred files on select, show loading 
   const attachmentBtn = findNode(root, n => n.tag === "button" && nodeText(n) === "palette.md")
   assert.ok(attachmentBtn)
   invokeProp(attachmentBtn, "onClick")
-  await vue.nextTick()
+  await new Promise(resolve => setImmediate(resolve))
   assert.match(nodeText(root), /# Palette v1/)
   assert.equal(fetchedUrls.length, 1)
 
@@ -853,6 +870,22 @@ test("SkillsView and DesignSheet hydrate deferred files on select, show loading 
   const iframeV2 = findNode(root, n => n.tag === "iframe")
   assert.ok(iframeV2)
   assert.match(String(iframeV2.props.srcdoc), /Sheet v2/)
+
+  // Reopen via a deep link, then delete the last skill remotely without changing the route.
+  routeKey.value++
+  wsRef.value = { ...wsRef.value, items: [{ ...designSkill, files: filesV1 }] }
+  await new Promise(resolve => setImmediate(resolve))
+  const linkedFile = findNode(root, n => n.tag === "button" && nodeText(n) === "palette.md")
+  assert.ok(linkedFile)
+  invokeProp(linkedFile, "onClick")
+  await new Promise(resolve => setImmediate(resolve))
+  pendingFile.value = true
+  wsRef.value = { ...wsRef.value, items: [] }
+  await vue.nextTick()
+  assert.match(nodeText(root), /# Palette v1/)
+  pendingFile.value = false
+  await vue.nextTick()
+  assert.doesNotMatch(nodeText(root), /# Palette v1/)
 })
 
 test("GET /api/workspaces/:id/logo serves binary PNG with ETag/304/immutable/nosniff, shrinks workspaceIndex, and WorkspaceSettings omits unchanged logo URL on rename", async (t) => {

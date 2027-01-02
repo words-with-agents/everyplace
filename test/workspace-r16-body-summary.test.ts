@@ -499,6 +499,12 @@ test("ItemEditor fails closed while bodyDeferred is true, hydrates draft cleanly
   }
   const load = (name: string) => {
     if (name === "vue") return vue
+    if (name === "vite-hub/ui") {
+      const layout = vue.defineComponent({ inheritAttrs: false, setup(_, { slots }) {
+        return () => Object.values(slots).map(slot => slot?.({}))
+      } })
+      return { DocumentEditor: layout, DocumentHeaderRow: layout }
+    }
     if (name === "@vueuse/core") return { useEventListener() {}, formatTimeAgo: () => "" }
     if (name === "../ui/InlineEdit.vue") return inlineEditMod.exports.default
     if (name === "./LoadError.vue") return loadErrorStub

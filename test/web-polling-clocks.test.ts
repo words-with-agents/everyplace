@@ -337,6 +337,12 @@ test("MachineStatus, TailscalePeers, TeleproxySettings, and ItemEditor drop unpa
   const editorMod: { exports: { default?: vue.Component } } = { exports: {} }
   const stub = { render: () => null }
   const editorModules: Record<string, unknown> = {
+    "vite-hub/ui": {
+      DocumentEditor: vue.defineComponent({
+        inheritAttrs: false,
+        setup: (_, { attrs, slots }) => () => vue.h("div", { class: attrs.class }, [slots.toolbar?.(), slots.body?.()]),
+      }),
+    },
     vue,
     "@vueuse/core": {
       useEventListener() {},

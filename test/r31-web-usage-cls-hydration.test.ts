@@ -80,6 +80,12 @@ test("the editor keeps its place while a body loads, and waits for the visual ed
     useToast: () => ({ add() {} }), useRouter: () => ({ beforeEach: () => () => {} }),
   }
   const modules = {
+    "vite-hub/ui": {
+      DocumentEditor: vue.defineComponent({
+        inheritAttrs: false,
+        setup: (_, { attrs, slots }) => () => vue.h("div", { class: attrs.class }, slots.body?.() ?? slots.default?.()),
+      }),
+    },
     "@vueuse/core": { useEventListener() {}, formatTimeAgo: () => "" },
     "../../../shared/item-rules": itemRules, "../../../shared/skill-fields": skillFields,
   }

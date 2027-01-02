@@ -20,7 +20,9 @@ import AgentMatrix from "./AgentMatrix.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 import SkillLibraryControls from "./SkillLibraryControls.vue"
 import PageHeader from "./PageHeader.vue"
+import type SkillFileType from "./SkillFile.vue"
 
+const SkillFile = defineAsyncComponent(() => import("./SkillFile.vue"))
 const AddSkillForm = defineAsyncComponent(() => import("./AddSkillForm.vue"))
 const DesignSheet = defineAsyncComponent(() => import("./DesignSheet.vue"))
 const ItemEditor = defineAsyncComponent(() => import("./ItemEditor.vue"))
@@ -76,10 +78,27 @@ const skills = computed(() => items.value
   .map(item => enrich(item, hydratedItems.value.get(itemCacheKey(item))))
   .sort((a, b) => collator.compare(a.name, b.name)))
 const selection = ref<string | null>()
-const selectedId = computed(() => selection.value === undefined ? props.itemId : selection.value)
-const selected = computed(() => skills.value.find(skill => skill.id === selectedId.value))
+const fileEditor = ref<InstanceType<typeof SkillFileType>>()
+const selectedId = computed<string | null | undefined>(previous => {
+  if (selection.value !== undefined) return selection.value
+  // A poll can invalidate the deep link while the route still points to this skill.
+  if (props.itemId === "" && fileEditor.value?.pending) return previous
+  return props.itemId
+})
+const liveSkill = computed(() => skills.value.find(skill => skill.id === selectedId.value))
 const editor = ref<InstanceType<typeof ItemEditorType>>()
-const finishEditing = () => editor.value?.finishEditing() ?? Promise.resolve(true)
+// Keep the panel mounted across a remote deletion until the draft is safe to close.
+const panel = computed<{ workspaceId: string; skill: Skill } | undefined>(previous => {
+  const workspaceId = props.workspace.id
+  if (liveSkill.value) return { workspaceId, skill: liveSkill.value }
+  if (previous?.workspaceId === workspaceId && previous.skill.id === selectedId.value && fileEditor.value?.pending) return previous
+  return undefined
+})
+const selected = computed(() => panel.value?.skill)
+async function finishEditing() {
+  if (fileEditor.value && !fileEditor.value.finishEditing()) return false
+  return editor.value?.finishEditing() ?? true
+}
 const tree = useTemplateRef("tree")
 watch(selectedId, async id => {
   if (!id) return
@@ -163,15 +182,26 @@ function retryItem() {
 }
 
 const file = ref("")
+async function selectFile(path: string) {
+  if (path === file.value || (fileEditor.value && !fileEditor.value.finishEditing())) return
+  if (!file.value && editor.value) {
+    const current = editor.value
+    if (!await current.finishEditing() || editor.value !== current || file.value) return
+  }
+  file.value = path
+}
+function pickFile(event: Event) {
+  const picker = event.target as HTMLSelectElement
+  selectFile(picker.value)
+  picker.value = file.value
+}
 const openFirst = () => { file.value = itemFilePaths(selected.value).includes(DESIGN_SHEET) ? DESIGN_SHEET : "" }
 // Keyed on the skill, not the id, so a skill that arrives after it was selected still opens its sheet.
 watch(() => selected.value?.id, openFirst, { immediate: true })
 // The design sheet has its own row above SKILL.md.
 const paths = computed(() => itemFilePaths(selected.value).filter(path => path !== DESIGN_SHEET))
 const sheetOpen = computed(() => file.value === DESIGN_SHEET && Boolean(selected.value?.design))
-const attachmentOpen = computed(() => Boolean(file.value) && !sheetOpen.value && paths.value.includes(file.value))
-const attachment = computed(() => selected.value?.files?.[file.value])
-const skillOpen = computed(() => !sheetOpen.value && !attachmentOpen.value)
+const skillOpen = computed(() => !file.value)
 const editorMounted = ref(false)
 watch([selectedId, skillOpen], ([id, open], [prevId]) => {
   if (id !== prevId) editorMounted.value = false
@@ -179,7 +209,7 @@ watch([selectedId, skillOpen], ([id, open], [prevId]) => {
 }, { immediate: true })
 // Another agent can remove the open file. The picker has no option for it then, so go back to SKILL.md.
 watch(() => file.value === DESIGN_SHEET ? Boolean(selected.value?.design) : !file.value || paths.value.includes(file.value), listed => {
-  if (!listed) file.value = ""
+  if (!listed) selectFile("")
 })
 const folders = computed(() => Map.groupBy(paths.value, path => path.slice(0, path.lastIndexOf("/") + 1)))
 const detail = useTemplateRef("detail")
@@ -277,7 +307,7 @@ function deleted() {
 
 <template>
   <AddSkillForm v-if="adding" :workspace="workspace" @cancel="emit('go', 'skills')" @created="created" @refresh="emit('refresh')" />
-  <div v-else-if="!skills.length" class="mx-auto w-full max-w-4xl lg:px-10 lg:py-12">
+  <div v-else-if="!skills.length && !selected" class="mx-auto w-full max-w-4xl lg:px-10 lg:py-12">
     <PageHeader title="Skills" :intro="intro">
       <UiButton icon="i-lucide-plus" label="Add skill" @click="emit('go', 'add-skill')" />
       <CopyPrompt action="skill" :workspace="workspace" />
@@ -314,8 +344,8 @@ function deleted() {
                 <span v-if="updates.has(skill.id)" class="shrink-0 text-xs text-muted">v{{ updates.get(skill.id) }} available</span>
               </button>
               <div v-if="selectedId === skill.id" class="explorer-branch text-xs">
-                <button v-if="skill.design" type="button" class="everyplace-nav" :aria-current="sheetOpen ? 'page' : undefined" @click="file = DESIGN_SHEET">Design sheet</button>
-                <button type="button" class="everyplace-nav" :aria-current="skillOpen ? 'page' : undefined" @click="file = ''">SKILL.md</button>
+                <button v-if="skill.design" type="button" class="everyplace-nav" :aria-current="sheetOpen ? 'page' : undefined" @click="selectFile(DESIGN_SHEET)">Design sheet</button>
+                <button type="button" class="everyplace-nav" :aria-current="skillOpen ? 'page' : undefined" @click="selectFile('')">SKILL.md</button>
                 <div v-for="[folder, paths] in folders" :key="folder">
                   <div v-if="folder" class="flex items-center gap-1 px-2 py-1 text-muted">
                     <UiIcon name="i-lucide-folder" /><span class="truncate">{{ folder.slice(0, -1) }}</span>
@@ -323,7 +353,7 @@ function deleted() {
                   <div :class="folder && 'explorer-branch'">
                     <button
                       v-for="path in paths" :key="path" type="button" class="everyplace-nav"
-                      :aria-current="file === path ? 'page' : undefined" @click="file = path"
+                      :aria-current="file === path ? 'page' : undefined" @click="selectFile(path)"
                     >
                       <span class="truncate" :title="path">{{ path.slice(folder.length) }}</span>
                     </button>
@@ -343,19 +373,15 @@ function deleted() {
       <UiButton class="lg:hidden" variant="ghost" icon="i-lucide-arrow-left" label="All skills" @click="select()" />
       <label v-if="paths.length || selected.design" class="mb-3 block text-sm lg:hidden">
         <span class="font-medium">Skill file</span>
-        <select v-model="file" class="mt-1 block w-full rounded-md border border-default bg-default px-2 py-2">
+        <select :value="file" @change="pickFile" class="mt-1 block w-full rounded-md border border-default bg-default px-2 py-2">
           <option v-if="selected.design" :value="DESIGN_SHEET">Design sheet</option>
           <option value="">SKILL.md</option>
           <option v-for="path in paths" :key="path" :value="path">{{ path }}</option>
         </select>
       </label>
-      <DesignSheet v-if="sheetOpen" :skill="selected" :workspace="workspace" :loading="itemPending" :error="loadItemError" @close="file = ''" @retry="retryItem()" />
-      <template v-else-if="attachmentOpen">
-        <div class="explorer-bar"><button type="button" @click="file = ''">{{ selected.name }}</button> / <span class="truncate">{{ file }}</span></div>
-        <pre v-if="attachment !== undefined" class="mt-4 text-sm whitespace-pre-wrap wrap-anywhere">{{ attachment }}</pre>
-        <LoadError v-else-if="loadItemError" :description="loadItemError ?? undefined" class="mt-4" title="File unavailable" label="Retry" @retry="retryItem()" />
-        <p v-else role="status" class="mt-4 text-sm text-muted">Loading file…</p>
-      </template>
+      <DesignSheet v-if="sheetOpen" :skill="selected" :workspace="workspace" :loading="itemPending" :error="loadItemError" @close="selectFile('')" @retry="retryItem()" />
+      <SkillFile v-else-if="file" ref="fileEditor" :key="file" :skill="selected" :path="file" :workspace="workspace"
+        :removed="!liveSkill" :loading="!!liveSkill && needsItemHydration(selected)" :error="loadItemError" @retry="retryItem()" @back="selectFile('')" @refresh="emit('refresh')" />
       <ItemEditor v-if="editorMounted" v-show="skillOpen" ref="editor" :item="selected" :update-version="updates.get(selected.id)" :workspace="workspace" :loading="itemPending" :error="loadItemError" @saved="emit('refresh')" @deleted="deleted" @refresh="emit('refresh')" @retry="retryItem()" />
     </div>
     <section v-else ref="list" class="explorer-panel">
