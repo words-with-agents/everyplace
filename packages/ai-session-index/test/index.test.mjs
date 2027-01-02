@@ -7,6 +7,8 @@ import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
+import { setFlagsFromString } from "node:v8"
+import { runInNewContext } from "node:vm"
 import { sessionSearch } from "@everyplace/ai-session-index"
 import { readNew } from "@everyplace/ai-session-index/read"
 import { scanT3, scanTranscripts, T3_SEARCH_THREADS } from "@everyplace/ai-session-index/sources"
@@ -1250,4 +1252,37 @@ test("search raw-buffer fast-path skips large noise lines and falls back on all 
   writeFileSync(file, encode(claude(project, "needle before-corrupt")) + corruptBig + "\n")
   assert.equal(search({ query: "needle before-corrupt" }).skipped, 1)
   assert.throws(() => scanTranscripts(home, "claude", new Set([project]), (_p, _r, read) => read(() => {}), false, { env }), SyntaxError)
+})
+
+test("excerpts of prompts with a huge word keep their exact text and not the whole prompt", t => {
+  setFlagsFromString("--expose-gc")
+  const gc = runInNewContext("gc")
+  const { project, file, search } = fixture(t)
+  const heads = [
+    "needle " + "a".repeat(700),
+    // The cut at 640 falls inside the emoji and leaves half of it.
+    "needle " + "x".repeat(632) + "😀",
+    "needle é🔔 " + "ñ".repeat(700),
+  ]
+  const write = size => {
+    const prompts = Array.from({ length: 12 }, (_, i) => heads[i % heads.length] + "X".repeat(size))
+    writeFileSync(file, encode(...prompts.map((prompt, i) => ({ ...claude(project, prompt), uuid: "turn" + i }))))
+    return prompts.map(prompt => prompt.slice(0, 640)).sort()
+  }
+  const query = { query: "needle", limit: 50 }
+  // One size on each side of the 4,096 characters where excerpts start to be copied.
+  for (const size of [3000, 5000, 200_000]) {
+    const expected = write(size)
+    const excerpts = search(query).matches.map(match => match.excerpt).sort()
+    assert.equal(excerpts.length, 12)
+    assert.ok(excerpts.every((excerpt, i) => excerpt === expected[i]))
+    assert.equal(excerpts.filter(excerpt => excerpt.endsWith("x\ud83d")).length, 4)
+  }
+  gc()
+  const before = process.memoryUsage().heapUsed
+  const kept = Array.from({ length: 4 }, () => search(query))
+  gc()
+  const bytes = process.memoryUsage().heapUsed - before
+  assert.equal(kept.flatMap(result => result.matches).length, 48)
+  assert.ok(bytes < 1024 * 1024, `48 excerpts keep ${bytes} bytes`)
 })

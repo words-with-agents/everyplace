@@ -860,6 +860,8 @@ for (const source of ["claude", "codex"] as const) {
 
   /** A transcript over 1 MiB, by default outside the selected project, and a scan that reports the transcript bytes it read. */
   const unrelated = (t: TestContext, lines: object[] = [start("/private-other"), publish("first")]) => {
+    // Keep incremental and full scans in the same UTC reporting window across midnight.
+    t.mock.timers.enable({ apis: ["Date"], now: Date.parse(timestamp) })
     const { home, data, checkFiles } = fixture(t)
     const dir = join(home, source === "claude" ? ".claude/projects" : ".codex/sessions")
     mkdirSync(dir, { recursive: true })
@@ -1124,8 +1126,7 @@ for (const source of ["claude", "codex"] as const) {
     await check()
     assert.equal(runs().length, 3)
     assert.equal(cursor(), undefined)
-    const now = Date.now()
-    t.mock.method(Date, "now", () => now + 400_000)
+    t.mock.timers.setTime(Date.now() + 400_000)
     appendFileSync(file, messages(publish("later")))
     assert.ok((await check()).bytes > 1 << 20)
     assert.equal(runs().length, 4)
