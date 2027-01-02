@@ -738,6 +738,45 @@ test("a history minimum reaches enrolled Claude and launcher accounts without sh
   assert.equal(syncSettings(where, config), "conflict")
 })
 
+test("the memory switch reaches Codex, enrolled Claude and launcher accounts, and turns back on", t => {
+  const { home } = temp(t)
+  const where = paths({ EVERYPLACE_TEST_HOME: home })
+  const config = { server: "https://example.com", workspaceId: "ws_one", machineId: "mc_one", token: "pair" }
+  const codex = join(home, ".codex/config.toml")
+  const enrolled = join(home, ".claude/settings.json")
+  const account = join(where.data, "accounts/claude/one/settings.json")
+  const write = (file: string, text: string) => {
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, text)
+  }
+  const publish = (_memory?: unknown) => apply({ items: [item("script", "agent-settings.json",
+    JSON.stringify({ laptop: { codex: {}, claude: {} }, _memory }))], store: where.store, home })
+  const claudeMemory = () => [enrolled, account].map(file => JSON.parse(readFileSync(file, "utf8")).autoMemoryEnabled)
+  const toml = (enabled: boolean) => `[features]\nmemories = ${enabled} # mine\n\n[memories]\nuse_memories = true\n`
+  write(codex, toml(true))
+  write(enrolled, "{}")
+  write(account, '{"autoMemoryEnabled":true}')
+  publish()
+  assert.equal(syncSettings(where, config, "enable", "laptop"), "synced")
+  assert.deepEqual(claudeMemory(), [undefined, true])
+  for (const enabled of [false, true]) {
+    publish(enabled)
+    assert.equal(syncSettings(where, config, "check"), "pending")
+    assert.equal(syncSettings(where, config), "synced")
+    assert.equal(readFileSync(codex, "utf8"), toml(enabled))
+    assert.deepEqual(claudeMemory(), [enabled, enabled])
+    assert.equal(syncSettings(where, config, "check"), "synced")
+  }
+  for (const [before, after] of [["", "\n[features]\nmemories = false\n"], ["[features]\napps = false\n", "[features]\nmemories = false\napps = false\n"]]) {
+    write(codex, before)
+    publish(false)
+    assert.equal(syncSettings(where, config), "synced")
+    assert.equal(readFileSync(codex, "utf8"), after)
+  }
+  publish("off")
+  assert.equal(syncSettings(where, config), "conflict")
+})
+
 test("a history minimum reports Codex limits without overwriting them", t => {
   const { home } = temp(t)
   const where = paths({ EVERYPLACE_TEST_HOME: home })

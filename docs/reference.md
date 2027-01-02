@@ -308,6 +308,8 @@ Updated clients extend Claude Code retention for enrolled profiles and launcher 
 
 After sync, call `run_doctor` and check `get_doctor` for the same run. Each computer that verified the minimum reports `doctor.result.files.historyDays`. A missing value leaves retention unverified, including on older clients.
 
+To turn off agent memory on every enrolled computer, add `"_memory": false` beside `"laptop"`. Claude Code, including its launcher accounts, and Codex then stop reading and saving memories from their next session. Saved memory files stay where they are. Use `true` to turn memory on again. Removing the line leaves each computer as it is. Gemini CLI and Antigravity are outside this setting, and older clients ignore it.
+
 To give every enrolled computer the same [Claude Code](https://code.claude.com/docs/en/hooks) or [Codex](https://learn.chatgpt.com/docs/hooks) hooks, add `_shared` beside `"laptop"`. For Claude it can also set `attribution`, the text Claude Code adds to commits and pull requests.
 
 ```json
