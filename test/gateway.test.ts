@@ -165,7 +165,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
     assert.equal(await main(["gateway", ...flags], { env, input, output }), 0)
     assert.ok(!/private|ephemeral|https?:/.test(expectedUrl ? text.replace(expectedUrl, "") : text))
     // Reads that overlap answer as they finish, so the replies are put back in request order.
-    return text.trim().split("\n").filter(Boolean).map(line => JSON.parse(line)).sort((a, b) => a.id - b.id)
+    return text.trim().split("\n").filter(Boolean).map(line => JSON.parse(line)).filter(reply => "id" in reply).sort((a, b) => a.id - b.id)
   }
   const starts = () => readFileSync(join(home, "starts"), "utf8").length
   const checks = () => readFileSync(join(home, "checks"), "utf8").length
@@ -529,9 +529,9 @@ test("a cold search skips OAuth discovery for public docs, then reads with the C
     disabled: { url: "https://example.test/mcp", enabled: false },
   } })
   const flags = ["--codex-home", home, "--allow", read.path, "--allow", "local.get-page", "--prompt", read.path]
-  const [search, direct, batch, again, prompts] = await run([
+  const [search, direct, batch, again, , prompts] = await run([
     request("search"), request("execute", one(read.path, read.input)),
-    request("execute", many([read])), request("search"), { method: "prompts/list" },
+    request("execute", many([read])), request("search"), { method: "prompts/list" }, { method: "prompts/list" },
   ], flags)
   assert.deepEqual(JSON.parse(search.result.content[0].text), [
     { path: read.path, description: "Read a document", inputSchema: { type: "object" } },
@@ -1037,11 +1037,11 @@ test("allowed Drop watch prompts are listed and returned through native MCP prom
   const { run, home, calls } = fixture(t)
   const servers = ["reviews", "signed-out", "unknown", "insecure"]
   const flags = ["--codex-home", home, ...servers.flatMap(server => ["--allow", `${server}.get_watch_prompt`])]
-  const [init, list, prompt] = await run([
-    { method: "initialize", params: { protocolVersion: "2025-06-18" } }, { method: "prompts/list" },
+  const [init, , list, prompt] = await run([
+    { method: "initialize", params: { protocolVersion: "2025-06-18" } }, { method: "prompts/list" }, { method: "prompts/list" },
     { method: "prompts/get", params: { name: watch.path, arguments: watch.input } },
   ], flags, watchUrl)
-  assert.deepEqual(init.result.capabilities, { tools: {}, prompts: {} })
+  assert.deepEqual(init.result.capabilities, { tools: {}, prompts: { listChanged: true } })
   assert.deepEqual(list.result.prompts, [{ name: watch.path, description: "Get the Drop watch prompt",
     arguments: ["drops", "folder", "events", "from", "harness"].map(name => ({ name, required: false })),
     _meta: { "everyplace/backing": "tool" } }])
@@ -1059,7 +1059,7 @@ test("profiles without an allowed, signed-in Drop connection expose no watch pro
   assert.deepEqual(absent[0].result.capabilities, { tools: {} })
   assert.ok(absent.slice(1).every(reply => reply.error?.code === -32601))
   const denied = ["signed-out", "unknown", "insecure"]
-  const [list, ...gets] = await run([{ method: "prompts/list" }, ...denied.map(server =>
+  const [, list, ...gets] = await run([{ method: "prompts/list" }, { method: "prompts/list" }, ...denied.map(server =>
     ({ method: "prompts/get", params: { name: `${server}.get_watch_prompt`, arguments: watch.input } }))],
   ["--codex-home", home, ...denied.flatMap(server => ["--allow", `${server}.get_watch_prompt`])])
   assert.deepEqual(list.result.prompts, [])
