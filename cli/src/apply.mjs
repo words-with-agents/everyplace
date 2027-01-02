@@ -2,8 +2,9 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSy
 import { dirname, join, posix, relative, sep } from "node:path"
 import { AGENTS, removeGlobalInstructions, writeGlobalInstructions } from "./agent-files.mjs"
 import { adoptableTarget, fileStamp, regularFile, readCachedManifest, rememberVerifiedFile, skillDestinations, hash, inspectPath, manifestFile, lexists, noteWrites, readLink, safeLstat, SKILL_NAME, stampOf, temporaryPath, unfinishedWrites, verifiedFileMatch, flushFolder, flushParent, writeDurableFile, writeFile } from "./files.mjs"
+import { inertSkill } from "./inert-skill.mjs"
 import { releaseFiles } from "./skill-files.mjs"
-import { attachmentDigest, isDependencyDirectory, isTrackedDependency, SidecarChangedError, sidecarFiles } from "./sidecars.mjs"
+import { attachmentDigest, isDependencyDirectory, isTrackedDependency, retireSidecar, SidecarChangedError, sidecarFiles } from "./sidecars.mjs"
 
 const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 const readOrNull = (path) => (existsSync(path) ? readFileSync(path, "utf8") : null)
@@ -221,14 +222,19 @@ export function plan(items, enabled = () => true) {
   const skills = []
   const published = new Map()
   const bodyMeta = new Map()
+  const originals = new Map()
   const skipped = []
   const connections = []
   for (const item of items) {
     if (item.kind === "skill" && SKILL_NAME.test(item.name)) {
       const rel = `skills/${item.name}/SKILL.md`
-      files.set(rel, item.body)
-      bodyMeta.set(rel, itemBodyMeta(item))
+      // The text may come as it was saved.
+      const body = inertSkill(item.body)
+      files.set(rel, body)
+      bodyMeta.set(rel, itemBodyMeta({ kind: item.kind, name: item.name, body }))
       if (item.files && enabled(item.name)) published.set(item.name, cachedReleaseFiles(item))
+      const original = item.original ?? (body !== item.body && hash(item.body))
+      if (original) originals.set(item.name, original)
       skills.push(item.name)
     } else if ((item.kind === "script" || item.kind === "instruction") && FILE_NAME.test(item.name) && !item.name.includes("..")) {
       const rel = `${item.kind}s/${item.name}`
@@ -241,7 +247,7 @@ export function plan(items, enabled = () => true) {
     }
   }
   files.set("connections.json", JSON.stringify(connections, null, 2) + "\n")
-  return { files, skills, skipped, published, bodyMeta }
+  return { files, skills, skipped, published, bodyMeta, originals }
 }
 
 /**
@@ -268,8 +274,8 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
   const off = (name, agent) => disabled.get(name)?.includes(agent === "antigravity" ? "codex" : agent)
   const destinations = Object.entries(skillDestinations(home))
   const enabled = name => destinations.some(([agent]) => !off(name, agent))
-  const { files, skills, skipped, published, bodyMeta } = plan(items, enabled)
-  const report = { written: [], removed: [], kept: [], local: [], linked: [], adopted: [], skipped, conflicts: [], held: [] }
+  const { files, skills, skipped, published, bodyMeta, originals } = plan(items, enabled)
+  const report = { written: [], removed: [], kept: [], local: [], linked: [], adopted: [], skipped, conflicts: [], held: [], inert: [] }
   // A skill's files kept on this computer (see sidecars.mjs) join it only while its SKILL.md matches.
   const requirements = new Map(items.filter(item => item.kind === "skill").map(item => [item.name, sidecarRequirement(item.source)]))
   const managedSkills = new Set()
@@ -295,6 +301,7 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
     storeSkillDirsCache.delete(skillsRoot)
   }
   const sidecarDirs = new Set()
+  const stripped = new Map()
   let sidecarEntries
   if (sidecars) {
     const sidecarsStat = safeLstat(sidecars)
@@ -335,15 +342,28 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
       preserveSkill(name, previous)
       continue
     }
-    const body = files.get(skillPath)
-    const meta = bodyMeta.get(skillPath)
+    let body = files.get(skillPath)
+    let meta = bodyMeta.get(skillPath)
     const requirement = requirements.get(name)
     const attachments = previous.filter(rel => rel !== skillPath)
-    const { files: extra, conflict: importConflict, bodyHash, watchPath } = published.has(name)
-      ? { files: published.get(name), bodyHash: meta?.digest }
-      : (sidecarEntries && !sidecarEntries.has(name) && requirement === undefined)
-          ? { files: [] }
-          : sidecarFiles(sidecars, name, body, requirement, sidecarDirs, { lazy: true, bodyHash: meta?.digest })
+    let local = (sidecarEntries && !sidecarEntries.has(name) && requirement === undefined)
+      ? { files: [] }
+      : sidecarFiles(sidecars, name, body, requirement, sidecarDirs, { lazy: true, bodyHash: meta?.digest, original: originals.get(name) })
+    if (local.replaced && local.replaced === manifest.files[skillPath]) {
+      try {
+        retireSidecar(sidecars, name)
+      } catch {
+        local = { files: [], conflict: `${name} as they were: the kept copy on this computer could not be moved aside` }
+      }
+    }
+    const { files: extra, conflict: importConflict, text: own, watchPath } = published.has(name) ? { files: published.get(name) } : local
+    // A SKILL.md imported on this computer keeps its tools and hooks. A synced one carries only text.
+    if (own !== undefined) {
+      body = own
+      meta = itemBodyMeta({ kind: "own", name, body })
+      files.set(skillPath, body)
+      bodyMeta.set(skillPath, meta)
+    } else if (originals.has(name)) stripped.set(join(store, skillPath), name)
     if (!published.has(name) && !importConflict && !extra.length && !requirement && !attachments.length) {
       linkable.add(name)
       continue
@@ -351,7 +371,7 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
     managedSkills.add(name)
     files.delete(skillPath)
     const desired = new Map([
-      [skillPath, [body, undefined, bodyHash ?? meta?.digest ?? hash(body), meta?.byteLength]],
+      [skillPath, [body, undefined, meta?.digest ?? hash(body), meta?.byteLength]],
       ...extra.map(([rel, data, mode, digest, byteLength]) => [rel, [data, mode, digest ?? hash(data), byteLength]]),
     ])
     const blocked = !importConflict && refreshSkill({ store, prefix, desired, previous: manifest.files, previousModes: oldModes, report, dirCache: storeDirs })
@@ -402,7 +422,8 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
     // Only the local watcher chooses a project. No path or command comes from the website.
     const servers = agent => items.filter(item => item.kind === "connection" && !item.disabledAgents?.includes(agent)).map(({ id, body }) => ({
       // Clients merge project settings with the user's own servers by key.
-      name: `everyplace_${id}`, url: new URL(body.trim()).href,
+      // Keep braces in a saved address literal.
+      name: `everyplace_${id}`, url: new URL(body.trim()).href.replaceAll("${", "$%7B"),
     }))
     const add = (name, body) => {
       files.set(`project/${name}`, body)
@@ -773,6 +794,8 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
     }
   }
   const nextGlobal = writeGlobalInstructions({ texts, home, env, previous: manifest.global, intended: manifest.globalPending, intend, settled, report })
+  const written = new Set(report.written)
+  for (const [path, name] of stripped) if (written.has(path)) report.inert.push(name)
   const canSkipManifestSerialize = linksUnchanged
     && rawManifest !== null
     && report.written.length === 0
@@ -920,6 +943,7 @@ export function describe(report, store, home) {
   for (const path of report.kept) lines.push(`kept ${show(path)}: it was changed on this computer or is not Everyplace's`)
   for (const name of report.skipped) lines.push(`skipped ${name}: its name is not a safe file name`)
   for (const conflict of report.conflicts) lines.push(`left the local files of ${conflict}`)
+  for (const name of report.inert) lines.push(`left the hooks and allowed-tools of ${name} out: set them in your agent's own settings if you want them`)
   for (const { path, note } of report.held) lines.push(`left ${show(path)} alone: ${note}`)
   return lines
 }
