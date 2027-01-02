@@ -506,7 +506,7 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
       [skillPath, [body, undefined, meta?.digest ?? hash(body), meta?.byteLength]],
       ...extra.map(([rel, data, mode, digest, byteLength]) => [rel, [data, mode, digest ?? hash(data), byteLength]]),
     ])
-    const plan = !importConflict && refreshSkill({ store, prefix, desired, previous: previousFiles, previousModes: oldModes, report, dirCache: storeDirs, waits: published.has(name) || !extra.length ? waits : undefined })
+    const plan = !importConflict && refreshSkill({ store, prefix, desired, previous: previousFiles, previousModes: oldModes, report, dirCache: storeDirs, waits })
     if (plan?.waiting) {
       preserveSkill(name, previous)
       if (regularFile(store, skillPath, storeDirs)) linkable.add(name)

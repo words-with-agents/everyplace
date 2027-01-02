@@ -198,6 +198,24 @@ test("a named file stays when the profile removes it, so another version cannot 
   assert.equal(pc.read(CHECK), "one\n")
 })
 
+test("returning to imported files waits before replacing a published hook script", (t) => {
+  const pc = computer(t)
+  const from = join(pc.home, "import")
+  const sidecars = join(pc.home, "sidecars")
+  const published = skill("published\n")
+  pc.write("import/notes/SKILL.md", published.body)
+  pc.write("import/notes/scripts/check.sh", "local\n")
+  assert.deepEqual(importSidecars({ from, home: pc.home, store: pc.store, dir: sidecars }).imported, ["notes"])
+  const sync = (item: Item, accept?: string[]): Report => apply({ items: [item], store: pc.store, home: pc.home, sidecars, accept })
+  sync(published)
+  pc.hook("sh ~/.claude/skills/notes/scripts/check.sh")
+  const fallback = skill("", { files: undefined })
+  assert.equal(sync(fallback).waiting.length, 1)
+  assert.equal(pc.read(CHECK), "published\n")
+  assert.equal(sync(fallback, ["skills/notes"]).waiting.length, 0)
+  assert.equal(pc.read(CHECK), "local\n")
+})
+
 test("a named file of an imported skill keeps its recorded permissions when the profile removes it", { skip: process.platform === "win32" }, (t) => {
   const pc = computer(t)
   const from = join(pc.home, "import")
