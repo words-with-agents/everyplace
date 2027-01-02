@@ -357,13 +357,17 @@ function writeRefusal(server, name, tool, grant) {
   if (tool.annotations.destructiveHint !== false && !grant.destructive) return 'the tool may be destructive and the grant lacks "destructive": true'
 }
 
-// `refused` collects the writes writeRefusal stops, by path.
+const aliasOf = path => path.slice(0, path.indexOf("."))
+
+// `refused` collects the writes writeRefusal stops, by path. A `<server>.*` path stands for every tool the server lists now.
 function catalog(servers, paths, writes, refused) {
   const available = new Map()
   if (!paths.length) return available
   const byName = serversByName(servers)
   const checked = new Set()
-  for (const path of paths) {
+  const named = paths.flatMap(path => path.endsWith(".*")
+    ? Object.keys(byName.get(aliasOf(path))?.tools ?? {}).map(name => `${aliasOf(path)}.${name}`).filter(isToolPath) : [path])
+  for (const path of named) {
     if (available.has(path)) continue
     const dot = path.indexOf(".")
     const alias = path.slice(0, dot)
@@ -669,12 +673,11 @@ const SETUP_DESCRIPTIONS = {
 const QUOTED_PATH = /(["'`])([a-z0-9_-]+\.[a-z0-9_-]+)(?=\1)/gi
 
 // Quoted, so naming my-docs.get-page does not also name docs.get-page.
-function quoted(source, allowedMapOrSet) {
-  if (!allowedMapOrSet.size) return []
+function quoted(source, allows) {
   const found = new Set()
   QUOTED_PATH.lastIndex = 0
   for (let match; (match = QUOTED_PATH.exec(source));) {
-    if (allowedMapOrSet.has(match[2])) found.add(match[2])
+    if (allows(match[2])) found.add(match[2])
   }
   return [...found]
 }
@@ -722,7 +725,8 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
     if (writes.size && (prepare || [...reads, ...prompts].some(path => writes.has(path))))
       throw new Error("Keep write grants separate from prepared searches, reads and prompts.")
     if (![...reads, ...prompts, ...writes.keys()].every(isToolPath)) throw new Error(usage)
-    return { writes, allowed: [...reads, ...writes.keys()], promptGrants: prompts }
+    const follow = new Map(Object.entries(file?.follow ?? {}))
+    return { writes, follow, allowed: [...Array.from(follow.keys(), server => `${server}.*`), ...reads, ...writes.keys()], promptGrants: prompts }
   }
   // A path that cannot be checked, such as a symlink loop, is left for the strict reader to refuse.
   const stampGrants = () => {
@@ -741,24 +745,21 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
   const local = [cloudflareAccess(EVERYPLACE_CF_ACCOUNT, EVERYPLACE_CF_ACCESS_TOKEN, data), actionsAccess(EVERYPLACE_ACTIONS_HELPER)].filter(Boolean)
   const localServers = local.map(item => item.server)
   const localPaths = new Set(localServers.flatMap(server => Object.keys(server.tools).map(name => server.name + "." + name)))
-  const remotePaths = paths => paths.filter(path => !localPaths.has(path))
+  const remotePaths = paths => paths.filter(path => !localPaths.has(path) || !allowedSet.has(path))
   // Codex opens its databases before it answers, and on a busy disk that alone can outlast a request.
   // The gateway keeps nothing in them, so they go to the user's in-memory folder. Codex starts the gateway without XDG_RUNTIME_DIR.
   const runtime = env.XDG_RUNTIME_DIR || (process.platform === "linux" ? "/run/user/" + process.getuid() : undefined)
   const profile = { ...childEnv, CODEX_HOME: home, EVERYPLACE_GATEWAY: "1" }
   if (runtime && existsSync(runtime)) profile.CODEX_SQLITE_HOME = join(runtime, "everyplace", "codex")
-  let writes, allowed, promptGrants, allowedSet, watchAllowed, watchAllowedSet, promptGrantSet, readable, readableSet
+  let writes, follow, allowed, promptGrants, allowedSet, watchAllowed, watchAllowedSet, promptGrantSet
   let promptListPaths, allowedAliases, promptAliases, grantedAliases, docsAliases, session
   const retired = []
   function useGrants() {
-    ;({ writes, allowed, promptGrants } = grants)
+    ;({ writes, follow, allowed, promptGrants } = grants)
     allowedSet = new Set(allowed)
-    watchAllowed = allowed.filter(path => !writes.has(path) && path.endsWith(".get_watch_prompt"))
+    watchAllowed = allowed.map(path => path.replace(/\.\*$/, ".get_watch_prompt")).filter(path => !writes.has(path) && path.endsWith(".get_watch_prompt"))
     watchAllowedSet = new Set(watchAllowed)
     promptGrantSet = new Set(promptGrants)
-    // A script may read only granted tools whose path it spells out, so each is checked before it starts.
-    readable = allowed.filter(path => !writes.has(path))
-    readableSet = new Set(readable)
     promptListPaths = [...new Set([...watchAllowed, ...promptGrants])]
     allowedAliases = new Set(remotePaths(allowed).map(path => path.slice(0, path.indexOf("."))))
     promptAliases = new Set(promptListPaths.map(path => path.slice(0, path.indexOf("."))))
@@ -768,6 +769,16 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
     session = createCodexMcpSession(profile, home, { docsAliases, connectionWaitMs })
   }
   useGrants()
+  const isGranted = path => isToolPath(path) && (allowedSet.has(path) || allowedSet.has(`${aliasOf(path)}.*`))
+  // A followed name grants only the server at the address it had then. Tools granted by name stay.
+  function dropMoved(available, isNamed) {
+    for (const [path, { server }] of available) {
+      const alias = aliasOf(path)
+      if (isNamed(path) || server.httpUrl === follow.get(alias)) continue
+      available.delete(path)
+    }
+    return available
+  }
   // `connections grant` and `revoke` replace the file, so a changed stamp applies them before the next request.
   function reloadGrants() {
     const stamp = stampGrants()
@@ -787,7 +798,8 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
   }
   const scriptCalls = ({ code: source, endpoints = {} }) => {
     if (typeof source !== "string" || !source.trim() || source.length > MAX_SOURCE || !isRecord(endpoints)) return
-    const named = quoted(source, readableSet)
+    // A script may read only granted tools whose path it spells out, so each is checked before it starts.
+    const named = quoted(source, path => isGranted(path) && !writes.has(path))
     const namedSet = new Set(named)
     if (Object.entries(endpoints).some(([path, endpoint]) => !namedSet.has(path) || !validEndpoint(endpoint))) return
     return named.map(path => ({ path, expectedEndpoint: endpoints[path] }))
@@ -826,7 +838,7 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
     try {
       return await session.use(async (servers, invoke) => {
         const listed = new Map()
-        for (const [entryPath, target] of catalog(servers, paths)) {
+        for (const [entryPath, target] of dropMoved(catalog(servers, paths), path => allowedSet.has(path) || promptGrantSet.has(path))) {
           if (!target.watch && !promptGrantSet.has(entryPath)) continue
           const prompt = toolPrompt(entryPath, target)
           if (prompt) listed.set(entryPath, { target, prompt })
@@ -1036,7 +1048,7 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
     const note = text => reply.result.content.push({ type: "text", text })
     // With nothing loaded, the connector note below is the whole answer, and a setup entry already names the next step.
     if (!matches.length && !missing.length && (entries.length || !faults.size)) {
-      note(allowedSet.has(query?.trim()) ? "Tool unavailable. Search by server name to check the connection." : emptySearch(entries, writes))
+      note(isGranted(query?.trim()) ? "Tool unavailable. Search by server name to check the connection." : emptySearch(entries, writes))
     }
     if (!matches.length && services) note("Online services are not in this list. Call search_services with the same words.")
     if (faults.size) {
@@ -1139,7 +1151,7 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
           if (prepared?.entries) searchIndex = index(prepared.entries, stamp)
         }
         query = args.query?.trim()
-        if (allowedSet.has(query)) exact = query
+        if (isGranted(query)) exact = query
         if (searchIndex?.expires > Date.now() && (searchIndex.stamp === stamp || !readableConfig())) {
           const currentIndex = searchIndex
           const { entries, live, partial, faults, refused } = currentIndex
@@ -1158,9 +1170,11 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
       } else {
         calls = scriptCalls(args)
         if (!calls) return invalid
-        if (!calls.length && quoted(args.code, writes).length) return wrongTool
+        if (!calls.length && quoted(args.code, path => writes.has(path)).length) return wrongTool
         if (!calls.length) return failure("No allowed read path is written as a quoted string in the script. Find paths with search. No reads were made.")
-        if (calls.length > 1 && calls.some(call => watchAllowedSet.has(call.path))) return watchAlone
+        // Named reads are certain before the listing. Followed paths are checked against it below.
+        const named = calls.filter(call => allowedSet.has(call.path))
+        if (named.length > 1 && named.some(call => watchAllowedSet.has(call.path))) return watchAlone
       }
 
       firstRequest = false
@@ -1169,7 +1183,9 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
       const fresh = writing || Boolean(calls?.some(call => call.expectedEndpoint !== undefined))
       if (!calls || fresh || !previous?.live.length) searchIndex = undefined
       if (writing && !writes.has(args.path)) return wrongTool
-      const paths = calls ? calls.map(call => call.path) : exact ? [exact] : allowed
+      // A path under a follow grant may be a prefix. Rank the server's tools if there is no exact hit.
+      const lookup = exact && follow.has(aliasOf(exact)) ? `${aliasOf(exact)}.*` : exact
+      const paths = calls ? calls.map(call => call.path) : exact ? [lookup] : allowed
       const remote = remotePaths(paths)
       const aliases = calls || exact ? new Set(remote.map(path => path.slice(0, path.indexOf(".")))) : allowedAliases
       if (!calls && !exact && ownHome) {
@@ -1189,9 +1205,21 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
       let dispatching = false
       try {
         const availableTools = (servers, refused) => {
-          const available = catalog(servers, remote, writes, refused)
-          const owned = paths.filter(path => localPaths.has(path))
-          for (const [path, target] of catalog(localServers, owned, writes, refused)) available.set(path, target)
+          const byName = serversByName(servers)
+          for (const alias of aliases) {
+            const server = byName.get(alias)
+            if (server && !connectorFault(server) && follow.has(alias) && server.httpUrl !== follow.get(alias))
+              refused?.set(`${alias}.*`, `the server's address changed since it was followed. Follow it again with everyplace connections grant ${alias} '*'`)
+          }
+          const available = dropMoved(catalog(servers, remote, writes, refused), path => allowedSet.has(path))
+          // A local helper needs either a named grant or a follow matching both its hosted endpoint and the live server.
+          const owned = paths.filter(path => localPaths.has(path) || path.endsWith(".*"))
+          for (const [path, target] of catalog(localServers, owned, writes, refused)) {
+            const { server } = target
+            const endpoint = server.name === "everyplace" ? server.httpOrigin + "/mcp" : server.httpUrl
+            if (allowedSet.has(path) || (follow.get(server.name) === endpoint && byName.get(server.name)?.httpUrl === endpoint))
+              available.set(path, target)
+          }
           if (lists) {
             for (const [path, target] of available) {
               const { httpOrigin, httpUrl, authStatus, pluginId } = target.server
@@ -1214,7 +1242,10 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
             const setup = exact ? [] : await setupEntries(servers, stamp, nextIndex)
             if (changed()) return retrySearch()
             searchIndex = nextIndex
-            if (exact) return search(entries, exact, steps, faults, undefined, false, refused)
+            if (exact) {
+              const hit = entries.find(entry => entry.label === exact)
+              return search(hit ? [hit] : entries, exact, steps, faults, undefined, false, refused)
+            }
             if (prepared && publicSearch) {
               try {
                 if (!saveSearch(available, publicSearch, entries)) prepared = undefined
@@ -1225,7 +1256,15 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
             return search(entries, args.query, steps, faults, setup, false, refused)
           }
           if (writing) steps.push(planned(available.get(args.path)))
-          if (!calls.every(call => available.has(call.path))) {
+          // `<server>.*` also covers quoted text that is no tool, such as "docs.md", so only a call to it fails.
+          const mayBeText = call => call.expectedEndpoint === undefined && !allowedSet.has(call.path) && !refused.has(`${aliasOf(call.path)}.*`)
+            && !connectorFault(servers.find(server => server.name === aliasOf(call.path)))
+          const unlisted = calls.filter(call => !available.has(call.path))
+          if (calls.length > 1 && calls.some(call => watchAllowedSet.has(call.path))) {
+            const reads = calls.filter(call => available.has(call.path) || !mayBeText(call))
+            if (reads.length > 1 && reads.some(call => watchAllowedSet.has(call.path))) return watchAlone
+          }
+          if (unlisted.length === calls.length || !unlisted.every(mayBeText)) {
             for (const path of remote) {
               if (!available.has(path)) invalidateStatus(path.slice(0, path.indexOf(".")))
             }
@@ -1258,6 +1297,10 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
           const run = await runScript(args.code, (path, input, position) => {
             const target = available.get(path)
             if (writes.has(path)) return { reply: wrongTool }
+            if (unlisted.some(call => call.path === path)) {
+              invalidateStatus(aliasOf(path))
+              return { reply: failure(`Tool unavailable: read ${position} (${path}). Search this gateway for allowed tools. No further calls were made.`) }
+            }
             if (!target) return { reply: failure(`Read ${position} used a path that is not an allowed read written as a quoted string. No further calls were made.`) }
             if (lists && !isDeepStrictEqual(input, lists.get(path))) return { reply: failure(netlifyOnly) }
             subject = `Read ${position} (${path})`
@@ -1286,7 +1329,7 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
           return { result: { content: [{ type: "text", text: run.text }] } }
         }
         if (name === "execute" && remote.length > 0) prewarmWorker()
-        if (remote.length === paths.length) return await session.use(handle, wait)
+        if (!paths.some(path => localPaths.has(path))) return await session.use(handle, wait)
         const withLocal = (servers, invoke, publicSearch, invalidateStatus) => handle(servers, (server, name, input) => {
           const item = local.find(item => item.server === server)
           if (!item) return invoke(server, name, input)

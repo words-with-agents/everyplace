@@ -8,9 +8,9 @@ import { parse as parseToml } from "smol-toml"
 import { listedRequests, requestsFile } from "./access-requests.mjs"
 import { locations } from "./agent-files.mjs"
 import { SERVER } from "./connection-state.mjs"
-import { checkSeparate, checkWriteGrant, editGrants, gatewayGrants as readGrants, grantRows, grantsFile, isToolPath } from "./gateway-grants.mjs"
+import { checkSeparate, checkWriteGrant, editGrants, gatewayGrants as readGrants, grantRows, grantsFile, isFollowable, isToolPath } from "./gateway-grants.mjs"
 
-const USAGE = "Run everyplace connections add <name> [--as <key>] [--client-id <id> [--client-secret-file <file>] | --client-from <key>], login <key> [--access metadata|read] [--write <tool>]... [--scopes <a,b>], grant|revoke <key> (<tool>... | --reads), grant <key>.<tool> --write --match ('<json>' | any) [--destructive], revoke <key>.<tool> --write, grants [import -- <gateway flags>], or requests [--clear]."
+const USAGE = "Run everyplace connections add <name> [--as <key>] [--client-id <id> [--client-secret-file <file>] | --client-from <key>], login <key> [--access metadata|read] [--write <tool>]... [--scopes <a,b>], grant|revoke <key> (<tool>... | --reads | '*'), grant <key>.<tool> --write --match ('<json>' | any) [--destructive], revoke <key>.<tool> --write, grants [import -- <gateway flags>], or requests [--clear]."
 
 export const codexHome = (env, cwd = process.cwd()) => locations("codex", env.HOME || homedir(), env, cwd).home
 
@@ -82,26 +82,36 @@ async function changeGrants(command, args, { file, env, log }) {
     return 0
   }
   if (!SERVER.test(target ?? "") || values.reads === Boolean(tools.length) || values.match !== undefined || values.destructive) throw new Error(USAGE)
-  const paths = tools.map(tool => `${target}.${tool}`)
-  if (!paths.every(isToolPath)) throw new Error(USAGE)
+  const all = tools.includes("*")
+  const paths = tools.filter(tool => tool !== "*").map(tool => `${target}.${tool}`)
+  if (!paths.every(isToolPath) || !isToolPath(`${target}.all`)) throw new Error(USAGE)
   if (command === "grant") {
+    const servers = all ? codexServers(codexHome(env)) : {}
+    const address = Object.hasOwn(servers, target) ? servers[target].url : undefined
+    if (all && !isFollowable(target, address)) throw new Error(`${target} needs an HTTPS address in this Codex home before '*' can follow it. Run everyplace connections add first, or name its tools.`)
     const reads = values.reads ? await readTools(target, env) : paths
     await editGrants(file, grants => {
       grants.reads.push(...reads)
+      if (all) grants.follow[target] = address
       checkSeparate(grants)
     })
   } else {
     await editGrants(file, grants => {
       const held = [...grants.reads, ...grants.prompts]
-      const missing = paths.find(path => !held.includes(path))
+      const follows = Object.hasOwn(grants.follow, target)
+      const missing = all && !follows ? `${target}.*` : paths.find(path => !held.includes(path))
       if (missing) throw new Error(`${missing} has no read grant. Nothing was revoked.`)
-      if (values.reads && !held.some(path => path.startsWith(target + "."))) throw new Error(`${target} has no read grants.`)
+      const covered = follows && !all ? paths.filter(path => grants.reads.includes(path)) : []
+      if (covered.length)
+        throw new Error(`${target}.* still covers ${covered.join(", ")}. Revoke it first with everyplace connections revoke ${target} '*'. Nothing was revoked.`)
+      if (values.reads && !follows && !held.some(path => path.startsWith(target + "."))) throw new Error(`${target} has no read grants.`)
       const keep = path => values.reads ? !path.startsWith(target + ".") : !paths.includes(path)
       grants.reads = grants.reads.filter(keep)
       grants.prompts = grants.prompts.filter(keep)
+      if (all || values.reads) delete grants.follow[target]
     })
   }
-  log(`${command === "grant" ? "Granted" : "Revoked"} ${values.reads ? `the reads of ${target}` : paths.join(", ")}.`)
+  log(`${command === "grant" ? "Granted" : "Revoked"} ${values.reads ? `the reads of ${target}` : tools.map(tool => `${target}.${tool}`).join(", ")}.`)
   return 0
 }
 
