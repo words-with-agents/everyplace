@@ -25,9 +25,9 @@ export function cloudflareAccess(account, key, data) {
     name: "cloudflare_access", httpUrl: endpoint, httpOrigin: new URL(endpoint).origin,
     runtimeStatus: "connected", authStatus: "bearerToken", tools: Object.fromEntries(tools.map(tool => [tool.name, tool])),
   }
-  async function api(path, method = "GET", body) {
+  async function api(path, method = "GET", body, signal) {
     const response = await fetch(`${endpoint}/accounts/${account}/access/${path}`, {
-      method, redirect: "error", signal: AbortSignal.timeout(15000),
+      method, redirect: "error", signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000),
       headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
       body: JSON.stringify(body),
     })
@@ -36,7 +36,7 @@ export function cloudflareAccess(account, key, data) {
     if (!result.success) throw new Error("Cloudflare Access rejected the request.")
     return result
   }
-  async function run(name, input) {
+  async function run(name, input, signal) {
     const schema = tools.find(tool => tool.name === name).inputSchema
     if (Object.keys(input).length !== schema.required.length || schema.required.some(field =>
       typeof input[field] !== "string" || (field === "name" ? !input.name.trim() || input.name.length > 100 : !validId.test(input[field]))))
@@ -45,7 +45,7 @@ export function cloudflareAccess(account, key, data) {
       const tokens = []
       const pageSize = 100
       for (let page = 1; ; page++) {
-        const { result, result_info: info } = await api(`service_tokens?per_page=${pageSize}&page=${page}`)
+        const { result, result_info: info } = await api(`service_tokens?per_page=${pageSize}&page=${page}`, "GET", undefined, signal)
         for (const { id, name, expires_at } of result) tokens.push({ id, name, expires_at })
         const lastPage = info?.total_pages ? page >= info.total_pages : result.length < (info?.per_page || pageSize)
         if (!result.length || lastPage) return { tokens }
@@ -63,7 +63,7 @@ export function cloudflareAccess(account, key, data) {
       return { id, name: result.name }
     }
     const path = "policies/" + input.policy
-    let { result: policy } = await api(path)
+    let { result: policy } = await api(path, "GET", undefined, signal)
     const includes = () => policy.include.flatMap(rule => rule.service_token ? [rule.service_token.token_id] : [])
     if (name === "include_token" && policy.decision !== "non_identity")
       throw new Error("Expected a service authentication policy.")
@@ -77,8 +77,8 @@ export function cloudflareAccess(account, key, data) {
     }
     return { id: policy.id, name: policy.name, decision: policy.decision, tokens: includes() }
   }
-  async function invoke(name, input) {
-    const result = await run(name, input)
+  async function invoke(name, input, signal) {
+    const result = await run(name, input, signal)
     return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result }
   }
   return { server, invoke }

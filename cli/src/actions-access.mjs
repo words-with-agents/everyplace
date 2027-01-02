@@ -26,12 +26,12 @@ export function actionsAccess(helper) {
     name: "everyplace", httpUrl: HOSTED_ORIGIN, httpOrigin: HOSTED_ORIGIN,
     runtimeStatus: "connected", authStatus: "bearerToken", tools: { [read.name]: read, [grant.name]: grant },
   }
-  async function invoke(name, input) {
+  async function invoke(name, input, signal) {
     const write = name === grant.name
     if ((!write && name !== read.name) || typeof input.repository !== "string" || !valid.test(input.repository)
       || Object.keys(input).length !== (write ? 2 : 1) || (write && input.confirm !== true))
       throw new Error("Invalid Actions access request.")
-    const { stdout } = await run(helper, [name, input.repository], { timeout: 25_000, maxBuffer: 65_536 })
+    const { stdout } = await run(helper, [name, input.repository], { signal, timeout: 25_000, maxBuffer: 65_536 })
     const result = JSON.parse(stdout)
     if (!isRecord(result) || result.repository !== input.repository) throw new Error("Could not verify the repository.")
     return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result }
