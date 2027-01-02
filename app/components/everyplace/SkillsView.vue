@@ -79,9 +79,17 @@ const skills = computed(() => items.value
   .sort((a, b) => collator.compare(a.name, b.name)))
 const selection = ref<string | null>()
 const selectedId = computed(() => selection.value === undefined ? props.itemId : selection.value)
-const selected = computed(() => skills.value.find(skill => skill.id === selectedId.value))
+const liveSkill = computed(() => skills.value.find(skill => skill.id === selectedId.value))
 const editor = ref<InstanceType<typeof ItemEditorType>>()
 const fileEditor = ref<InstanceType<typeof SkillFileType>>()
+// Keep the panel mounted across a remote deletion until the draft is safe to close.
+const panel = computed<{ workspaceId: string; skill: Skill } | undefined>(previous => {
+  const workspaceId = props.workspace.id
+  if (liveSkill.value) return { workspaceId, skill: liveSkill.value }
+  if (previous?.workspaceId === workspaceId && previous.skill.id === selectedId.value && fileEditor.value?.pending) return previous
+  return undefined
+})
+const selected = computed(() => panel.value?.skill)
 async function finishEditing() {
   if (fileEditor.value && !fileEditor.value.finishEditing()) return false
   return editor.value?.finishEditing() ?? true
@@ -294,7 +302,7 @@ function deleted() {
 
 <template>
   <AddSkillForm v-if="adding" :workspace="workspace" @cancel="emit('go', 'skills')" @created="created" @refresh="emit('refresh')" />
-  <div v-else-if="!skills.length" class="mx-auto w-full max-w-4xl lg:px-10 lg:py-12">
+  <div v-else-if="!skills.length && !selected" class="mx-auto w-full max-w-4xl lg:px-10 lg:py-12">
     <PageHeader title="Skills" :intro="intro">
       <UiButton icon="i-lucide-plus" label="Add skill" @click="emit('go', 'add-skill')" />
       <CopyPrompt action="skill" :workspace="workspace" />
@@ -368,7 +376,7 @@ function deleted() {
       </label>
       <DesignSheet v-if="sheetOpen" :skill="selected" :workspace="workspace" :loading="itemPending" :error="loadItemError" @close="selectFile('')" @retry="retryItem()" />
       <SkillFile v-else-if="file" ref="fileEditor" :key="file" :skill="selected" :path="file" :workspace="workspace"
-        :loading="needsItemHydration(selected)" :error="loadItemError" @retry="retryItem()" @back="selectFile('')" @refresh="emit('refresh')" />
+        :removed="!liveSkill" :loading="!!liveSkill && needsItemHydration(selected)" :error="loadItemError" @retry="retryItem()" @back="selectFile('')" @refresh="emit('refresh')" />
       <ItemEditor v-if="editorMounted" v-show="skillOpen" ref="editor" :item="selected" :update-version="updates.get(selected.id)" :workspace="workspace" :loading="itemPending" :error="loadItemError" @saved="emit('refresh')" @deleted="deleted" @refresh="emit('refresh')" @retry="retryItem()" />
     </div>
     <section v-else ref="list" class="explorer-panel">

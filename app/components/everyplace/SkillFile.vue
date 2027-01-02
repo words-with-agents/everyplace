@@ -6,7 +6,7 @@ import type { Item, WorkspaceDetail } from "../../../shared/workspace"
 import LoadError from "./LoadError.vue"
 import BlockEditor from "./BlockEditor.vue"
 
-const props = defineProps<{ skill: Item; path: string; loading?: boolean; error?: string | null; workspace: WorkspaceDetail }>()
+const props = defineProps<{ skill: Item; path: string; removed?: boolean; loading?: boolean; error?: string | null; workspace: WorkspaceDetail }>()
 const emit = defineEmits<{ retry: []; back: []; refresh: [] }>()
 const toast = useToast()
 
@@ -40,14 +40,14 @@ function finishEditing() {
   toast.add({ title: "Publish or discard your file edits before leaving.", color: "warning" })
   return false
 }
-defineExpose({ finishEditing })
+defineExpose({ finishEditing, pending: computed(() => dirty.value || publishing.value) })
 const router = useRouter()
 let unregister: (() => void) | undefined
 onMounted(() => { unregister = router.beforeEach(() => finishEditing()) })
 onBeforeUnmount(() => unregister?.())
 
 async function publish() {
-  if (props.loading || outdated.value || publishing.value || !editable.value || !dirty.value) return
+  if (props.removed || props.loading || outdated.value || publishing.value || !editable.value || !dirty.value) return
   publishing.value = true
   const submitted = draft.value
   try {
@@ -78,6 +78,10 @@ async function publish() {
 }
 function discard() {
   if (publishing.value) return
+  if (props.removed || props.skill.version < version.value) {
+    draft.value = base.value
+    return
+  }
   if (props.loading) {
     if (!props.error) return
     draft.value = base.value
@@ -93,7 +97,8 @@ function discard() {
 
 <template>
   <section class="mx-auto flex w-full min-w-0 max-w-4xl flex-col">
-    <div v-if="outdated" role="alert" class="flex flex-wrap items-center gap-3 py-3 text-sm text-warning">
+    <p v-if="removed" role="alert" class="py-3 text-sm text-warning">This skill was removed. Copy your edits before discarding them.</p>
+    <div v-else-if="outdated" role="alert" class="flex flex-wrap items-center gap-3 py-3 text-sm text-warning">
       <span>A newer version is available. Copy your edits before reloading.</span>
       <UiButton label="Load latest version" :disabled="loading || publishing" variant="outline" class="rounded-full" @click="discard" />
     </div>
@@ -116,7 +121,7 @@ function discard() {
       </template>
       <template v-if="editable" #actions>
         <UiButton v-if="dirty" :disabled="(loading && !error) || publishing" class="rounded-full" variant="ghost" size="sm" :label="loading && error ? 'Discard and leave' : 'Discard'" @click="discard" />
-        <UiButton class="rounded-full" size="sm" label="Publish changes" :disabled="loading || !dirty || outdated" :loading="publishing" @click="publish" />
+        <UiButton class="rounded-full" size="sm" label="Publish changes" :disabled="removed || loading || !dirty || outdated" :loading="publishing" @click="publish" />
       </template>
       <template v-if="!editable" #body>
         <Markdown v-if="markdown" :value="text" class="skill-file" />
