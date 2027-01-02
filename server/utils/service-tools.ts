@@ -1,7 +1,7 @@
 import { serviceDescriptions } from "../../cli/src/online-services.mjs"
 import { serviceToolNames } from "../../shared/mcp-tools.ts"
 import { toStandardJsonSchema } from "@valibot/to-json-schema"
-import { sql } from "drizzle-orm"
+import type { AuthContext } from "better-auth"
 import { ASK_SCOPE } from "../../shared/service-scope.ts"
 import { HTTPError } from "h3"
 import { defineMcpTool, type McpToolDefinition } from "vite-hub/mcp"
@@ -31,14 +31,10 @@ const outcomes = {
 }
 
 /** A token can outlive a change to the client's consent. Require both permissions. */
-export async function mayAsk(db: Db, userId: string, clientId: string, scopes: readonly string[]) {
+export async function mayAsk(adapter: Pick<AuthContext["adapter"], "findMany">, userId: string, clientId: string, scopes: readonly string[]) {
   if (!scopes.includes(ASK_SCOPE)) return false
-  const grants = await db.all<{ scopes: string }>(sql`SELECT scopes FROM oauth_consent
-    WHERE user_id = ${userId} AND client_id = ${clientId}`)
-  return grants.length > 0 && grants.every(grant => {
-    const current: unknown = JSON.parse(grant.scopes)
-    return Array.isArray(current) && current.includes(ASK_SCOPE)
-  })
+  const grants = await adapter.findMany<{ scopes: string[] }>({ model: "oauthConsent", where: [{ field: "userId", value: userId }, { field: "clientId", value: clientId }] })
+  return grants.length > 0 && grants.every(grant => grant.scopes.includes(ASK_SCOPE))
 }
 
 /** The tools that let the assistant of one person use the services that the person connected. An assistant that may only read gets the first two. */

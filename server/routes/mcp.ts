@@ -1,6 +1,7 @@
 import { useRuntimeConfig } from "nuxt/server"
 import { defineHandler, HTTPError } from "h3"
 import { verifyMcpRequest } from "vite-hub/auth/mcp"
+import { useAuth } from "vite-hub/auth/server"
 import { db } from "vite-hub/database"
 import { useServerEnv } from "vite-hub/env"
 import { isMember } from "../utils/access"
@@ -28,7 +29,7 @@ export default defineHandler(async event => {
   let onlineServices
   if (env.everyplace.services === "on") {
     const { mayAsk, serviceTools } = await import("../utils/service-tools.ts")
-    const canAsk = await mayAsk(db, user.id, caller.clientId, caller.scopes)
+    const canAsk = await mayAsk((await useAuth(event).$context).adapter, user.id, caller.clientId, caller.scopes)
     onlineServices = serviceTools(db, user.id, env.everyplace.servicesKeys.unseal(), event.url.origin, canAsk)
   }
   return agentMcp(db, caller, env.everyplace.productAdmins.unseal(), builtInSkills, useRuntimeConfig().public.everyplaceBuilt, onlineServices)(event)
