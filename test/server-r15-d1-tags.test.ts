@@ -8,45 +8,16 @@ import { drizzle as drizzleD1 } from "drizzle-orm/d1"
 import * as v from "valibot"
 import { everyplaceMachines, webhookDeliveries, webhooks } from "../server/databases/default/everyplace.ts"
 import { history, historyUsage } from "../server/databases/default/history.ts"
-import { saveActions, workspaceActions } from "../server/utils/actions.ts"
+import { saveActionsFromToken, workspaceActions } from "../server/utils/actions.ts"
 import { reportTailscaleFromToken } from "../server/utils/device-inline.ts"
-import {
-  createWorkspace,
-  deviceSyncFromToken,
-  getWorkspaceLogoResponse,
-  getWorkspaceWithInventory,
-  initializeWorkspaces,
-  machineFromToken,
-  removeMachine,
-  requestDoctor,
-  restrictToSkills,
-  setDiscovery,
-  updateMachine,
-  updateWorkspace,
-  workspaceLogoUrl,
-  type Db,
-} from "../server/utils/everyplace.ts"
+import { createWorkspace, deviceSyncFromToken, getWorkspaceLogoResponse, getWorkspaceWithInventory, initializeWorkspaces, machineFromToken, removeMachine, requestDoctor, restrictToSkillsFromToken, setDiscovery, updateMachine, updateWorkspace, workspaceLogoUrl, type Db } from "../server/utils/everyplace.ts"
 import { historyId, HistoryQuery, workspaceHistoryResponse } from "../server/utils/history.ts"
-import {
-  deviceLimitations,
-  deviceLimitationsResponse,
-  fleetLimitationsResponse,
-  LIMITATIONS_CACHE_CONTROL,
-  saveLimitations,
-} from "../server/utils/limitations.ts"
+import { deviceLimitations, deviceLimitationsResponse, fleetLimitationsResponse, LIMITATIONS_CACHE_CONTROL, saveLimitationsFromToken } from "../server/utils/limitations.ts"
 import { workspaceIndex, workspaceIndexWithWorkspace } from "../server/utils/organizations.ts"
 import { createTask, listTasksResponse, runTask, TaskBody, TaskUpdate, updateTask } from "../server/utils/tasks.ts"
-import {
-  claimDeliveries,
-  createWebhook,
-  KEEP_DELIVERIES_MS,
-  listWebhooksResponse,
-  reportDelivery,
-  rotateWebhookToken,
-  WebhookBody,
-} from "../server/utils/webhooks.ts"
+import { claimDeliveriesFromToken, createWebhook, KEEP_DELIVERIES_MS, listWebhooksResponse, reportDeliveryFromToken, rotateWebhookToken, WebhookBody } from "../server/utils/webhooks.ts"
 import { applyWorkspacePoll, encodeMachineBlobs, type WorkspaceDetail, type WorkspacePoll } from "../shared/workspace.ts"
-import { pairComputer, privateWorkspaces, seededDb, testDb } from "./helpers.ts"
+import { pairComputer, privateWorkspaces, seededDb, testDb, byId } from "./helpers.ts"
 
 const MIGRATION_ROOT = new URL("../server/databases/default/migrations/", import.meta.url)
 
@@ -531,8 +502,8 @@ test("tasks.get & webhooks.get 304 use partial covering indexes, read 0 prompt b
   const run = await runTask(env.baseDb, "owner", workspaceId, task.id, t0 + 2000)
   const taskAfterRun = await listTasksResponse(env.d1, "owner", workspaceId, taskAfterEdit.etag)
   assert.equal(taskAfterRun.status, 200)
-  await claimDeliveries(env.baseDb, laptop, { t3: true, claude: true, codex: true }, t0 + 3000, 1)
-  await reportDelivery(env.baseDb, laptop, { action: "report", id: run.id, status: "finished", runner: "claude" }, t0 + 4000)
+  await claimDeliveriesFromToken(env.baseDb, byId(laptop), { t3: true, claude: true, codex: true }, t0 + 3000, 1)
+  await reportDeliveryFromToken(env.baseDb, byId(laptop), { action: "report", id: run.id, status: "finished", runner: "claude" }, t0 + 4000)
   const taskAfterFinish = await listTasksResponse(env.d1, "owner", workspaceId, taskAfterRun.etag)
   assert.equal(taskAfterFinish.status, 200)
 
@@ -572,7 +543,7 @@ test("dueTaskStatements bounds expired delivery pruning to 100 rows per claim", 
 
   // Trigger due task run after nextRunAt: deletes 100 expired rows (leaving 50 expired + 1 newly queued = 51).
   const dueAt = task.nextRunAt! + 1000
-  await claimDeliveries(db, box, { t3: true, claude: true, codex: true }, dueAt, 1)
+  await claimDeliveriesFromToken(db, byId(box), { t3: true, claude: true, codex: true }, dueAt, 1)
   const afterFirst = await db.select({ id: webhookDeliveries.id }).from(webhookDeliveries).where(eq(webhookDeliveries.webhookId, task.id))
   assert.equal(afterFirst.length, 51)
 })
@@ -680,7 +651,7 @@ test("deviceLimitationsResponse ETag/304 skips day blobs, enforces 401/403/400 b
     blocked: 1,
   }))
   for (let i = 0; i < 6; i++) {
-    await saveLimitations(env.baseDb, boxes[i]!.machineId, {
+    await saveLimitationsFromToken(env.baseDb, byId(boxes[i]!.machineId), {
       day, updatedAt: now - (6 - i) * 1000, limitations: { version: 1, rows: bigRows(`b${i}`) },
     }, now)
   }
@@ -732,13 +703,13 @@ test("deviceLimitationsResponse ETag/304 skips day blobs, enforces 401/403/400 b
   assert.equal(env.rpcs, 1)
 
   // Updating another already-reporting machine (boxes[1]) keeps boxes[0]'s filtered ETag valid (304)!
-  await saveLimitations(env.baseDb, boxes[1]!.machineId, {
+  await saveLimitationsFromToken(env.baseDb, byId(boxes[1]!.machineId), {
     day, updatedAt: now + 1000, limitations: { version: 1, rows: bigRows("b1-new") },
   }, now + 1000)
   assert.equal((await deviceLimitationsResponse(env.d1, auth, { days: 7, machineId: boxes[0]!.machineId }, devFiltered.etag, now + 1000)).status, 304)
 
   // When silent starts reporting (reporting: false -> true), filtered ETag MUST invalidate so machines[].reporting stays fresh!
-  await saveLimitations(env.baseDb, silent.machineId, {
+  await saveLimitationsFromToken(env.baseDb, byId(silent.machineId), {
     day, updatedAt: now + 2000, limitations: { version: 1, rows: [] },
   }, now + 2000)
   const afterSilentReports = await deviceLimitationsResponse(env.d1, auth, { days: 7, machineId: boxes[0]!.machineId }, devFiltered.etag, now + 2000)
@@ -759,7 +730,7 @@ test("deviceLimitationsResponse ETag/304 skips day blobs, enforces 401/403/400 b
   assert.equal((await fleetLimitationsResponse(env.d1, "owner", workspaceId, { days: 7, machineId: boxes[0]!.machineId }, "console", fleetFiltered.etag, now + 2000)).status, 304)
 
   // Restricting caller to skillsOnly or removing caller returns 403/401 even with matching ETag.
-  await restrictToSkills(env.baseDb, boxes[0]!.machineId)
+  await restrictToSkillsFromToken(env.baseDb, byId(boxes[0]!.machineId))
   await assert.rejects(deviceLimitationsResponse(env.d1, auth, { days: 7 }, first200.etag, now + 2000), { status: 403 })
   await removeMachine(env.baseDb, "owner", workspaceId, boxes[0]!.machineId)
   await assert.rejects(deviceLimitationsResponse(env.d1, auth, { days: 7 }, first200.etag, now + 2000), { status: 401 })
@@ -776,7 +747,7 @@ test("workspaceActions uses COVERING INDEX computer_actions_machine_at_id_idx wi
   const now = Date.parse("2026-12-20T12:00:00Z")
   const hex = (n: number) => String(n).padStart(64, "0")
   const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`
-  await saveActions(env.baseDb, box.machineId, {
+  await saveActionsFromToken(env.baseDb, byId(box.machineId), {
     epoch: 0,
     actions: Array.from({ length: 80 }, (_, i) => ({
       id: uuid(i + 1),

@@ -11,13 +11,14 @@ const targets = useAgentTargets(() => props.workspace, () => emit("refresh"))
 const computers = computed(() => [undefined, ...props.workspace.machines])
 const { data: session } = useEveryplaceSession()
 const allowed = session.value?.user?.views.includes("usage") === true
-const usageQuery = computed(() => ({
-  summary: "plugin" as const,
-  days: "30" as const,
-  kind: props.items[0]?.kind === "skill" ? "skill" as const : "mcp" as const,
-  name: [...new Set(props.items.map(item => item.name))],
-}))
-const { data, error, status } = useLazyFetch<PluginUsageSummary>(`/api/workspaces/${props.workspace.id}/usage`, {
+// Parents pass a new array on every render. A new query object would fetch the same usage again.
+const usageQuery = computed<{ summary: "plugin"; days: "30"; kind: "skill" | "mcp"; name: string[] }>((previous) => {
+  const kind = props.items[0]?.kind === "skill" ? "skill" : "mcp"
+  const name = [...new Set(props.items.map(item => item.name))]
+  if (previous?.kind === kind && previous.name.length === name.length && name.every((value, i) => value === previous.name[i])) return previous
+  return { summary: "plugin", days: "30", kind, name }
+})
+const { data, error, status } = useLazyFetch<PluginUsageSummary>(() => `/api/workspaces/${props.workspace.id}/usage`, {
   query: usageQuery, server: false, deep: false, immediate: allowed && props.items.length > 0, watch: allowed ? undefined : false,
 })
 const usage = computed(() => {

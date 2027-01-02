@@ -116,7 +116,7 @@ function discard() {
         <Markdown v-if="markdown" :value="text" class="skill-file" />
         <pre v-else class="text-sm whitespace-pre-wrap wrap-anywhere">{{ text }}</pre>
       </template>
-      <BlockEditor v-model="draft" />
+      <BlockEditor v-model="draft" @unavailable="mode = 'source'" />
     </DocumentEditor>
   </section>
 </template>

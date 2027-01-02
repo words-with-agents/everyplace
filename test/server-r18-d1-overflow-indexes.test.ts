@@ -28,14 +28,13 @@ import {
   workspaceLogoUrl,
   type Db,
 } from "../server/utils/everyplace.ts"
-import { deviceLimitationsResponse, fleetLimitationsResponse, saveLimitations } from "../server/utils/limitations.ts"
+import { deviceLimitationsResponse, fleetLimitationsResponse, saveLimitationsFromToken } from "../server/utils/limitations.ts"
 import { workspaceIndex } from "../server/utils/organizations.ts"
 import { organizationSkills, skillLibrary } from "../server/utils/skill-library.ts"
 import { createTask, TaskBody } from "../server/utils/tasks.ts"
-import { saveUsage, workspaceUsageResponse } from "../server/utils/usage.ts"
+import { saveUsageFromToken, workspaceUsageResponse } from "../server/utils/usage.ts"
 import {
   CLAIM_LEASE_MS,
-  claimDeliveries,
   claimDeliveriesFromToken,
   createWebhook,
   setWebhookEnabled,
@@ -183,8 +182,8 @@ test("r18 migration manifest, upgrade path, index schemas, and idempotency hold 
     project: "everyplace",
     machineId: box.machineId,
   }))
-  await saveUsage(db, box.machineId, { day: "2026-12-20", updatedAt: now, rows: [] }, now)
-  await saveLimitations(db, box.machineId, { day: "2026-12-20", updatedAt: now, limitations: { version: 1, rows: [] } }, now)
+  await saveUsageFromToken(db, `Bearer ${box.token}`, { day: "2026-12-20", updatedAt: now, rows: [] }, now)
+  await saveLimitationsFromToken(db, `Bearer ${box.token}`, { day: "2026-12-20", updatedAt: now, limitations: { version: 1, rows: [] } }, now)
 
   // Verify pre-R18 index widths before applying migration.
   assert.equal(indexColumns(sqlite, "items_workspace_targets_idx").length, 6)
@@ -298,12 +297,12 @@ test("all 7 covering/FK indexes produce USING COVERING INDEX plans both un-analy
   ])
 
   // Seed usage_days and limitation_days.
-  await saveUsage(db, box.machineId, {
+  await saveUsageFromToken(db, auth, {
     day,
     updatedAt: now,
     rows: [{ kind: "tool", name: "Bash", server: "", calls: 10, errors: 0, timed: 5, durationMs: 200 }],
   }, now)
-  await saveLimitations(db, box.machineId, {
+  await saveLimitationsFromToken(db, auth, {
     day,
     updatedAt: now,
     limitations: { version: 1, rows: [{ server: "github", tool: "search", feedback_type: "issue", reports: 3, completed: 1, blocked: 2 }] },
@@ -402,31 +401,24 @@ test("all 7 covering/FK indexes produce USING COVERING INDEX plans both un-analy
     assert.match(rowWaitPlan, /SEARCH webhooks USING COVERING INDEX webhooks_workspace_dispatch_idx/, `${phase} waitingDeliveriesForRow webhooks: ${rowWaitPlan}`)
     assert.match(rowWaitPlan, /SEARCH webhook_deliveries USING COVERING INDEX webhook_deliveries_webhook_pending_idx/, `${phase} waitingDeliveriesForRow deliveries: ${rowWaitPlan}`)
 
-    // 2 & 3b. claimDeliveries & claimDeliveriesFromToken -> hooks query COVERING INDEX webhooks_workspace_dispatch_idx; queuedQuery uses webhook_deliveries_webhook_pending_idx without TEMP B-TREE
-    logged.length = 0
-    await claimDeliveries(db, machine, { t3: true, claude: true, codex: true }, now, 0)
-    const claimHooksQ = logged.find((q) => q.sql.includes('from "webhooks"') && q.sql.includes('"provider"') && !q.sql.includes('"prompt"'))
-    assert.ok(claimHooksQ, `${phase}: missing claimDeliveries hooks query`)
-    const claimHooksPlan = explain(sqlite, claimHooksQ.sql, claimHooksQ.params)
-    assert.match(claimHooksPlan, /SEARCH webhooks USING COVERING INDEX webhooks_workspace_dispatch_idx/, `${phase} claimDeliveries hooks: ${claimHooksPlan}`)
-
-    const queuedQ = logged.find((q) => q.sql.includes('from "webhook_deliveries"') && q.sql.includes("json_each"))
-    assert.ok(queuedQ, `${phase}: missing claimDeliveries queuedQuery`)
-    const queuedPlan = explain(sqlite, queuedQ.sql, queuedQ.params)
-    assert.match(queuedPlan, /SEARCH webhook_deliveries USING INDEX webhook_deliveries_webhook_pending_idx/, `${phase} claimDeliveries queuedQuery: ${queuedPlan}`)
-    assert.doesNotMatch(queuedPlan, /SCAN webhook_deliveries/, `${phase} claimDeliveries queuedQuery: ${queuedPlan}`)
-
-    const leaseReleaseQ = logged.find((q) => q.sql.includes('update "webhook_deliveries"') && q.sql.includes('"claimed_at" <'))
-    assert.ok(leaseReleaseQ, `${phase}: missing claimDeliveries lease release query`)
-    const leaseReleasePlan = explain(sqlite, leaseReleaseQ.sql, leaseReleaseQ.params)
-    assert.match(leaseReleasePlan, /SEARCH webhook_deliveries USING (?:COVERING )?INDEX webhook_deliveries_webhook_pending_idx/, `${phase} lease release: ${leaseReleasePlan}`)
-
+    // 2 & 3b. claimDeliveriesFromToken -> hooks query COVERING INDEX webhooks_workspace_dispatch_idx; queuedQuery uses webhook_deliveries_webhook_pending_idx without TEMP B-TREE
     logged.length = 0
     await claimDeliveriesFromToken(db, auth, { t3: true, claude: true, codex: true }, now, 0)
-    const tokenHooksQ = logged.find((q) => q.sql.includes('from "webhooks"') && q.sql.includes('"provider"') && !q.sql.includes('"prompt"'))
-    assert.ok(tokenHooksQ, `${phase}: missing claimDeliveriesFromToken hooks query`)
-    const tokenHooksPlan = explain(sqlite, tokenHooksQ.sql, tokenHooksQ.params)
-    assert.match(tokenHooksPlan, /SEARCH webhooks USING COVERING INDEX webhooks_workspace_dispatch_idx/, `${phase} claimDeliveriesFromToken hooks: ${tokenHooksPlan}`)
+    const claimHooksQ = logged.find((q) => q.sql.includes('from "webhooks"') && q.sql.includes('"provider"') && !q.sql.includes('"prompt"'))
+    assert.ok(claimHooksQ, `${phase}: missing claimDeliveriesFromToken hooks query`)
+    const claimHooksPlan = explain(sqlite, claimHooksQ.sql, claimHooksQ.params)
+    assert.match(claimHooksPlan, /SEARCH webhooks USING COVERING INDEX webhooks_workspace_dispatch_idx/, `${phase} claimDeliveriesFromToken hooks: ${claimHooksPlan}`)
+
+    const queuedQ = logged.find((q) => q.sql.includes('from "webhook_deliveries"') && q.sql.includes("json_each"))
+    assert.ok(queuedQ, `${phase}: missing claimDeliveriesFromToken queuedQuery`)
+    const queuedPlan = explain(sqlite, queuedQ.sql, queuedQ.params)
+    assert.match(queuedPlan, /SEARCH webhook_deliveries USING INDEX webhook_deliveries_webhook_pending_idx/, `${phase} claimDeliveriesFromToken queuedQuery: ${queuedPlan}`)
+    assert.doesNotMatch(queuedPlan, /SCAN webhook_deliveries/, `${phase} claimDeliveriesFromToken queuedQuery: ${queuedPlan}`)
+
+    const leaseReleaseQ = logged.find((q) => q.sql.includes('update "webhook_deliveries"') && q.sql.includes('"claimed_at" <'))
+    assert.ok(leaseReleaseQ, `${phase}: missing claimDeliveriesFromToken lease release query`)
+    const leaseReleasePlan = explain(sqlite, leaseReleaseQ.sql, leaseReleaseQ.params)
+    assert.match(leaseReleasePlan, /SEARCH webhook_deliveries USING (?:COVERING )?INDEX webhook_deliveries_webhook_pending_idx/, `${phase} lease release: ${leaseReleasePlan}`)
 
     // 4. skill_releases readVersions -> COVERING INDEX skill_releases_meta_idx with zero TEMP B-TREE
     logged.length = 0
@@ -652,10 +644,10 @@ test("edge cases: grant_id/digest NULLs, personal vs org skills, lease expiry, d
   // Restore claimed_at for the deterministic `now` assertions below.
   sqlite.prepare("UPDATE webhook_deliveries SET claimed_at = ? WHERE id = 'wd_lease'").run(now - CLAIM_LEASE_MS + 5_000)
 
-  // Disabling pinnedA hides its expired delivery from both waitingDeliveries and claimDeliveries.
+  // Disabling pinnedA hides its expired delivery from both waitingDeliveries and claimDeliveriesFromToken.
   await setWebhookEnabled(db, "owner", { id: ws.id, webhookId: pinnedA.id, enabled: false })
   assert.equal(await checkWaiting(machineA, now + 6_000), false)
-  const claimedDisabled = await claimDeliveries(db, machineA, { t3: true, claude: true, codex: true }, now + 6_000)
+  const claimedDisabled = await claimDeliveriesFromToken(db, `Bearer ${boxA.token}`, { t3: true, claude: true, codex: true }, now + 6_000)
   assert.equal(claimedDisabled.deliveries.length, 0)
 
   // Re-enabling pinnedA lets A claim the expired delivery; any_computer=1 lets B claim too.
@@ -664,9 +656,9 @@ test("edge cases: grant_id/digest NULLs, personal vs org skills, lease expiry, d
     id: "wd_any", webhookId: anyHook.id, at: now + 6_000, outcome: "accepted", state: "queued", payload: '{"ok":true}',
   })
   assert.equal(await checkWaiting(machineB, now + 6_000), true)
-  const claimedB = await claimDeliveries(db, machineB, { t3: true, claude: true, codex: true }, now + 6_000)
+  const claimedB = await claimDeliveriesFromToken(db, `Bearer ${boxB.token}`, { t3: true, claude: true, codex: true }, now + 6_000)
   assert.deepEqual(claimedB.deliveries.map((d) => d.id), ["wd_any"])
-  const claimedA = await claimDeliveries(db, machineA, { t3: true, claude: true, codex: true }, now + 6_000)
+  const claimedA = await claimDeliveriesFromToken(db, `Bearer ${boxA.token}`, { t3: true, claude: true, codex: true }, now + 6_000)
   assert.deepEqual(claimedA.deliveries.map((d) => d.id), ["wd_lease"])
 
   // 4. listWorkspacesWithLogoTags: warm logo_tag (NULL logo SQL), NULL logo_tag backfill, dirty logo_tag backfill, and logo-less workspace

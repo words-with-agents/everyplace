@@ -17,10 +17,6 @@ const STOP_GRACE_MS = 30_000
 const DRAIN_MS = 2000
 const OUTPUT_LIMIT = 1024 * 1024
 
-// What a Claude Code turn that Drop's owner caused may use: the Everyplace gateway, nothing else. One
-// `=` value, because `--allowedTools` takes every argument after it.
-export const OWNER_TOOLS = `--allowedTools=${["search", "execute", "write", "skills"].map(name => `mcp__everyplace__${name}`).join(",")}`
-
 let active = 0
 
 const optIn = where => join(where.data, "webhooks.json")
@@ -41,7 +37,7 @@ export function setWebhooks(where, config, enabled, reuse = []) {
   writeFileSync(optIn(where), JSON.stringify(settings), { mode: 0o600 })
 }
 
-export function hasRunner(name, env = process.env) {
+function hasRunner(name, env = process.env) {
   const dirs = (env.PATH ?? "").split(delimiter).filter(Boolean)
   return dirs.some((dir) => {
     try {
@@ -241,10 +237,10 @@ export const runners = {
     return { status: "failed", sessionId: thread, detail: firstLine(result.stderr) || `T3 exited with code ${result.code}.` }
   },
 
-  async claude(d, { cwd, env, started, input, ownerTools }) {
+  async claude(d, { cwd, env, started, input }) {
     const sessionId = d.resume ?? randomUUID()
     started(sessionId)
-    const result = await execute("claude", ["-p", d.resume ? "--resume" : "--session-id", sessionId, "--output-format", "json", ...(d.model ? ["--model", d.model] : []), ...(ownerTools ? [OWNER_TOOLS] : [])], { cwd, input, env })
+    const result = await execute("claude", ["-p", d.resume ? "--resume" : "--session-id", sessionId, "--output-format", "json", ...(d.model ? ["--model", d.model] : [])], { cwd, input, env })
     let reply
     try {
       reply = JSON.parse(result.stdout)

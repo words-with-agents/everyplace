@@ -4,10 +4,10 @@ import { safeParse } from "valibot"
 import { everyplaceWorkflows } from "../server/databases/default/everyplace.ts"
 import { setAgentAccess } from "../server/utils/agent-library.ts"
 import { WorkflowBody } from "../server/utils/everyplace-schemas.ts"
-import { removeMachine, restrictToSkills, type Db } from "../server/utils/everyplace.ts"
+import { removeMachine, restrictToSkillsFromToken, type Db } from "../server/utils/everyplace.ts"
 import { setAgentUsageAccess } from "../server/utils/usage.ts"
-import { saveWorkflows, workspaceWorkflows } from "../server/utils/workflows.ts"
-import { privateWorkspaces, testDb, pairComputer } from "./helpers.ts"
+import { saveWorkflowsFromToken, workspaceWorkflows } from "../server/utils/workflows.ts"
+import { privateWorkspaces, testDb, pairComputer, byId } from "./helpers.ts"
 
 const now = Date.parse("2026-12-10T12:00Z")
 const day = "2026-12-10"
@@ -41,7 +41,7 @@ test("empty days replace only older snapshots, expire after 90 days and leave wi
   const [ws] = await privateWorkspaces(db, "owner")
   const id = ws!.id
   const machine = await pair(db, id, "Studio")
-  const send = (body: Parameters<typeof saveWorkflows>[2]) => saveWorkflows(db, machine, body, now)
+  const send = (body: Parameters<typeof saveWorkflowsFromToken>[2]) => saveWorkflowsFromToken(db, byId(machine), body, now)
   assert.deepEqual(await send(snapshot()), { stored: true })
   assert.deepEqual(await send(snapshot(now - 1, [])), { stored: false })
   assert.deepEqual(await send(snapshot(now, [])), { stored: false })
@@ -53,7 +53,7 @@ test("empty days replace only older snapshots, expire after 90 days and leave wi
   assert.equal((await db.select().from(everyplaceWorkflows)).length, 90)
   assert.deepEqual(await send(snapshot()), { stored: false })
   assert.deepEqual((await db.select().from(everyplaceWorkflows)).flatMap(d => d.rows), [])
-  await saveWorkflows(db, machine, snapshot(now + 86_400_000), now + 86_400_000)
+  await saveWorkflowsFromToken(db, byId(machine), snapshot(now + 86_400_000), now + 86_400_000)
   assert.equal((await db.select().from(everyplaceWorkflows)).length, 89)
   await removeMachine(db, "owner", id, machine)
   assert.deepEqual(await db.select().from(everyplaceWorkflows), [])
@@ -66,7 +66,7 @@ test("only paired computers in the granted workspace contribute, including empty
   const laptop = await pair(db, id, "Laptop")
   const studio = await pair(db, id, "Studio")
   const other = await pair(db, work!.id, "Other")
-  for (const machine of [laptop, other]) await saveWorkflows(db, machine, snapshot(), now)
+  for (const machine of [laptop, other]) await saveWorkflowsFromToken(db, byId(machine), snapshot(), now)
   const read = (user = "owner") => workspaceWorkflows(db, user, "get_workflows", { id, days: 1 }, now)
   await setAgentAccess(db, "owner", id, "read")
   await assert.rejects(read(), { status: 404 })
@@ -78,9 +78,9 @@ test("only paired computers in the granted workspace contribute, including empty
   assert.equal(report.coverage.reportingMachines, 1)
   assert.equal(report.coverage.completeDays, 0)
   assert.ok(!JSON.stringify(report).includes(laptop))
-  await saveWorkflows(db, studio, snapshot(now, []), now)
+  await saveWorkflowsFromToken(db, byId(studio), snapshot(now, []), now)
   assert.equal((await read()).coverage.completeDays, 1)
-  await restrictToSkills(db, laptop)
+  await restrictToSkillsFromToken(db, byId(laptop))
   assert.equal((await read()).coverage.expectedMachines, 1)
   assert.deepEqual((await read()).rows, [])
   await setAgentAccess(db, "owner", id, "off")

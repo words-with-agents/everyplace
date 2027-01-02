@@ -21,7 +21,14 @@ const emit = defineEmits<{ start: [entry: Workflow]; go: [view: View]; computer:
 if (import.meta.server) prioritizeText(injectHead())
 
 const { everyplaceBuilt } = useRuntimeConfig().public
-const now = useClock(15_000)
+const clock = useClock(15_000)
+// A quota can reset between SSR and hydration. Match the server until Home mounts.
+const initialTime = ref<Date>()
+if (import.meta.server || (import.meta.client && useNuxtApp().isHydrating)) {
+  initialTime.value = useState("home-time", () => clock.value).value
+  onMounted(() => { initialTime.value = undefined })
+}
+const now = computed(() => initialTime.value ?? clock.value)
 const scope = useComputerScope()
 function openOn(id: string, view: View) {
   scope.value = id
@@ -32,7 +39,7 @@ const TELEPROXY_POLL_MS = 60_000
 const teleproxy = computed(() => props.views.includes("teleproxy"))
 const { data, refresh, status: teleproxyStatus } = useLazyFetch(
   () => `/api/workspaces/${props.workspace.id}/teleproxy` as const,
-  { server: false, deep: false, immediate: teleproxy.value, watch: false },
+  { deep: false, immediate: teleproxy.value, watch: false },
 )
 let lastAccountsKey = ""
 const accounts = computed<ProxyAccount[]>((previous) => {

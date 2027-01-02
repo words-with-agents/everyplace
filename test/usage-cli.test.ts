@@ -12,8 +12,8 @@ import { main, paths, uploadUsage } from "../cli/src/main.mjs"
 import { collect } from "../cli/src/usage/index.mjs"
 import { initializeWorkspaces, machineFromToken } from "../server/utils/everyplace.ts"
 import { UsageBody } from "../server/utils/everyplace-schemas.ts"
-import { saveUsage, workspaceUsage } from "../server/utils/usage.ts"
-import { testDb, pairComputer } from "./helpers.ts"
+import { saveUsageFromToken, workspaceUsage } from "../server/utils/usage.ts"
+import { testDb, pairComputer, byId } from "./helpers.ts"
 import { usageShareCommand } from "../app/utils/action-prompt.ts"
 // @ts-expect-error plain JavaScript package
 import { toolFailure } from "../cli/src/usage/failure.mjs"
@@ -94,7 +94,7 @@ test("usage stays local until a paired sync explicitly shares it", async (t) => 
     const body = parse(UsageBody, JSON.parse(String(init.body)))
     uploads++
     if (uploads === 1) return Response.json({}, { status: 503 })
-    return Response.json(await saveUsage(db, machine.id, body))
+    return Response.json(await saveUsageFromToken(db, byId(machine.id), body))
   })
   mkdirSync(data)
   writeFileSync(join(data, "config.json"), JSON.stringify({ ...pairing, server: "https://example.test" }))

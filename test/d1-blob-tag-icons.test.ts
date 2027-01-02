@@ -7,23 +7,11 @@ import { eq } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/node-sqlite"
 import { parse, safeParse } from "valibot"
 import { everyplaceMachines } from "../server/databases/default/everyplace.ts"
-import {
-  createWorkspace,
-  deviceSync,
-  getMachineIconResponse,
-  getWorkspace,
-  getWorkspaceWithInventory,
-  machineFromToken,
-  machineIconUrl,
-  reportTailscale,
-  requestDoctor,
-  setDiscovery,
-  updateMachine,
-  type Db,
-} from "../server/utils/everyplace.ts"
+import { createWorkspace, deviceSync, getMachineIconResponse, getWorkspace, getWorkspaceWithInventory, machineFromToken, machineIconUrl, requestDoctor, setDiscovery, updateMachine, type Db } from "../server/utils/everyplace.ts"
 import { MachineBody } from "../server/utils/everyplace-schemas.ts"
 import { applyWorkspacePoll, encodeMachineBlobs, type WorkspaceDetail, type WorkspacePoll } from "../shared/workspace.ts"
-import { pairComputer, seededDb, testDb } from "./helpers.ts"
+import { pairComputer, seededDb, testDb, byId } from "./helpers.ts"
+import { reportTailscaleFromToken } from "../server/utils/device-inline.ts"
 
 const MIGRATION_ROOT = new URL("../server/databases/default/migrations/", import.meta.url)
 
@@ -259,7 +247,7 @@ test("machines_blob_tag_dirty fires on all 4 static blob inputs, ignores live se
 
   await setDiscovery(db, "owner", ws.id, id, true)
   const [withDiscovery] = await db.select({ discoveryId: everyplaceMachines.discoveryId }).from(everyplaceMachines).where(eq(everyplaceMachines.id, id))
-  await reportTailscale(db, id, { discoveryId: withDiscovery!.discoveryId!, peers: [{ id: "a".repeat(32), name: "peer-a", online: true }] })
+  await reportTailscaleFromToken(db, byId(id), { discoveryId: withDiscovery!.discoveryId!, peers: [{ id: "a".repeat(32), name: "peer-a", online: true }] })
   assert.equal(readBlobTag(sqlite, id), prevTag)
   await setDiscovery(db, "owner", ws.id, id, false)
   assert.equal(readBlobTag(sqlite, id), prevTag)

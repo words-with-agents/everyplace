@@ -738,6 +738,45 @@ test("a history minimum reaches enrolled Claude and launcher accounts without sh
   assert.equal(syncSettings(where, config), "conflict")
 })
 
+test("the memory switch reaches Codex, enrolled Claude and launcher accounts, and turns back on", t => {
+  const { home } = temp(t)
+  const where = paths({ EVERYPLACE_TEST_HOME: home })
+  const config = { server: "https://example.com", workspaceId: "ws_one", machineId: "mc_one", token: "pair" }
+  const codex = join(home, ".codex/config.toml")
+  const enrolled = join(home, ".claude/settings.json")
+  const account = join(where.data, "accounts/claude/one/settings.json")
+  const write = (file: string, text: string) => {
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, text)
+  }
+  const publish = (_memory?: unknown) => apply({ items: [item("script", "agent-settings.json",
+    JSON.stringify({ laptop: { codex: {}, claude: {} }, _memory }))], store: where.store, home })
+  const claudeMemory = () => [enrolled, account].map(file => JSON.parse(readFileSync(file, "utf8")).autoMemoryEnabled)
+  const toml = (enabled: boolean) => `[features]\nmemories = ${enabled} # mine\n\n[memories]\nuse_memories = true\n`
+  write(codex, toml(true))
+  write(enrolled, "{}")
+  write(account, '{"autoMemoryEnabled":true}')
+  publish()
+  assert.equal(syncSettings(where, config, "enable", "laptop"), "synced")
+  assert.deepEqual(claudeMemory(), [undefined, true])
+  for (const enabled of [false, true]) {
+    publish(enabled)
+    assert.equal(syncSettings(where, config, "check"), "pending")
+    assert.equal(syncSettings(where, config), "synced")
+    assert.equal(readFileSync(codex, "utf8"), toml(enabled))
+    assert.deepEqual(claudeMemory(), [enabled, enabled])
+    assert.equal(syncSettings(where, config, "check"), "synced")
+  }
+  for (const [before, after] of [["", "\n[features]\nmemories = false\n"], ["[features]\napps = false\n", "[features]\nmemories = false\napps = false\n"]]) {
+    write(codex, before)
+    publish(false)
+    assert.equal(syncSettings(where, config), "synced")
+    assert.equal(readFileSync(codex, "utf8"), after)
+  }
+  publish("off")
+  assert.equal(syncSettings(where, config), "conflict")
+})
+
 test("a history minimum reports Codex limits without overwriting them", t => {
   const { home } = temp(t)
   const where = paths({ EVERYPLACE_TEST_HOME: home })
@@ -1236,17 +1275,18 @@ test("idle sync polls skip opening sync-revision.db when nothing needs to be app
   assert.equal(existsSync(revDb), false)
 
   // First poll with modelRules warms lastModelReport and uses sync-revision.db.
-  response = { revision: 3, items: null, modelRules: {}, cua: true }
+  response = { revision: 3, items: null, modelRules: {}, cua: true, services: true }
   assert.equal(await syncOnce({ config, where, since: 3, applied: 3, env, reportAgentFiles: false, log() {} }), 3)
   assert.equal(existsSync(revDb), true)
-  assert.ok(readFileSync(join(where.data, "cua-enabled"), "utf8"))
+  for (const marker of ["cua-enabled", "services-enabled"]) assert.ok(readFileSync(join(where.data, marker), "utf8"))
   delete response.cua
+  delete response.services
 
   // Subsequent idle poll with unchanged modelRules skips opening sync-revision.db completely.
   rmSync(revDb, { force: true })
   assert.equal(await syncOnce({ config, where, since: 3, applied: 3, env, reportAgentFiles: false, log() {} }), 3)
   assert.equal(existsSync(revDb), false)
-  assert.equal(readFileSync(join(where.data, "cua-enabled"), "utf8"), "")
+  for (const marker of ["cua-enabled", "services-enabled"]) assert.equal(readFileSync(join(where.data, marker), "utf8"), "")
 })
 
 test("idle sync repairs restored Codex helpers only on enrolled computers", async t => {

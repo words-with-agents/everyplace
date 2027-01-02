@@ -40,6 +40,7 @@ test("renderGuideSections renders all three docs with exact sections, anchors, c
       "Using Everyplace",
       "Google sign-in",
       "Google connections",
+      "Online services",
       "Sharing and security",
       "Retention and deletion",
     ],

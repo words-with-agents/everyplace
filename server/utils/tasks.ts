@@ -14,7 +14,7 @@ import { deliveryVersions, deliveryVersionsSql, validateRunSettings, WebhookBody
 export const TASKS_CACHE_CONTROL = "private, no-cache"
 
 // A scheduled task is a `webhooks` row with a schedule. Its runs are webhook deliveries without a payload, so
-// computers claim and report them like any other delivery. `claimDeliveries` queues a due run when a computer asks for work.
+// computers claim and report them like any other delivery. `claimDeliveriesFromToken` queues a due run when a computer asks for work.
 
 const RUNS_LISTED = 12
 

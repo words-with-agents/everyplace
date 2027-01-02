@@ -20,6 +20,14 @@ We do not sell Google user data, use it for advertising or train general-purpose
 
 If you turn on action sharing, a paired computer sends a record of each automatic action Everyplace takes on it, such as a recovery or account switch. We store the kind, cause, outcome, times, a hashed thread or account identifier and the project name if there is one. Prompts, titles, paths and error text stay on your computer. Turning sharing off or removing the computer deletes the stored actions. We stop showing an action after 30 days and delete it when that computer next uploads actions.
 
+## Online services
+
+Where Everyplace offers online services, you can connect one by its address, so your assistant can use it from any computer. You sign in on the service's own page. For these services, unlike the connections on your computers, Everyplace stores the authorization on its servers. It is encrypted, and we use it only to connect the service, to look at what it offers and to run what you allowed or approved.
+
+We also store the address of the service, the account name it gives us and the list of what it offers. Requests and answers pass through our servers to the assistant you use, and its model provider may keep them. We do not store the answers or what was sent to read something. When your assistant asks to change something, we store that request, encrypted, so you can see exactly what you approve. For 14 days we keep a record of what ran, when and whether it worked, without its content.
+
+When you disconnect a service, we ask it to cancel the authorization, delete ours and tell you if the service did not confirm. What was already done there stays.
+
 ## Sharing and security
 
 Organization members can see content you share with their organization. Agents you authorize can read published content in profiles where you enable access. If you grant publishing access, their changes can reach paired computers. Keep secrets out of shared content.

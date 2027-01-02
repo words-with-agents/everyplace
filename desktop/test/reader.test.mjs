@@ -294,10 +294,19 @@ test("local stat cache skips unchanged polls, bypasses racy <20ms writes, tracks
     revalidated: snapshot => revalidations.push(snapshot.status),
   })
 
+  // Anchor scans to file timestamps so a slow runner cannot skip the racy window.
+  function writtenAt(path) {
+    const { mtimeMs, ctimeMs } = fs.statSync(path)
+    return Math.ceil(Math.max(mtimeMs, ctimeMs))
+  }
+  let now = writtenAt(local)
+  t.mock.method(Date, "now", () => now)
+
   // Immediate <20ms overwrite (same byte size) bypasses stat cache.
   const first = await reader.refresh()
   assert.equal(first.accounts[0].id, "aaaa")
   writeFileSync(local, JSON.stringify(v2))
+  now = writtenAt(local)
   const second = await reader.refresh()
   assert.equal(second.accounts[0].id, "bbbb")
   assert.equal(parses, 2)
@@ -305,7 +314,7 @@ test("local stat cache skips unchanged polls, bypasses racy <20ms writes, tracks
   assert.deepEqual(revalidations, [])
 
   // Once settled past 20ms, an unchanged poll skips parse/changed and calls revalidated.
-  await new Promise(resolve => setTimeout(resolve, 30))
+  now += 30
   const settledSnapshot = await reader.refresh()
   assert.equal(parses, 3)
   assert.deepEqual(changes, ["ready", "ready", "ready"])
@@ -317,18 +326,19 @@ test("local stat cache skips unchanged polls, bypasses racy <20ms writes, tracks
 
   // Creating, editing and deleting account-details.json each invalidate the cache.
   writeFileSync(metadata, JSON.stringify({ bbbb: { tier: "Pro" } }))
+  now = writtenAt(metadata)
   const withDetails = await reader.refresh()
   assert.deepEqual(withDetails.accounts[0].details, { tier: "Pro" })
   assert.equal(parses, 4)
 
-  await new Promise(resolve => setTimeout(resolve, 30))
+  now += 30
   const detailsSettled = await reader.refresh()
   assert.equal(parses, 5)
   assert.equal(await reader.refresh(), detailsSettled)
   assert.equal(parses, 5)
   assert.deepEqual(revalidations, ["ready", "ready"])
 
-  writeFileSync(metadata, JSON.stringify({ bbbb: { tier: "Max" } }))
+  writeFileSync(metadata, JSON.stringify({ bbbb: { tier: "Max" } }, null, 2))
   const editedDetails = await reader.refresh()
   assert.deepEqual(editedDetails.accounts[0].details, { tier: "Max" })
   assert.equal(parses, 6)
@@ -350,8 +360,8 @@ test("local stat cache skips unchanged polls, bypasses racy <20ms writes, tracks
   assert.equal(parses, 8)
 
   // Parse error on a settled file clears cached stamps so recovery re-reads the exact same file.
-  writeFileSync(local, JSON.stringify(v1))
-  await new Promise(resolve => setTimeout(resolve, 30))
+  writeFileSync(local, JSON.stringify(v1, null, 2))
+  now = writtenAt(local) + 30
   failNextParse = true
   assert.equal((await reader.refresh()).status, "error")
   assert.equal((await reader.refresh()).accounts[0].id, "aaaa")

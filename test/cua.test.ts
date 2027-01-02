@@ -1,9 +1,10 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { safeParse } from "valibot"
-import { createWorkspace, cuaMachines, deviceSync, getWorkspace, machineFromToken, restrictToSkills, updateMachine } from "../server/utils/everyplace.ts"
+import { createWorkspace, deviceSync, getWorkspace, machineFromToken, restrictToSkillsFromToken, updateMachine } from "../server/utils/everyplace.ts"
 import { MachineBody } from "../server/utils/everyplace-schemas.ts"
-import { pairComputer, testDb } from "./helpers.ts"
+import { pairComputer, testDb, byId } from "./helpers.ts"
+import { cuaMachinesFromToken } from "../server/utils/device-inline.ts"
 
 test("computer use is opt-in, scoped to full computers in one profile and revocable", async () => {
   const db = testDb()
@@ -21,10 +22,10 @@ test("computer use is opt-in, scoped to full computers in one profile and revoca
   await updateMachine(db, "owner", id, studio.machineId, { cua })
   assert.deepEqual((await getWorkspace(db, "owner", id)).machines.find(m => m.id === studio.machineId)?.cua, cua)
   assert.equal((await poll(client.token)).cua, true)
-  assert.deepEqual(await cuaMachines(db, await device(client.token)), [{ id: studio.machineId, name: "Studio", online: true, cua }])
-  assert.deepEqual(await cuaMachines(db, await device(outside.token)), [])
-  await restrictToSkills(db, client.machineId)
-  assert.deepEqual(await cuaMachines(db, await device(client.token)), [])
+  assert.deepEqual(await cuaMachinesFromToken(db, byId(await device(client.token))), [{ id: studio.machineId, name: "Studio", online: true, cua }])
+  assert.deepEqual(await cuaMachinesFromToken(db, byId(await device(outside.token))), [])
+  await restrictToSkillsFromToken(db, byId(client.machineId))
+  assert.deepEqual(await cuaMachinesFromToken(db, byId(await device(client.token))), [])
   assert.ok(!("cua" in await poll(client.token)))
   await updateMachine(db, "owner", id, studio.machineId, { cua: null })
   assert.ok(!("cua" in await poll(studio.token)))

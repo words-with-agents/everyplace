@@ -9,7 +9,7 @@ const machine = { id: "m1", name: "Studio", revision: 1, conflict: false, lastSe
 const workspace = { id: "ws", name: "Personal", primaryMachineId: "m1", revision: 2, machines: [machine], items: [] }
 const fetched = () => ({ data: vue.shallowRef(), error: vue.ref(null), status: vue.ref("success"), refresh: async () => {} })
 const link = (status: object) => {
-  const view = { id: "p1", label: "Studio", scopes: ["read", "drop"], status }
+  const view = { id: "p1", label: "Studio", scopes: ["read"], status }
   return { useLinkMachines: () => ({
     machines: vue.ref([view]), ready: vue.ref(true), selectedId: vue.ref(), pairing: vue.ref(null), offer: vue.ref(null), networkAccess: vue.ref(null),
     load: async () => {}, request: async () => ({ result: { apps: [], computers: [] } }),
@@ -17,6 +17,7 @@ const link = (status: object) => {
 }
 const open = link({ state: "open" })
 const nuxt = {
+  useNuxtApp: () => ({ isHydrating: false }), useState: (_: string, init: () => Date) => vue.ref(init()),
   useLazyFetch: fetched, useFetch: fetched,
   useClock: () => vue.shallowRef(new Date()),
   useToast: () => ({ add() {} }),
@@ -34,7 +35,6 @@ interface Poller {
   /** Calls a composable, from a component's setup. */
   use?: (module: Record<string, (...args: unknown[]) => unknown>) => unknown
 }
-const view = { id: "p1", scopes: ["drop"], status: { state: "open" } }
 const now = Date.now()
 // Each one is in the state that makes it poll, so the browser case shows that the server case has something to stop.
 const pollers: Record<string, Poller> = {
@@ -49,7 +49,6 @@ const pollers: Record<string, Poller> = {
   }) } },
   "components/everyplace/link/LinkMachines.vue": { every: 1000, globals: link({ state: "backoff", retryAt: now + 60_000 }) },
   "composables/useLinkRead.ts": { every: 5000, globals: open, use: module => module.useLinkRead!("jobs.read", () => ["m1"], { every: 5000 }) },
-  "composables/useConnectedApps.ts": { every: 30_000, globals: open, use: module => module.useConnectedApps!(() => view) },
   "composables/useAgentTargets.ts": { every: 2500, use: module => module.useAgentTargets!(() => workspace, () => {}) },
   "composables/useClock.ts": { every: 15_000, use: module => module.useClock!(15_000) },
 }
