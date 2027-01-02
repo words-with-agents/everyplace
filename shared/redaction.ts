@@ -7,13 +7,16 @@ const SECRET_CASE_SENSITIVE = /-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk|rk|pk)
 // A JWT is matched in two steps: the header takes its whole run of characters, so a run is read once however many times it holds "eyJ".
 const JWT_HEADER = /\beyJ[A-Za-z0-9_-]{10,}/g
 const JWT_REST = /\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/y
-const SECRET_CASE_INSENSITIVE = /\bep_(?:[a-f0-9-]{72}|[A-Za-z]{64})\b|\bacc_[a-z0-9_-]{8,}|\bbearer\s+[A-Za-z0-9._~+/-]{20,}|\b(?:api[_-]?key|secret|token|password|passwd)\b["']?\s*[:=]\s*["']?[^\s"'$<{]{8,}|[?&](?:token|key|secret|access_token|api_key|connection)=[^&\s"'${]{6,}/i
+const SECRET_CASE_INSENSITIVE = /\bep_(?:[a-f0-9-]{72}|[A-Za-z]{64})\b|\bacc_[a-z0-9_-]{8,}|\bbearer\s+[A-Za-z0-9._~+/-]{20,}|[?&](?:token|key|secret|access_token|api_key|connection)=[^&\s"'${]{6,}/i
+// Keep the short-value check for user-token and other credential headers, but skip pagination and design fields.
+const ASSIGNMENT = /\b(?:api[_-]?key|secret|(?<!\b(?:page|design|next|continuation|sync)-)token|password|passwd)\b["']?\s*[:=]\s*["']?(?=([^\s"'$<{]{8,128}))/gi
 // A key that may name a credential, then up to 128 unbroken characters of its value.
 // Every length is bounded so that the window `scan` cuts around a trigger holds all that a match needs.
 const NAMED_VALUE = /(?<![\w-])([\w-]*(?:token|secret|password|passwd|passphrase|key))["']?\s*[:=]\s*["']?(?=([^\s"'\\,;&)}\]<>`]{16,128}))/gi
 const CREDENTIAL_NAME = /(?:^|[_-])(?:(?:access|refresh|id|auth|session|bearer|api)[_-]?token|(?:client|app|webhook|signing)[_-]?secret|(?:api|private|secret|secret[_-]?access)[_-]?key)$|(?:password|passwd|passphrase)$/
 // Masked, a variable, a template, a placeholder, or a key meant to be public.
-const NO_VALUE = /^(?:[^*•….]{0,12}(?:[*•…]{3,}|…|\.{3,})[^*•….]{0,12}$|\$(?:\w+$|[{(])|(?:process|import\.meta)\.env\b|your[_-]|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?:$|=)|phc_|pk_(?:live|test)_)/
+const MASKED = /^(?:[^*•….]{0,12}(?:[*•…]{3,}|…|\.{3,})[^*•….]{0,12}|\[redacted\])$/i
+const NO_VALUE = /^(?:\$(?:\w+$|[{(])|(?:process|import\.meta)\.env\b|your[_-]|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?:$|=)|phc_|pk_(?:live|test)_)/
 // Code that reads or computes the value: `oauth2.refreshToken`, `getToken(user)`.
 const DOTTED = /^[a-z_$][\w$]*(?:\??\.[a-z_$][\w$]*)+!?$/i
 const CALL = /^[a-z_$][\w$.?]*\(/i
@@ -46,12 +49,21 @@ export const namesCredential = (name: string) =>
 
 /** Whether an unbroken value mixes letters with digits or cases the way a generated one does, and words, names and code do not. */
 function looksRandom(value: string) {
-  if (NO_VALUE.test(value) || CALL.test(value) || !/[a-z]/i.test(value)) return false
+  if (MASKED.test(value) || NO_VALUE.test(value) || CALL.test(value) || !/[a-z]/i.test(value)) return false
   if (DOTTED.test(value)) return !namesCredential(value.slice(value.lastIndexOf(".") + 1)) && value.split(".").some(part => part.length >= 12 && /\d/.test(part))
   if (/\d/.test(value)) return true
   // Words run on in one case, in camelCase, CAPITALS or between dots. Random letters change case every one or two.
   const words = value.match(/[A-Z]?[a-z]+|[A-Z]+/g)!
   return /[a-z]/.test(value) && /[A-Z]/.test(value) && words.join("").length / words.length < 3
+}
+
+function hasAssignment(text: string) {
+  for (const [, value = ""] of text.matchAll(ASSIGNMENT)) {
+    // A serialized closing quote leaves backslashes on the end of the captured value.
+    const plain = value.replace(/\\+$/, "")
+    if (!MASKED.test(plain) && !/^(?:REPLACE_WITH_|YOUR_|(?:process|import\.meta)\.env\.)/.test(plain)) return true
+  }
+  return false
 }
 
 function hasNamedValue(text: string) {
@@ -73,7 +85,7 @@ function hasBasicAuth(text: string) {
 
 type Rule = (text: string) => boolean
 const looksCredential: Rule = text => SECRET_CASE_SENSITIVE.test(text) || hasJwt(text) || SECRET_CASE_INSENSITIVE.test(text)
-  || hasNamedValue(text) || COOKIE.test(text) || hasBasicAuth(text) || URL_PASSWORD.test(text)
+  || hasAssignment(text) || hasNamedValue(text) || COOKIE.test(text) || hasBasicAuth(text) || URL_PASSWORD.test(text)
 const looksSecret: Rule = text => looksCredential(text) || ACCOUNT_ID.test(text)
 const unescapeJson = (text: string) => text.replace(JSON_ESCAPE, (_, space) => (space ? " " : '"'))
 const isWord = (c: number) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95

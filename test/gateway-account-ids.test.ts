@@ -30,6 +30,7 @@ const credentials = {
 }
 // What connected services send beside account ids, and what docs and code say about credentials without holding one.
 const harmless = {
+  "next-page-token": "4f9a8b7c6d5e4f3a", "design-token": "color.primary.normal", token: "********", "access-token": "[REDACTED]",
   nextPageToken: "CAUQAA4f9a8b7c6d5e", next_page_token: "b2Zmc2V0OjEwMA4f9a", nextSyncToken: "CPDAlvWDx70CEPDAlvWDx70C", pageToken: "4f9a8b7c6d5e4f3a",
   "next-cursor": "4f9a8b7c6d5e4f3a", continuation_token: "4f9a8b7c6d5e4f3a", endCursor: "4f9a8b7c-6d5e-4f3a", next_token: "4f9a8b7c6d5e4f3a",
   max_tokens: 4096, tokenCount: 123456789, total_token: 123456789, input_tokens: 1234567890, accessTokenExpiresAt: "2027-01-02T10:00:00.000Z", token_type: "authorization_code",
@@ -104,6 +105,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
 
 // Under a compound name only an unbroken value of 16 characters or more that looks random counts, so words and short values pass.
 const LEAKS = [
+  "user-token: example-token-value", "token: 12345678", "password: correct-horse", "token: ******** token: 12345678",
   ...["access_token", "accessToken", "access-token", "refresh_token", "refreshToken", "id_token", "client_secret", "clientSecret", "x-client-secret", "db_password", "userPassword",
     "private_key", "privateKey", "secretAccessKey", "CLOUDFLARE_API_TOKEN", "stripeApiKey", "APIKey"].flatMap(name =>
     [JSON.stringify({ [name]: "4f9a8b7c6d5e4f3a" }), `${name}: 4f9a8b7c6d5e4f3a`, `${name}=4f9a8b7c6d5e4f3a`, `${name} = '4f9a8b7c6d5e4f3a'`]),
