@@ -739,7 +739,7 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
   const local = [cloudflareAccess(EVERYPLACE_CF_ACCOUNT, EVERYPLACE_CF_ACCESS_TOKEN, data), actionsAccess(EVERYPLACE_ACTIONS_HELPER)].filter(Boolean)
   const localServers = local.map(item => item.server)
   const localPaths = new Set(localServers.flatMap(server => Object.keys(server.tools).map(name => server.name + "." + name)))
-  const remotePaths = paths => paths.filter(path => !localPaths.has(path))
+  const remotePaths = paths => paths.filter(path => !localPaths.has(path) || !allowedSet.has(path))
   // Codex opens its databases before it answers, and on a busy disk that alone can outlast a request.
   // The gateway keeps nothing in them, so they go to the user's in-memory folder. Codex starts the gateway without XDG_RUNTIME_DIR.
   const runtime = env.XDG_RUNTIME_DIR || (process.platform === "linux" ? "/run/user/" + process.getuid() : undefined)
@@ -750,8 +750,6 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
   const retired = []
   function useGrants() {
     ;({ writes, follow, allowed, promptGrants } = grants)
-    // The gateway's own tools never change while it runs, so a followed name gets them here.
-    allowed = [...new Set([...allowed, ...catalog(localServers, allowed.filter(path => path.endsWith(".*"))).keys()])]
     allowedSet = new Set(allowed)
     watchAllowed = allowed.map(path => path.replace(/\.\*$/, ".get_watch_prompt")).filter(path => !writes.has(path) && path.endsWith(".get_watch_prompt"))
     watchAllowedSet = new Set(watchAllowed)
@@ -767,12 +765,11 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
   useGrants()
   const isGranted = path => isToolPath(path) && (allowedSet.has(path) || allowedSet.has(`${aliasOf(path)}.*`))
   // A followed name grants only the server at the address it had then. Tools granted by name stay.
-  function dropMoved(available, isNamed, refused) {
+  function dropMoved(available, isNamed) {
     for (const [path, { server }] of available) {
       const alias = aliasOf(path)
       if (isNamed(path) || server.httpUrl === follow.get(alias)) continue
       available.delete(path)
-      refused?.set(`${alias}.*`, `the server's address changed since it was followed. Follow it again with everyplace connections grant ${alias} '*'`)
     }
     return available
   }
@@ -1198,9 +1195,21 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
       let dispatching = false
       try {
         const availableTools = (servers, refused) => {
-          const available = dropMoved(catalog(servers, remote, writes, refused), path => allowedSet.has(path), refused)
-          const owned = paths.filter(path => localPaths.has(path))
-          for (const [path, target] of catalog(localServers, owned, writes, refused)) available.set(path, target)
+          const byName = serversByName(servers)
+          for (const alias of aliases) {
+            const server = byName.get(alias)
+            if (server && follow.has(alias) && server.httpUrl !== follow.get(alias))
+              refused?.set(`${alias}.*`, `the server's address changed since it was followed. Follow it again with everyplace connections grant ${alias} '*'`)
+          }
+          const available = dropMoved(catalog(servers, remote, writes, refused), path => allowedSet.has(path))
+          // A local helper needs either a named grant or a follow matching both its hosted endpoint and the live server.
+          const owned = paths.filter(path => localPaths.has(path) || path.endsWith(".*"))
+          for (const [path, target] of catalog(localServers, owned, writes, refused)) {
+            const { server } = target
+            const endpoint = server.name === "everyplace" ? server.httpOrigin + "/mcp" : server.httpUrl
+            if (allowedSet.has(path) || (follow.get(server.name) === endpoint && byName.get(server.name)?.httpUrl === endpoint))
+              available.set(path, target)
+          }
           if (lists) {
             for (const [path, target] of available) {
               const { httpOrigin, httpUrl, authStatus, pluginId } = target.server
@@ -1307,7 +1316,7 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
           return { result: { content: [{ type: "text", text: run.text }] } }
         }
         if (name === "execute" && remote.length > 0) prewarmWorker()
-        if (remote.length === paths.length) return await session.use(handle, wait)
+        if (!paths.some(path => localPaths.has(path))) return await session.use(handle, wait)
         const withLocal = (servers, invoke, publicSearch, invalidateStatus) => handle(servers, (server, name, input) => {
           const item = local.find(item => item.server === server)
           return item ? item.invoke(name, input) : invoke(server, name, input)

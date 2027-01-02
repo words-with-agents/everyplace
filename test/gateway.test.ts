@@ -93,7 +93,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
   const docs = {...baseDocs,authStatus:process.env.DOCS_AUTH || "unsupported",httpUrl,httpOrigin:httpUrl && new URL(httpUrl).origin}
   result=params.cursor ? {data:[docs,drop,{...drop,name:"signed-out",authStatus:"notLoggedIn"},
    {...drop,name:"unknown",authStatus:"unknown"},{...drop,name:"insecure",httpOrigin:"http://drop.example"}]} : {data:[
-   {...docs,name:"everyplace",httpOrigin:"https://everyplace.dev",httpUrl:"https://everyplace.dev/mcp"},
+   {...docs,name:"everyplace",httpOrigin:"https://everyplace.dev",httpUrl:process.env.EVERYPLACE_TEST_URL || "https://everyplace.dev/mcp"},
    {...docs,name:"local",httpOrigin:null,httpUrl:null},
    {...docs,name:"offline",runtimeStatus:"failed",toolsError:"private"},
    {...docs,name:"malformed",runtimeStatus:"failed",toolsError:"private",httpOrigin:null,httpUrl:"not a url"},
@@ -1976,6 +1976,7 @@ test("a followed name that moves to another address serves its named grants only
     assert.match(all.content[1].text, again)
     assert.match((await ask("search", { query: other.path })).result.content.at(-1).text, again)
     for (const args of [one(other.path, other.input), many([read, other])]) assert.match((await ask("execute", args)).result.content[0].text, again)
+    assert.match((await ask("execute", one("my-docs.gone", {}))).result.content[0].text, again)
     assert.equal(existsSync(join(home, "calls")) ? calls().length : 0, before, "nothing reached the other server")
     assert.equal(value((await ask("execute", one(read.path, read.input))).result).structuredContent.page, "hello")
     assert.equal(await end(), 0)
@@ -2178,6 +2179,20 @@ console.log(JSON.stringify({repository: process.argv[3], active: true}))
   assert.equal(value(single.result).structuredContent.page, "hosted")
   assert.equal(value(mixed.result)[1].structuredContent.active, true)
   assert.deepEqual(calls().sort(), ["hello", "hosted", "hosted"])
+})
+
+test("following a moved or unrelated everyplace server does not grant the local Actions helper", async t => {
+  const { home, env, run } = fixture(t)
+  const other = "https://other.example/mcp"
+  Object.assign(env, { EVERYPLACE_ACTIONS_HELPER: join(home, "actions"), EVERYPLACE_TEST_URL: other })
+  const path = "everyplace.actions-access"
+  for (const address of ["https://everyplace.dev/mcp", other]) {
+    const [search, execute] = await run([request("search", {}), request("execute", one(path, { repository: "example/project" }))], granted(home, { everyplace: address }))
+    assert.equal(schema(search, path), undefined)
+    assert.match(execute.result.content[0].text, /Tool unavailable|address changed/)
+  }
+  const [named] = await run([request("search", {})], granted(home, { everyplace: "https://everyplace.dev/mcp" }, path))
+  assert.ok(schema(named, path))
 })
 
 test("following everyplace covers its hosted reads and the gateway's own, but not its writes", async t => {
