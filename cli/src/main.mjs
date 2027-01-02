@@ -561,7 +561,8 @@ export async function syncOnce({ config, where, since, applied, log, requireSkil
     const waiting = new Map(result?.waiting?.map(({ item, removed }) => [item, removed]))
     if (waiting.size && !terminal) log("To take what the profile has, run everyplace sync in a terminal and answer yes.")
     else if (waiting.size) {
-      // The store is unlocked while the person reads. A yes takes the answer fetched above, and a closed input is a no.
+      // The store is unlocked while the person reads, and a closed input is a no. The page shows the profile's newest
+      // version, so a yes takes the answer fetched above only while the profile is still at that revision.
       const accept = []
       for (const [item, removed] of waiting) {
         const [section, name] = item.split("/")
@@ -574,7 +575,7 @@ export async function syncOnce({ config, where, since, applied, log, requireSkil
         }
         if (/^y(es)?$/i.test(answer)) accept.push(item)
       }
-      if (accept.length) result = await applyAnswer(accept)
+      if (accept.length) result = (await ask({ revision: res.revision })).revision === res.revision ? await applyAnswer(accept) : undefined
       if (!result) log("The profile changed while you were reading, so nothing was taken. Run everyplace sync again.")
     }
   } finally {

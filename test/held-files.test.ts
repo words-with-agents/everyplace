@@ -276,10 +276,19 @@ test("a terminal asks, and a yes takes the version that sync fetched while other
   assert.equal(pc.read("scripts/guard.sh"), "two\n")
   assert.equal(pc.read("scripts/late.sh"), "one\n")
 
-  // A version that arrives during the question is not the one the person read.
-  Object.assign(pc.profile, { revision: 3, items: [script("three\n")] })
+  // The page shows the newest version, so a yes does not take an older one, also when only the profile knows.
+  Object.assign(pc.profile, { revision: 3, items: [script("hidden\n")] })
+  assert.equal(await pc.terminal(() => {
+    Object.assign(pc.profile, { revision: 4, items: [script("shown\n")] })
+    return "yes"
+  }), 2)
+  assert.equal(pc.read("scripts/guard.sh"), "two\n")
+  assert.match(pc.log.at(-1)!, /^The profile changed while you were reading/)
+
+  // The same when another sync took the newest version first.
+  Object.assign(pc.profile, { revision: 5, items: [script("three\n")] })
   assert.equal(await pc.terminal(async () => {
-    Object.assign(pc.profile, { revision: 4, items: [script("four\n"), script("four\n", "new.sh")] })
+    Object.assign(pc.profile, { revision: 6, items: [script("four\n"), script("four\n", "new.sh")] })
     assert.equal(await pc.service(), 2)
     return "yes"
   }), 2)
