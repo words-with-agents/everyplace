@@ -83,6 +83,10 @@ test("a paired computer reads the services of its owner with what they allowed, 
   assert.equal((await read()).status, 502)
   assert.equal(notes.calls.length, 2, "a call whose reply was lost was not repeated")
 
+  notes.run = () => Response.json({ jsonrpc: "2.0", id: 0, result: { content: [{ type: "text", text: "Unrelated" }] } })
+  assert.equal((await read()).status, 502)
+  assert.equal(notes.calls.length, 3, "a mismatched reply did not trigger a retry")
+
   // Only boolean true maps to failed. The gateway must still check the raw flag.
   const malformed = { content: [{ type: "text", text: "Failed" }], isError: "true" }
   notes.run = () => malformed
