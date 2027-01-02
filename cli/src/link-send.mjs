@@ -4,7 +4,6 @@ import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { FleetlinkError } from "fleetlink"
 import { startSpan } from "fleetlink/trace"
-import { OWNER_TOOLS } from "./webhooks.mjs"
 
 // `session.send`: a paired device with scope `send` hands one message to an agent session here.
 // T3 Code takes it for a session it runs; otherwise `claude -p --resume` or `codex exec resume`
@@ -51,9 +50,6 @@ function runningWith(pid, started, snapshot) {
   return actual === started
 }
 
-/** Whether `pid` is still the process that started at `started`, the start time Linux reports in `/proc`. */
-export const running = (pid, started) => runningWith(pid, started)
-
 /**
  * Sessions a live Claude Code process holds: each one registers in `<config>/sessions/<pid>.json`
  * with its session id and start time, so a reused pid does not count.
@@ -99,12 +95,8 @@ async function start(command, args, { cwd, env, text, signal }) {
 export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs = QUIET_MS }) {
   const t3 = env.EVERYPLACE_T3 || "t3"
   const homeClaude = existsSync(join(home, ".claude")) ? realpathSync(join(home, ".claude")) : null
-  // Each session with a turn this sender started: that turn's process and its end.
-  const busy = new Map()
-  const free = id => {
-    busy.get(id)?.resolve()
-    busy.delete(id)
-  }
+  // Each session with a turn this sender started.
+  const busy = new Set()
   const children = new Set()
   const turns = new Set()
 
@@ -186,7 +178,6 @@ export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs
    * from that user message until the next one carry the request's trace.
    */
   function trackTurn(text, parent) {
-    const receipt = Promise.withResolvers()
     const needle = text.trim()
     const user = startSpan(recorder, { parent, hop: "handler", name: "send.transcript.user" })
     let reply
@@ -199,7 +190,6 @@ export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs
     }
     const turn = {
       following: undefined,
-      receipt: receipt.promise,
       /** Takes the transcript when it is ready. A turn that ended first stops following at once. */
       follow(following) {
         turn.following = following
@@ -210,7 +200,6 @@ export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs
         arm()
         if (phase === "waiting") {
           if (message.role !== "user" || !message.text.includes(needle)) return undefined
-          receipt.resolve("received")
           user.end()
           phase = "turn"
           reply = startSpan(recorder, { parent, hop: "handler", name: "send.transcript.reply" })
@@ -226,7 +215,6 @@ export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs
       /** `ok` ends a span still open as `not_found`: its message never came. */
       finish(reason) {
         if (phase === "done") return
-        receipt.resolve(reason)
         phase = "done"
         clearTimeout(quiet)
         const code = reason === "ok" ? "not_found" : reason
@@ -252,8 +240,7 @@ export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs
     return code
   }
 
-  /** `grant.ownerTools` is for the host's own callers (Drop's owner feed). The wire's `session.send` never passes it. */
-  async function send(sessions, { id, text }, ctx, grant = {}) {
+  async function send(sessions, { id, text }, ctx) {
     checkText(text)
     const choose = startSpan(recorder, { parent: ctx.trace, hop: "handler", name: "send.adapter.choose" })
     const session = await sessions.entry(String(id))
@@ -272,7 +259,7 @@ export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs
       throw refusal
     }
     choose.end()
-    if (how.via !== "t3") busy.set(session.id, Promise.withResolvers())
+    if (how.via !== "t3") busy.add(session.id)
 
     const turn = trackTurn(text, ctx.trace)
     const call = startSpan(recorder, { parent: ctx.trace, hop: "handler", name: `send.adapter.${how.via}`, attributes: { via: how.via, bytes: Buffer.byteLength(text) } })
@@ -290,32 +277,27 @@ export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs
       turn.follow(await sessions.follow(session.id, turn))
       const native = session.id.slice(how.via.length + 1)
       const [command, args] = how.via === "claude"
-        ? [claudeResume(session.path).command, ["-p", "--resume", native, ...(grant.ownerTools ? [OWNER_TOOLS] : [])]]
+        ? [claudeResume(session.path).command, ["-p", "--resume", native]]
         : ["codex", ["exec", "resume", "--skip-git-repo-check", native, "-"]]
       const child = await start(command, args, { cwd: session.folder, env, text, signal: ctx.signal })
       children.add(child)
-      Object.assign(busy.get(session.id), { pid: child.pid, started: procStart(child.pid) })
       call.annotate({ pid: child.pid })
       call.end()
       child.once("exit", async (code, signal) => {
         children.delete(child)
         await turn.following.settle()
-        free(session.id)
+        busy.delete(session.id)
         turn.finish(code === 0 ? "ok" : "handler_error")
         logger.info({ link: { event: "send_exited", via: how.via, code, signal } })
       })
-      if (!ctx.waitForReceipt) return { accepted: true, via: how.via }
+      return { accepted: true, via: how.via }
     } catch (error) {
       const failure = error instanceof FleetlinkError ? error : refuse("adapter_failed", `${how.via} could not start.`)
-      if (how.via !== "t3") free(session.id)
+      if (how.via !== "t3") busy.delete(session.id)
       call.end(failure.code)
       turn.finish(failure.code)
       throw failure
     }
-    // Drop waits for the user message, even if the process later fails during the reply.
-    const receipt = await turn.receipt
-    if (receipt === "handler_error") throw refuse("adapter_failed", "Resume exited before receipt.")
-    return { accepted: receipt === "received", via: how.via }
   }
 
   async function close() {
@@ -329,11 +311,5 @@ export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs
     for (const turn of turns) turn.finish("connection_closed")
   }
 
-  /** The turn this sender runs for the session: its process, and a promise that settles when it exits. Undefined when none runs. */
-  const current = id => {
-    const entry = busy.get(id)
-    return entry && { pid: entry.pid, started: entry.started, ended: entry.promise }
-  }
-
-  return { describe, send, turn: current, close }
+  return { describe, send, close }
 }

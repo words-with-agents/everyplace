@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { createServer as createHttpServer } from "node:http"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -16,6 +17,7 @@ import { findSession } from "../app/utils/link-resume.ts"
 import { antigravitySource } from "../cli/src/antigravity-sessions.mjs"
 import { claudePool } from "../cli/src/files.mjs"
 import { linkHost, startLink } from "../cli/src/link.mjs"
+import { main } from "../cli/src/main.mjs"
 import { createSender } from "../cli/src/link-send.mjs"
 import { countedLog, createClaudeFiles, createCodexFiles, createDirWatcher, createSessions, readJsonlHead, readJsonlTail, sessionMethods, sessionSources } from "../cli/src/link-sessions.mjs"
 import { paths } from "../cli/src/main.mjs"
@@ -2191,4 +2193,44 @@ test("Antigravity checks edits committed between stat and the first snapshot que
     }
     assert.equal(hook.mock.callCount(), 1)
   }
+})
+
+test("a service installed with the old Drop reader keeps serving, stops polling and leaves its files alone", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-old-drop-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where } = fixtures(root)
+  const asked = []
+  const site = createHttpServer((req, res) => {
+    asked.push(req.url)
+    res.writeHead(404).end()
+  }).listen(0, "127.0.0.1")
+  await once(site, "listening")
+  t.after(() => site.close())
+  const origin = `http://127.0.0.1:${site.address().port}`
+  const app = join(where.data, "drop", "apps", encodeURIComponent(origin))
+  mkdirSync(app, { recursive: true })
+  const token = JSON.stringify({ origin, resource: `${origin}/api/agent/feed`, clientId: "c", tokenEndpoint: `${origin}/token`, accessToken: "a", refreshToken: "r", expiresAt: Date.now() + 3600_000 })
+  writeFileSync(join(app, "token.json"), token, { mode: 0o600 })
+  writeFileSync(join(app, "settings.json"), JSON.stringify({ enabled: true, starts: false }), { mode: 0o600 })
+
+  const child = spawn(process.execPath, [cli, "link", "serve", "--no-tailscale", "--port", String(await freePort()), "--connect-port", String(await freePort())], { env })
+  t.after(() => child.kill("SIGKILL"))
+  let output = ""
+  child.stdout.on("data", chunk => { output += chunk })
+  child.stderr.on("data", chunk => { output += chunk })
+  await until(() => output.includes("Serving agent sessions"), "serve to start")
+  await new Promise(resolve => setTimeout(resolve, 1500))
+  assert.deepEqual(asked, [])
+  assert.doesNotMatch(output, /poll_failed/)
+  assert.equal(readFileSync(join(app, "token.json"), "utf8"), token)
+
+  const stopping = Date.now()
+  child.kill("SIGTERM")
+  const [code] = await once(child, "exit")
+  assert.equal(code, 0)
+  assert.ok(Date.now() - stopping < 5000)
+})
+
+test("everyplace drop points to Drop's own setup page", async () => {
+  await assert.rejects(main(["drop", "status"], {}), /https:\/\/drop\.vitehub\.dev\/docs\/mentions/)
 })

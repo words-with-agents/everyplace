@@ -10,9 +10,7 @@ import * as deliveriesUtil from "../app/utils/deliveries.ts"
 import * as diskUtil from "../app/utils/disk.ts"
 import * as quotaWindow from "../app/utils/quota-window.ts"
 import * as actionPrompt from "../app/utils/action-prompt.ts"
-import * as connectedApps from "../app/utils/connected-apps.ts"
 import * as linkSessions from "../app/utils/link-sessions.ts"
-import * as linkStatus from "../app/utils/link-status.ts"
 import * as doctor from "../shared/doctor.ts"
 import * as itemRules from "../shared/item-rules.ts"
 import * as skillFields from "../shared/skill-fields.ts"
@@ -216,94 +214,6 @@ test("useAgentTargets pauses 2.5s polling while hidden and refreshes once on vis
   await vue.nextTick()
   assert.equal(refreshes, 1, "no redundant refresh on visibility return when already synced")
   assert.ok(intervalCb)
-})
-
-test("useConnectedApps pauses 30s polling while hidden and refreshes on visible return only when stale", async (t) => {
-  const source = readApp("composables/useConnectedApps.ts")
-  const { code } = transformSync(source, { loader: "ts", format: "cjs" })
-
-  const visibility = vue.ref<DocumentVisibilityState>("visible")
-  let nowMs = 10_000_000
-  const origDateNow = Date.now
-  Date.now = () => nowMs
-  t.after(() => { Date.now = origDateNow })
-
-  let polling = false
-  let intervalMs = 0
-  let requestCount = 0
-  const machine = vue.ref({ id: "m1", label: "Mac", scopes: ["read", "drop"], status: { state: "open" }, lastAnsweredAt: null, expiresAt: 0 })
-
-  const mod: { exports: { useConnectedApps?: (m: () => typeof machine.value) => unknown } } = { exports: {} }
-  const modules: Record<string, unknown> = {
-    "../utils/connected-apps": connectedApps,
-    "../utils/link-status": linkStatus,
-    "@vueuse/core": {
-      useDocumentVisibility: () => visibility,
-      useIntervalFn(_cb: () => void, ms: number) {
-        intervalMs = ms
-        return {
-          pause() { polling = false },
-          resume() { polling = true },
-        }
-      },
-    },
-  }
-  new Function("require", "module", "ref", "shallowRef", "computed", "watch", "useLinkMachines", code)(
-    (name: string) => modules[name] ?? {},
-    mod,
-    vue.ref,
-    vue.shallowRef,
-    vue.computed,
-    vue.watch,
-    () => ({
-      async request() {
-        requestCount++
-        return { result: { apps: [] }, traceId: "t1" }
-      },
-    }),
-  )
-
-  const scope = vue.effectScope()
-  t.after(() => scope.stop())
-  scope.run(() => mod.exports.useConnectedApps!(() => machine.value))
-  await vue.nextTick()
-
-  assert.equal(intervalMs, 30_000)
-  assert.equal(polling, true)
-  assert.equal(requestCount, 1)
-
-  // Hiding pauses polling; returning within 30s resumes without an extra RPC.
-  visibility.value = "hidden"
-  await vue.nextTick()
-  assert.equal(polling, false)
-
-  nowMs += 10_000
-  visibility.value = "visible"
-  await vue.nextTick()
-  assert.equal(polling, true)
-  assert.equal(requestCount, 1, "fresh within 30s does not force an extra fetch on visible return")
-
-  // Hiding and returning after >= 30s triggers one immediate refresh.
-  visibility.value = "hidden"
-  await vue.nextTick()
-  nowMs += 30_000
-  visibility.value = "visible"
-  await vue.nextTick()
-  assert.equal(polling, true)
-  assert.equal(requestCount, 2, "stale after 30s refreshes immediately on visible return")
-
-  // Reconnecting while hidden defers the fetch until the tab becomes visible.
-  visibility.value = "hidden"
-  await vue.nextTick()
-  machine.value = { ...machine.value, status: { state: "backoff" } }
-  await vue.nextTick()
-  machine.value = { ...machine.value, status: { state: "open" } }
-  await vue.nextTick()
-  assert.equal(requestCount, 2, "does not fetch while hidden")
-  nowMs += 1_000
-  visibility.value = "visible"
-  await vue.nextTick()
-  assert.equal(requestCount, 3, "fetches immediately on visible return after reconnect while hidden")
 })
 
 test("PairModal pauses its 3s refresh interval when hidden and refreshes once on visible return", async (t) => {

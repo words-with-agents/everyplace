@@ -808,12 +808,12 @@ test("computerLinks matches reference across live/offline/unpaired ordering, dup
 })
 
 // 9. CI workflow YAML validation
-test(".github/workflows/ci.yml parses cleanly with corepack before cached setup-node in all 4 jobs", () => {
+test(".github/workflows/ci.yml parses cleanly with corepack before cached setup-node in all 3 jobs", () => {
   const raw = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8")
   const doc = parseYaml(raw)
   assert.ok(doc && typeof doc === "object" && "jobs" in doc)
   const jobs = doc.jobs
-  for (const jobName of ["everyplace-connect", "teleproxy", "check", "deploy"]) {
+  for (const jobName of ["teleproxy", "check", "deploy"]) {
     const steps = jobs[jobName].steps
     const corepackIdx = steps.findIndex((s: { run?: string }) => s.run === "corepack enable")
     const setupIdx = steps.findIndex((s: { uses?: string }) => typeof s.uses === "string" && s.uses.startsWith("actions/setup-node@"))

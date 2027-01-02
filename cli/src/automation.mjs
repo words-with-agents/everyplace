@@ -20,7 +20,7 @@ export function threadBinding(view) {
   return hash(JSON.stringify([view.projectId, view.providerInstanceId, view.model, view.runtimeMode]))
 }
 
-export function availableThread(view, thread, { allowActive = false } = {}) {
-  return view?.threadId === thread && view.pendingRequestCount === 0 && (view.activeRunId === null || (allowActive && Boolean(view.activeRunId))) &&
+export function availableThread(view, thread) {
+  return view?.threadId === thread && view.pendingRequestCount === 0 && view.activeRunId === null &&
     view.archived === false && view.settled === false && view.snoozed === false && view.parentThreadId === null && !view.readOnly
 }

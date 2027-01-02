@@ -34,13 +34,11 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace context --watch                                  prepare context from JSON snapshots on stdin
   everyplace handoff [--environment <id> [--project <id>]] [--prompt-file <path>]  propose moving this T3 thread for your approval
   everyplace link on|off                                       serve sessions to paired devices from sync --watch on every computer of the account (on by default)
-  everyplace link serve [--port <port>] [--connect-port <port>] [--tailscale-port <port>] [--no-tailscale] [--tunnel quick|managed] [--origin <origin>]...
+  everyplace link serve [--port <port>] [--tailscale-port <port>] [--no-tailscale] [--tunnel quick|managed] [--origin <origin>]...
                                                                let paired devices list, watch and message this computer's agent sessions
-  everyplace link pair [--send] [--drop] [--label <name>] [--ttl <seconds>] [--page <url>]  print a one-time pairing link
+  everyplace link pair [--send] [--label <name>] [--ttl <seconds>] [--page <url>]  print a one-time pairing link
   everyplace link list|revoke <id>                             show paired devices and pending links, or revoke one
   everyplace link tunnel release                               delete the managed Cloudflare tunnel and its DNS record
-  everyplace drop connect [--origin <url>]                     sign in to Drop so link serve can read its agent feed
-  everyplace drop enable [--resolver <command>|--no-resolver] [--reuse-sessions]|disable|status  turn the Drop feed reader on or off, or show it
   everyplace recovery ward [--json]                            show dead threads in observation, intensive care and review
   everyplace recovery send on|off|status                       let the supervisor message dead threads (off: it only records decisions)
   everyplace webhooks enable [--reuse-pr <webhook-id>]|disable|status  let this computer start sessions for webhooks while sync --watch runs
@@ -743,8 +741,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     return link(argv.slice(1), { where, env, siteOrigin, log, share })
   }
   if (argv[0] === "drop") {
-    const { drop } = await import("./drop.mjs")
-    return drop(argv.slice(1), { where: paths(env), log, input, output })
+    throw new Error("everyplace drop was removed, because Drop now wakes sessions itself. Set it up at https://drop.vitehub.dev/docs/mentions.")
   }
   if (argv[0] === "service") {
     const { service } = await import("./service.mjs")
