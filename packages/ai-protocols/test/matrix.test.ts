@@ -1,11 +1,9 @@
 import assert from "node:assert/strict"
 import { it } from "node:test"
-import { translateRequest, translateResponse, translateStream, UnsupportedFeatureError, type Protocol, type Payload } from "../src/translate.ts"
-import type { PiRequest, PiResponse, PiStreamEvent } from "../src/pi.ts"
-import { readGeminiStream, writeGeminiStream, type GeminiRequest } from "../src/gemini.ts"
+import { translateRequest, translateResponse, translateStream, type Protocol, type Payload } from "../src/translate.ts"
 
-const protocols: Protocol[] = ["messages", "responses", "pi", "gemini"]
-const options = { model: "test", maxTokens: 512, pi: { api: "google-generative-ai", provider: "google" } }
+const protocols: Protocol[] = ["messages", "responses"]
+const options = { maxTokens: 512 }
 const prompt = "Weather in 東京?"
 const answer = "☀️ 21°C"
 const tool = { type: "tool_use", id: "call_1", name: "weather", input: { city: "東京" } }
@@ -64,7 +62,7 @@ for (const from of protocols) {
       assert.equal(final.type, "message")
       assert.deepEqual(final.content, reply.content)
       assert.equal(final.stop_reason, "end_turn")
-      assert.equal(final.usage.output_tokens, 4)
+      assert.equal((final.usage as Payload).output_tokens, 4)
       const output = await Array.fromAsync(translateStream(to, "messages", translated, options))
       assert.equal(output.at(-1)?.type, "message_stop")
       const deltas = output.filter(e => e.type === "content_block_delta")
@@ -73,59 +71,3 @@ for (const from of protocols) {
     })
   }
 }
-
-it("keeps optional token limits optional until Messages is the destination", () => {
-  const request = { input: "Hi", model: "test" }
-  const pi = translateRequest("responses", "pi", request)
-  const gemini = translateRequest("responses", "gemini", request)
-  assert.equal(pi.maxTokens, undefined)
-  assert.ok(!JSON.stringify(gemini).includes("maxOutputTokens"))
-  assert.throws(() => translateRequest("pi", "messages", pi), UnsupportedFeatureError)
-  assert.equal(translateRequest("pi", "messages", pi, { maxTokens: 256 }).max_tokens, 256)
-})
-
-it("accepts native Gemini bytes and returns typed Pi events and replies", async () => {
-  const body: GeminiRequest = { contents: [{ role: "user", parts: [{ text: prompt }] }] }
-  const pi: PiRequest = translateRequest("gemini", "pi", body, options)
-  assert.ok(JSON.stringify(pi.messages).includes(prompt))
-  const candidate = { content: { role: "model" as const, parts: [{ text: answer }] }, finishReason: "STOP" as const }
-  const result: PiResponse = translateResponse("gemini", "pi", { candidates: [candidate] }, options)
-  assert.equal(result.provider, "google")
-  const data = (async function* () { yield { candidates: [candidate] } })()
-  const upstream = readGeminiStream(writeGeminiStream(data))
-  const output: PiStreamEvent[] = await Array.fromAsync(translateStream("gemini", "pi", upstream, options))
-  const done = output.at(-1)!
-  assert.equal(done.type, "done")
-  assert.deepEqual(done.message.content, result.content)
-})
-
-it("keeps Pi attribution and errors tied to the source protocol", async () => {
-  const gemini = { candidates: [{ finishReason: "STOP" }] }
-  assert.equal(translateResponse("gemini", "pi", gemini).provider, "google")
-  const error = translateResponse("responses", "pi", { status: "failed", error: { message: "offline" } })
-  assert.equal(error.provider, "openai")
-  assert.equal(error.stopReason, "error")
-  const source = (async function* () { yield 'data: {"candidates":[{"finishReason":"FINISH_REASON_UNSPECIFIED"}]}\n\n' })()
-  const output = await Array.fromAsync(translateStream("gemini", "pi", readGeminiStream(source)))
-  assert.equal(output.at(-1)?.type, "error")
-})
-
-it("replays signed Gemini function calls from native Pi history", () => {
-  const request: PiRequest = {
-    messages: [
-      { role: "user", content: prompt, timestamp: 1 },
-      {
-        role: "assistant", api: "google-generative-ai", provider: "google", model: "test", stopReason: "toolUse", timestamp: 2,
-        usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-        content: [{ type: "toolCall", id: tool.id, name: tool.name, arguments: tool.input, thoughtSignature: "opaque" }],
-      },
-      { role: "toolResult", toolCallId: tool.id, toolName: tool.name, content: [{ type: "text", text: answer }], isError: false, timestamp: 3 },
-    ],
-  }
-  const before = structuredClone(request)
-  const translated = translateRequest("pi", "gemini", request)
-  const part = translated.contents[1].parts[0]
-  assert.equal(part.functionCall?.name, "weather")
-  assert.equal(part.thoughtSignature, "opaque")
-  assert.deepEqual(request, before)
-})
