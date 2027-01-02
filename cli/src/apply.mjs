@@ -328,11 +328,15 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
     return [join(store, rel), ...links].some(path => commands.split(plain(path))
       .some((after, i, parts) => i > 0 && !/[\w./-]$/.test(parts[i - 1]) && !/^[\w./~+@-]/.test(after)))
   }
-  const waits = (rels, removed = false) => {
+  const waits = (rels, removed = false, imported) => {
     const rel = rels.find(rel => lexists(join(store, rel)) && named(rel))
     const item = rel?.split("/").slice(0, 2).join("/")
-    if (!rel || accept.includes(item)) return false
-    report.waiting.push({ path: join(store, rel), item, removed, settings: hookFiles(home, env) })
+    if (!rel) return false
+    // A local import can change independently of the profile while the store is unlocked.
+    const approval = imported ? item + ":" + hash(JSON.stringify([...imported].map(([path, [, mode, digest]]) => [path, mode, digest]))) : item
+    if (accept.includes(approval)) return false
+    const source = imported?.has(rel) ? join(sidecars, rel.slice(7)) : undefined
+    report.waiting.push({ path: join(store, rel), item, removed, approval, source, settings: hookFiles(home, env) })
     nextFiles[rel] = previousFiles[rel]
     if (oldModes[rel] !== undefined) nextModes[rel] = oldModes[rel]
     return true
@@ -506,7 +510,9 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
       [skillPath, [body, undefined, meta?.digest ?? hash(body), meta?.byteLength]],
       ...extra.map(([rel, data, mode, digest, byteLength]) => [rel, [data, mode, digest ?? hash(data), byteLength]]),
     ])
-    const plan = !importConflict && refreshSkill({ store, prefix, desired, previous: previousFiles, previousModes: oldModes, report, dirCache: storeDirs, waits })
+    const plan = !importConflict && refreshSkill({ store, prefix, desired, previous: previousFiles, previousModes: oldModes, report, dirCache: storeDirs,
+      waits: rels => waits(rels, false, published.has(name) ? undefined : desired),
+    })
     if (plan?.waiting) {
       preserveSkill(name, previous)
       if (regularFile(store, skillPath, storeDirs)) linkable.add(name)

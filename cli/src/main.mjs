@@ -558,22 +558,23 @@ export async function syncOnce({ config, where, since, applied, log, requireSkil
     const applyAnswer = accept => applySyncRevision(where.data, config, res.revision,
       () => noteWrites(unfinishedWrites(where.data), () => applySyncResponse({ config, where, res, log, adopt, accept, prefetched, pairingKey, manifestFile, sidecarWatch: watchCache ? { paths: [] } : undefined })))
     result = await applyAnswer()
-    const waiting = new Map(result?.waiting?.map(({ item, removed }) => [item, removed]))
+    const waiting = new Map(result?.waiting?.map(entry => [entry.item, entry]))
     if (waiting.size && !terminal) log("To take what the profile has, run everyplace sync in a terminal and answer yes.")
     else if (waiting.size) {
       // The store is unlocked while the person reads, and a closed input is a no. The page shows the profile's newest
       // version, so a yes takes the answer fetched above only while the profile is still at that revision.
       const accept = []
-      for (const [item, removed] of waiting) {
+      for (const [item, { removed, approval, source }] of waiting) {
         const [section, name] = item.split("/")
         const page = new URL(`/${section}?` + new URLSearchParams({ workspace: config.workspaceId }), config.server)
-        terminal.output.write(removed ? `Remove ${name} here too? [y/N] ` : `Read the new version of ${name} at ${page}. Take it? [y/N] `)
+        if (source) terminal.output.write(`Read the imported version of ${name} at ${source}. Take it? [y/N] `)
+        else terminal.output.write(removed ? `Remove ${name} here too? [y/N] ` : `Read the new version of ${name} at ${page}. Take it? [y/N] `)
         const answer = await readStdinLine(terminal.input)
         if (answer === undefined) {
           terminal.output.write("\n")
           break
         }
-        if (/^y(es)?$/i.test(answer)) accept.push(item)
+        if (/^y(es)?$/i.test(answer)) accept.push(approval)
       }
       if (accept.length) result = (await ask({ revision: res.revision })).revision === res.revision ? await applyAnswer(accept) : undefined
       if (!result) log("The profile changed while you were reading, so nothing was taken. Run everyplace sync again.")
