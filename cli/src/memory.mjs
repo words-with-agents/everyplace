@@ -70,7 +70,9 @@ export function syncMemory({ data, home, agentEnv }, on) {
   const { accounts, codex, claude } = resolvedTargets(home, agentEnv)
   // Codex keeps no memories unless its config asks for them.
   if (existsSync(codex)) attempt(codex, () => editCodex(codex, true, false, () => remember(codex, true)))
-  const launched = existsSync(accounts) ? readdirSync(accounts).map(name => join(accounts, name, "settings.json")).filter(file => existsSync(file)) : []
+  const launched = existsSync(accounts) ? readdirSync(accounts, { withFileTypes: true })
+    .filter(entry => entry.isDirectory())
+    .map(entry => join(accounts, entry.name, "settings.json")) : []
   for (const file of [...existsSync(dirname(claude)) ? [claude] : [], ...launched]) {
     attempt(file, () => editConfigFile(places, file, root => {
       if (root?.autoMemoryEnabled === false) return []

@@ -596,6 +596,7 @@ export async function syncOnce({ config, where, since, applied, log, requireSkil
   checkSyncPairing(file, config)
   checkScope(confirmed)
   saveSessionPolicy(where, config, confirmed)
+  if (confirmed.agentMemory !== res.agentMemory) await followMemory(where, config, confirmed.agentMemory ?? true, log)
   saveMarkers(confirmed)
   where.lastModelReport = digest
   after.sent?.()

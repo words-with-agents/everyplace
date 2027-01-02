@@ -20,7 +20,7 @@ function computer(t, files) {
   writeFileSync(where.config, JSON.stringify({ server: "https://example.test", token: "m".repeat(40), workspaceId: "ws_test", workspaceName: "Test", machineId: "mc_test" }))
   for (const [file, text] of Object.entries(files)) write(file, text)
   let reply = {}
-  t.mock.method(globalThis, "fetch", async url => Response.json(String(url).endsWith("/unpair") ? { ok: true } : { revision: 1, items: [], ...reply }))
+  t.mock.method(globalThis, "fetch", async url => Response.json(String(url).endsWith("/unpair") ? { ok: true } : { revision: 1, items: [], ...(Array.isArray(reply) ? reply.shift() : reply) }))
   const lines = []
   const run = command => main([command], { env, log: line => lines.push(line), minIntervalMs: 20 })
   return {
@@ -130,5 +130,25 @@ test("a file that cannot be read does not stop the others or the sync", async t 
 test("a memory answer that is not a boolean is refused", async t => {
   const pc = computer(t, mixed)
   await assert.rejects(pc.sync({ agentMemory: "off" }), /does not read/)
+  assert.deepEqual(pc.read(), mixed)
+})
+
+test("an account without settings follows the switch and keeps later launcher edits", async t => {
+  const pc = computer(t, {})
+  const file = account("new")
+  const path = join(pc.home, file)
+  mkdirSync(dirname(path), { recursive: true })
+  await pc.sync(off)
+  assert.equal(claude(readFileSync(path, "utf8")), false)
+  pc.write(file, '{"autoMemoryEnabled":false,"hooks":{}}')
+  await pc.sync({})
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), { hooks: {} })
+})
+
+test("a change in the confirmation takes effect before sync returns", async t => {
+  const pc = computer(t, mixed)
+  await pc.sync([{}, off])
+  assert.equal(claude(pc.read()[".claude/settings.json"]), false)
+  await pc.sync([off, {}])
   assert.deepEqual(pc.read(), mixed)
 })
