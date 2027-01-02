@@ -690,7 +690,7 @@ function savedConnections(store) {
 const usage = "Run gateway --codex-home <absolute Codex home> --allow <server.tool> or --prompt <server.tool> for direct tools only."
 const grantsUnusable = failure("The gateway grants file cannot be used, so this gateway serves nothing. Fix it with everyplace connections grants. No calls were made.")
 
-export async function serveGateway({ env, cua, services, workflows, operations, prepare, data, store, home, netlifyTeam, allowed: allowFlags = [], writesFrom, grantsFrom, promptGrants: promptFlags = [], accessRequests = false, manifest, skillFiles = false, connectionWaitMs, runMs, input, output }) {
+export async function serveGateway({ env, cua, services, workflows, operations, prepare, data, store, home, netlifyTeam, allowed: allowFlags = [], writesFrom, grantsFrom, promptGrants: promptFlags = [], accessRequests = false, manifest, skillFiles = false, connectionWaitMs, runMs, requestMs = REQUEST_TIMEOUT_MS, input, output }) {
   if (grantsFrom !== undefined && !isAbsolute(grantsFrom)) throw new Error("--grants-from requires an absolute path.")
   if (accessRequests && grantsFrom === undefined) throw new Error("--access-requests needs --grants-from <file>, so a grant can reach this gateway.")
   const flagWrites = writeGrants(writesFrom)
@@ -1177,7 +1177,7 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
       const wait = calls
         ? { ...waitTarget(aliases), fresh }
         : { ...waitTarget(aliases), search: true, broad: !exact, publicOnly: Boolean(prepared) }
-      const deadline = performance.now() + REQUEST_TIMEOUT_MS
+      const deadline = performance.now() + requestMs
       let subject = name === "execute" ? "Listing the connections" : `The ${name} request`
       let stopped = false
       let reading
@@ -1286,10 +1286,16 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
           const item = local.find(item => item.server === server)
           if (!item) return invoke(server, name, input)
           if (writing) return item.invoke(name, input)
-          const signal = AbortSignal.timeout(Math.max(0, Math.ceil(deadline - performance.now())))
-          return item.invoke(name, input, signal).catch(error => {
-            throw signal.aborted ? Object.assign(new Error("Local read timed out"), { code: "LOCAL_TIMEOUT" }) : error
+          // Aborting is not enough: a helper's child can hold its output open after the helper is gone.
+          const controller = new AbortController()
+          let timer
+          const expired = new Promise((_, reject) => {
+            timer = setTimeout(() => {
+              reject(Object.assign(new Error("Local read timed out"), { code: "LOCAL_TIMEOUT" }))
+              controller.abort()
+            }, Math.max(0, deadline - performance.now()))
           })
+          return Promise.race([item.invoke(name, input, controller.signal), expired]).finally(() => clearTimeout(timer))
         }, publicSearch, invalidateStatus)
         if (!remote.length) return await withLocal([])
         return await session.use(withLocal, wait)
