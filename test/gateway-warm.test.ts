@@ -827,23 +827,23 @@ test("a loop still stops on Node versions without worker CPU sampling", async t 
 
 test("a read the gateway makes itself ends with the request and is named", async t => {
   const home = mkdtempSync(join(tmpdir(), "gateway-warm-local-"))
-  t.after(() => rmSync(home, { recursive: true, force: true }))
   const helper = join(home, "actions")
-  writeFileSync(helper, `#!${process.execPath}\nsetTimeout(() => {}, 20_000)\n`, { mode: 0o700 })
-  const left: number[] = []
-  const timeout = AbortSignal.timeout
-  t.mock.method(AbortSignal, "timeout", (ms: number) => {
-    left.push(ms)
-    return timeout.call(AbortSignal, 300)
+  const pid = join(home, "pid")
+  // The helper ends at once, but its child holds the output open, so stopping the helper does not end the read.
+  writeFileSync(helper, `#!/bin/sh\nsleep 10 &\necho $! > '${pid}'\n`, { mode: 0o700 })
+  t.after(() => {
+    try { process.kill(Number(readFileSync(pid, "utf8"))) } catch {}
+    rmSync(home, { recursive: true, force: true })
   })
   const input = new PassThrough()
   const output = new PassThrough()
-  const done = serveGateway({ env: { PATH: home, CODEX_HOME: home, EVERYPLACE_ACTIONS_HELPER: helper }, home, input, output, allowed: ["everyplace.actions-access"] })
+  const began = performance.now()
+  const done = serveGateway({ env: { PATH: home, CODEX_HOME: home, EVERYPLACE_ACTIONS_HELPER: helper }, home, input, output, requestMs: 1000, allowed: ["everyplace.actions-access"] })
   const code = 'return await call("everyplace.actions-access", { repository: "example/project" })'
   input.end(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "execute", arguments: { code } } }) + "\n")
   const { result } = JSON.parse(String((await once(output, "data"))[0]))
+  const ms = performance.now() - began
   await done
   assert.match(result.content[0].text, /^Read 1 \(everyplace\.actions-access\) ran out of time/)
-  assert.equal(left.length, 1)
-  assert.ok(left[0]! > 30_000 && left[0]! <= 45_000, `${left[0]} ms left`)
+  assert.ok(ms < 5000, `answered after ${ms} ms`)
 })
