@@ -65,12 +65,12 @@ export function signInStamp(home) {
   const servers = {}
   try {
     const rows = JSON.parse(readFileSync(saved, "utf8"))
-    if (!isRecord(rows) || !Object.values(rows).every(row => isRecord(row) && (typeof row.server_name === "string" || typeof row.client_id === "string")))
+    if (!isRecord(rows) || !Object.values(rows).every(row => isRecord(row) && typeof row.server_name === "string"))
       throw new TypeError("Unknown credential format")
     signIns = JSON.stringify(Object.keys(rows).sort().map(key => {
       const row = rows[key]
       const scopes = Array.isArray(row.scopes) ? row.scopes.toSorted() : row.scopes
-      const name = row.server_name?.replace(/^local:/, "")
+      const name = row.server_name.replace(/^local:/, "")
       const { token, grant } = servers[name] ?? {}
       servers[name] = {
         token: digest([token, row.access_token, row.refresh_token]),
@@ -410,13 +410,13 @@ export function createCodexMcpSession(env, cwd, {
     return waitForSet !== undefined && [...waitForSet].every(available)
   }
 
-  // A new refresh token can be a renewal or a sign-in to another account, so no call runs on the sign-in from before it.
-  // A search only lists tools, so it keeps the connection. Codex can also be left with an old access token, and not every
-  // server says that a call failed for its sign-in, so any failed call counts once the token changes.
-  function outdated({ signIns, failing }, servers, waitFor, waitForSet, search) {
+  // A new refresh token can be a renewal or a sign-in to another account, so no request for that server uses the sign-in
+  // from before it. Codex can also be left with an old access token, and not every server says that a call failed for its
+  // sign-in, so any failed call counts once the token changes.
+  function outdated({ signIns, failing }, servers, waitFor, waitForSet) {
     return [...waitFor === undefined ? waitForSet ?? [] : [waitFor]].some(name =>
       (failing.has(name) && signIns[name]?.token !== servers[name]?.token)
-      || (!search && signIns[name]?.grant !== servers[name]?.grant))
+      || signIns[name]?.grant !== servers[name]?.grant)
   }
 
   // Requests that arrive together on a closed session wait for one start, which is as fresh for each of them as its own.
@@ -429,7 +429,7 @@ export function createCodexMcpSession(env, cwd, {
         stampSeen = stamp
       }
       if (current && (current.conn.dead || current.stamp !== stamp
-        || outdated(current, signIns, waitFor, waitForSet, search) || !canReuse(current, waitFor, waitForSet, search, broad))) {
+        || outdated(current, signIns, waitFor, waitForSet) || !canReuse(current, waitFor, waitForSet, search, broad))) {
         void retire(current, undefined, { wait: false })
       }
       if (current) {
@@ -461,7 +461,7 @@ export function createCodexMcpSession(env, cwd, {
       start.waiters++
       const state = await start.promise
       // A start for the same settings and kind of request gives what this request's own start would have given.
-      if (start.stamp === stamp && !outdated(state, signIns, waitFor, waitForSet, search) && (start.search === search || state.conn.canServe(search, publicOnly))) return { state, reused: false }
+      if (start.stamp === stamp && !outdated(state, signIns, waitFor, waitForSet) && (start.search === search || state.conn.canServe(search, publicOnly))) return { state, reused: false }
       release(state)
     }
   }

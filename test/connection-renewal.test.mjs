@@ -67,15 +67,37 @@ function fixture(t) {
 }
 
 test("a renewed token keeps the connection for every server", async t => {
-  const { read, write, session, renew, starts } = fixture(t)
+  const { read, write, renew, starts } = fixture(t)
   await read("docs")
   renew("mail")
   await read("mail")
   renew("mail", { rotate: true })
   await read("docs")
   await write("docs")
-  await session.use(() => {}, { search: true, waitForSet: new Set(["mail", "docs"]) })
   assert.equal(starts(), 1)
+})
+
+test("a search starts one new connection after a refresh token changed", async t => {
+  const { session, renew, starts } = fixture(t)
+  const search = () => session.use(() => {}, { search: true, waitForSet: new Set(["mail", "docs"]) })
+  await search()
+  renew("mail")
+  await search()
+  assert.equal(starts(), 1)
+  renew("mail", { rotate: true })
+  await search()
+  await search()
+  assert.equal(starts(), 2, "the new token can belong to another account with other tools")
+})
+
+test("a changed refresh token counts when the sign-in does not name its server", async t => {
+  const { saved, save, read, renew, starts } = fixture(t)
+  delete saved.mail.server_name
+  save()
+  await read("mail")
+  renew("mail", { rotate: true })
+  assert.equal((await read("mail")).content[0].text, "mail-2")
+  assert.equal(starts(), 2)
 })
 
 test("a read never uses the sign-in from before its refresh token changed", async t => {
