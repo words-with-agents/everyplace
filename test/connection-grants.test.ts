@@ -99,6 +99,18 @@ test("grant --reads skips a listed tool whose name a gateway would not serve", {
   assert.equal((await box.cli(["connections", "grants"])).code, 0, "the file stays readable")
 })
 
+test("named grants check plugin tools outside the home config and warn for missing names", async t => {
+  const box = sandbox(t)
+  box.status({ plugin: {
+    pluginId: "example", runtimeStatus: "connected", authStatus: "unsupported", environmentId: "local",
+    tools: { plain: { name: "plain", inputSchema: { type: "object" } } },
+  } })
+  const result = await box.cli(["connections", "grant", "plugin", "plain", "missing"])
+  assert.equal(result.code, 0, result.stderr)
+  assert.deepEqual(box.grants().undeclared, ["plugin.plain"])
+  assert.match(result.stdout, /did not list plugin\.missing.*grant it again/)
+})
+
 test("a tool the server declares nothing about is served as a read only while its own grant by name stands", { timeout: 120_000 }, async t => {
   const box = sandbox(t)
   box.register("google_calendar", CALENDAR_URL)

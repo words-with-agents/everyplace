@@ -589,6 +589,9 @@ export async function fakeCodexMain(bin) {
             tools: live ? toolsFor(url ?? "") : {}, ...statuses[name],
           }
         })
+        for (const [name, status] of Object.entries(statuses)) {
+          if (status.pluginId && !data.some(server => server.name === name)) data.push({ name, ...status })
+        }
         if (params.serverName) data = data.filter(server => server.name === params.serverName)
         result = { data, nextCursor: null }
       } else if (method === "mcpServer/tool/call") {
