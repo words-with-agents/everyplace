@@ -9,6 +9,7 @@ import { promisify } from "node:util"
 import { parse as parseToml } from "smol-toml"
 import { locations } from "./agent-files.mjs"
 import { isShown, liveFault, missingStep, registrationKeys, setupCommand, UNANSWERED } from "./connection-state.mjs"
+import { isRecord } from "./files.mjs"
 import { LANDINGFOLIO_MCP } from "./gateway-data.mjs"
 import { jsonLines } from "./json-lines.mjs"
 
@@ -64,6 +65,7 @@ export function signInStamp(home) {
   const servers = {}
   try {
     const rows = JSON.parse(readFileSync(saved, "utf8"))
+    if (!isRecord(rows) || !Object.values(rows).every(isRecord)) throw new TypeError("Unknown credential format")
     signIns = JSON.stringify(Object.keys(rows).sort().map(key => {
       const row = rows[key]
       const scopes = Array.isArray(row.scopes) ? row.scopes.toSorted() : row.scopes
