@@ -131,6 +131,7 @@ async function routes() {
   registerHooks({
     resolve(specifier, context, next) {
       if (specifier === "vite-hub/database") return { url: "data:text/javascript,export const db = globalThis.everyplaceDatabase", shortCircuit: true }
+      if (specifier === "vite-hub/env") return { url: "data:text/javascript,export const useServerEnv = () => ({ everyplace: {} })", shortCircuit: true }
       return next(specifier.startsWith(".") && context.parentURL?.includes("/server/") && !/\.\w+$/.test(specifier) ? `${specifier}.ts` : specifier, context)
     },
   })

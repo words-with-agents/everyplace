@@ -256,6 +256,7 @@ async function post(server, path, body, token, redirect, signal, answerWithin) {
     clearTimeout(timer)
   }
   const data = await readJson(res).catch(error => {
+    if (res.ok && path === "/api/device/services") throw new UnreadableAnswer()
     if (res.ok) throw error
     return {}
   })
@@ -428,11 +429,13 @@ export async function syncOnce({ config, where, since, applied, log, requireSkil
       },
     }
   }
-  // One discovery marker per profile. The computer list is always read live.
-  function saveCua(response) {
-    const file = join(where.data, "cua-enabled")
-    const enabled = response.cua && !response.skillsOnly ? pairingKey(config) : ""
-    if (enabled !== (existsSync(file) ? readFileSync(file, "utf8") : "")) writeFile(file, enabled)
+  // One discovery marker per profile for each tool that the gateway reads live from the server.
+  function saveMarkers(response) {
+    for (const feature of ["cua", "services"]) {
+      const file = join(where.data, `${feature}-enabled`)
+      const enabled = response[feature] && !response.skillsOnly ? pairingKey(config) : ""
+      if (enabled !== (existsSync(file) ? readFileSync(file, "utf8") : "")) writeFile(file, enabled)
+    }
   }
   // A watcher keeps the last full list, so a poll asks only what changed since it.
   const before = changedAgentFiles(watchCache ? !watchCache.held : since === -1)
@@ -508,7 +511,7 @@ export async function syncOnce({ config, where, since, applied, log, requireSkil
   let result
   try {
     saveSessionPolicy(where, config, res)
-    saveCua(res)
+    saveMarkers(res)
     before.sent?.()
     if (setup.claudeAccounts) (await import("./teleproxy.mjs")).saveFallback(pool, res.claudeFallback)
     if (res.accountSelection) await (await import("./accounts.mjs")).saveSelection(pool, res.accountSelection)
@@ -591,7 +594,7 @@ export async function syncOnce({ config, where, since, applied, log, requireSkil
   checkSyncPairing(file, config)
   checkScope(confirmed)
   saveSessionPolicy(where, config, confirmed)
-  saveCua(confirmed)
+  saveMarkers(confirmed)
   where.lastModelReport = digest
   after.sent?.()
   return revision
@@ -1052,13 +1055,31 @@ export async function main(argv, { env = process.env, log = console.log, input =
       throw new Error("Run everyplace gateway --codex-home <dir> with --allow <server.tool> or --prompt <server.tool>.")
     }
     const { serveGateway } = await import("./gateway.mjs")
-    let cua
-    const marker = join(where.data, "cua-enabled")
-    if (!prepare && values["netlify-team"] === undefined && existsSync(marker)) {
+    let cua, services
+    const enabled = ["cua", "services"].filter(feature => existsSync(join(where.data, `${feature}-enabled`)))
+    if (!prepare && values["netlify-team"] === undefined && enabled.length) {
       const files = await import("./files.mjs")
       const config = readConfig(where.config)
       const checks = makePairingChecks(where, false, files)
-      if (config && !checks.isSkillsOnly() && readFileSync(marker, "utf8") === files.pairingKey(config)) {
+      const on = feature => config && enabled.includes(feature) && !checks.isSkillsOnly()
+        && readFileSync(join(where.data, `${feature}-enabled`), "utf8") === files.pairingKey(config)
+      if (on("services")) {
+        const invoke = async (tool, args) => {
+          checks.checkPairing(config, true)
+          // One use can list the tools of a service first, so it gets as long as a local connection. It is not repeated.
+          return post(config.server, "/api/device/services", { tool, input: args }, config.token, "error", AbortSignal.timeout(45_000)).finally(() => {
+            try {
+              checks.checkPairing(config, true)
+            } catch (error) {
+              // The service may have run the tool, but this pairing can no longer see its answer.
+              if (tool === "read_service") throw new UnreadableAnswer()
+              throw error
+            }
+          })
+        }
+        services = { invoke, origin: new URL(config.server).origin }
+      }
+      if (on("cua")) {
         cua = async () => {
           checks.checkPairing(config, true)
           const read = () => post(config.server, "/api/device/cua", {}, config.token, "error", AbortSignal.timeout(8000))
@@ -1075,7 +1096,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
         }
       }
     }
-    return serveGateway({ env, cua, workflows, operations, prepare, data: where.data, store: where.store, netlifyTeam: values["netlify-team"], home: values["codex-home"], allowed: values.allow, writesFrom: values["writes-from"], grantsFrom: values["grants-from"], accessRequests: values["access-requests"], promptGrants: values.prompt, manifest: values["skills-from"], skillFiles: values["skill-files"], input, output })
+    return serveGateway({ env, cua, services, workflows, operations, prepare, data: where.data, store: where.store, netlifyTeam: values["netlify-team"], home: values["codex-home"], allowed: values.allow, writesFrom: values["writes-from"], grantsFrom: values["grants-from"], accessRequests: values["access-requests"], promptGrants: values.prompt, manifest: values["skills-from"], skillFiles: values["skill-files"], input, output })
   }
 
   if (command === "github") {

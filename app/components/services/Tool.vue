@@ -42,7 +42,7 @@ async function decide(allowed: boolean) {
       </div>
     </ServicesAccount>
     <p v-if="tool.changed" role="status">This is new, or the service changed it since you last saw it. Your assistant can’t use it until you decide.</p>
-    <p v-if="tool.reads">If you allow it, your assistant can use it without asking you each time. The service says that it only reads, and we can’t check that.</p>
+    <p v-if="tool.reads">If you allow it, your assistant can use it without asking you each time, also on every computer you paired with full access. The service says that it only reads, and we can’t check that.</p>
     <p v-else>Your assistant has to ask you every time. You see exactly what it wants to send before anything happens.</p>
     <p v-if="saved" role="status">{{ saved }}</p>
     <p v-if="failure" role="alert">{{ failure }}</p>
