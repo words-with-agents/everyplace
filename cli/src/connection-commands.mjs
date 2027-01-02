@@ -8,9 +8,9 @@ import { parse as parseToml } from "smol-toml"
 import { listedRequests, requestsFile } from "./access-requests.mjs"
 import { locations } from "./agent-files.mjs"
 import { SERVER } from "./connection-state.mjs"
-import { checkSeparate, checkWriteGrant, editGrants, gatewayGrants as readGrants, grantRows, grantsFile, isToolPath } from "./gateway-grants.mjs"
+import { checkSeparate, checkWriteGrant, editGrants, gatewayGrants as readGrants, grantRows, grantsFile, isReadGrant, isToolPath } from "./gateway-grants.mjs"
 
-const USAGE = "Run everyplace connections add <name> [--as <key>] [--client-id <id> [--client-secret-file <file>] | --client-from <key>], login <key> [--access metadata|read] [--write <tool>]... [--scopes <a,b>], grant|revoke <key> (<tool>... | --reads), grant <key>.<tool> --write --match ('<json>' | any) [--destructive], revoke <key>.<tool> --write, grants [import -- <gateway flags>], or requests [--clear]."
+const USAGE = "Run everyplace connections add <name> [--as <key>] [--client-id <id> [--client-secret-file <file>] | --client-from <key>], login <key> [--access metadata|read] [--write <tool>]... [--scopes <a,b>], grant|revoke <key> (<tool>... | --reads | '*'), grant <key>.<tool> --write --match ('<json>' | any) [--destructive], revoke <key>.<tool> --write, grants [import -- <gateway flags>], or requests [--clear]."
 
 export const codexHome = (env, cwd = process.cwd()) => locations("codex", env.HOME || homedir(), env, cwd).home
 
@@ -83,7 +83,7 @@ async function changeGrants(command, args, { file, env, log }) {
   }
   if (!SERVER.test(target ?? "") || values.reads === Boolean(tools.length) || values.match !== undefined || values.destructive) throw new Error(USAGE)
   const paths = tools.map(tool => `${target}.${tool}`)
-  if (!paths.every(isToolPath)) throw new Error(USAGE)
+  if (!paths.every(isReadGrant)) throw new Error(USAGE)
   if (command === "grant") {
     const reads = values.reads ? await readTools(target, env) : paths
     await editGrants(file, grants => {
@@ -95,6 +95,9 @@ async function changeGrants(command, args, { file, env, log }) {
       const held = [...grants.reads, ...grants.prompts]
       const missing = paths.find(path => !held.includes(path))
       if (missing) throw new Error(`${missing} has no read grant. Nothing was revoked.`)
+      const all = `${target}.*`
+      if (paths.length && !paths.includes(all) && held.includes(all))
+        throw new Error(`${all} still covers ${paths.join(", ")}. Revoke it first with everyplace connections revoke ${target} '*'. Nothing was revoked.`)
       if (values.reads && !held.some(path => path.startsWith(target + "."))) throw new Error(`${target} has no read grants.`)
       const keep = path => values.reads ? !path.startsWith(target + ".") : !paths.includes(path)
       grants.reads = grants.reads.filter(keep)

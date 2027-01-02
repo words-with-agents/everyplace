@@ -11,6 +11,8 @@ const PATH = /^(?!executor\.)[a-z0-9_-]+\.[a-z0-9_-]+$/i
 export const grantsFile = data => join(data, "gateway", "grants.json")
 /** A path the gateway accepts as a grant. One path it refuses would stop it from serving the whole file. */
 export const isToolPath = path => typeof path === "string" && PATH.test(path) && !containsSecret(path)
+/** A tool path, or `<server>.*` for every read-only tool the server lists at the time. */
+export const isReadGrant = path => isToolPath(typeof path === "string" ? path.replace(/\.\*$/, ".all") : path)
 export const emptyGrants = () => ({ version: GRANTS_VERSION, reads: [], prompts: [], writes: {} })
 
 /**
@@ -60,7 +62,7 @@ function parseGrants(text) {
   if (!isRecord(grants) || grants.version !== GRANTS_VERSION)
     throw new Error("The gateway grants use a version this release does not know. Install the current Everyplace CLI.")
   const { reads = [], prompts = [], writes = {} } = grants
-  if (![reads, prompts].every(list => Array.isArray(list) && list.every(isToolPath)) || !isRecord(writes))
+  if (!Array.isArray(reads) || !reads.every(isReadGrant) || !Array.isArray(prompts) || !prompts.every(isToolPath) || !isRecord(writes))
     throw new Error("The gateway grants are malformed.")
   for (const [path, grant] of Object.entries(writes)) {
     if (!isToolPath(path)) throw new Error("The gateway grants are malformed.")

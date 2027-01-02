@@ -87,6 +87,8 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
   if(!params.cursor)require("node:fs").appendFileSync("checks","1")
   if(!params.cursor)require("node:fs").appendFileSync("targets",(params.serverName ?? "*")+"\\n")
   const httpUrl = require("node:fs").readFileSync("docs-url", "utf8") || undefined
+  const later = require("node:fs").existsSync("later-tools") ? JSON.parse(require("node:fs").readFileSync("later-tools", "utf8")) : {}
+  for(const [name,annotations] of Object.entries(later))baseDocs.tools[name]={...tool,name,annotations}
   const docs = {...baseDocs,authStatus:process.env.DOCS_AUTH || "unsupported",httpUrl,httpOrigin:httpUrl && new URL(httpUrl).origin}
   result=params.cursor ? {data:[docs,drop,{...drop,name:"signed-out",authStatus:"notLoggedIn"},
    {...drop,name:"unknown",authStatus:"unknown"},{...drop,name:"insecure",httpOrigin:"http://drop.example"}]} : {data:[
@@ -127,7 +129,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
   assert.equal(params.threadId,"ephemeral")
   assert.equal(params.server,params.arguments.page==="hosted"?"everyplace":"my-docs")
   assert.equal(params.environmentId,"scope")
-  assert.ok(["get-page","read_drop","save","remove","publish","reply"].includes(params.tool))
+  assert.ok(["get-page","read_drop","save","remove","publish","reply","find-page"].includes(params.tool))
   assert.ok(!Object.hasOwn(params.arguments,"expectedEndpoint"))
   if(params.tool==="reply"){
    const {comment,question,status,leak,coded}=params.arguments
@@ -170,6 +172,39 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
   const starts = () => readFileSync(join(home, "starts"), "utf8").length
   const checks = () => readFileSync(join(home, "checks"), "utf8").length
   return { run, home, env, setEndpoint, starts, checks, calls: () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [] }
+}
+
+/** The flags of a gateway whose grants file holds these reads. */
+function granted(home: string, ...reads: string[]) {
+  const file = join(home, "grants.json")
+  writeFileSync(file, JSON.stringify({ version: 1, reads }), { mode: 0o600 })
+  return ["--codex-home", home, "--grants-from", file]
+}
+
+/** A gateway that stays open, so the test can change files between requests. */
+function serve(t: TestContext, env: object, flags: string[]) {
+  const input = new PassThrough()
+  const output = new PassThrough()
+  const waiting = new Map<number, (reply: any) => void>()
+  let pending = ""
+  output.on("data", chunk => {
+    pending += chunk
+    const lines = pending.split("\n")
+    pending = lines.pop()!
+    for (const line of lines) {
+      const reply = JSON.parse(line)
+      waiting.get(reply.id)?.(reply)
+    }
+  })
+  const served: Promise<number> = main(["gateway", ...flags], { env, input, output })
+  let id = 0
+  const ask = (name: string, args: object = {}) => new Promise<any>(resolve => {
+    waiting.set(++id, resolve)
+    input.write(JSON.stringify({ jsonrpc: "2.0", id, ...request(name, args) }) + "\n")
+  })
+  const end = () => (input.end(), served)
+  t.after(end)
+  return { ask, end }
 }
 
 const publicDocs = "https://vitehub.dev/mcp"
@@ -1813,25 +1848,7 @@ test("a gateway reads grants from a private file, applies changes before the nex
   rmSync(file)
 
   save(grants([read.path]))
-  const input = new PassThrough()
-  const output = new PassThrough()
-  const waiting = new Map<number, (reply: any) => void>()
-  let pending = ""
-  output.on("data", chunk => {
-    pending += chunk
-    const lines = pending.split("\n")
-    pending = lines.pop()!
-    for (const line of lines) {
-      const reply = JSON.parse(line)
-      waiting.get(reply.id)?.(reply)
-    }
-  })
-  const served = main(["gateway", ...flags], { env, input, output })
-  let id = 0
-  const ask = (name: string, args: object = {}) => new Promise<any>(resolve => {
-    waiting.set(++id, resolve)
-    input.write(JSON.stringify({ jsonrpc: "2.0", id, ...request(name, args) }) + "\n")
-  })
+  const { ask, end } = serve(t, env, flags)
   const unusable = "The gateway grants file cannot be used, so this gateway serves nothing. Fix it with everyplace connections grants. No calls were made."
   assert.equal(JSON.parse((await ask("execute", one(read.path, { page: "first" }))).result.content[0].text).structuredContent.page, "first")
   save(grants([read.path]), 0o640)
@@ -1845,9 +1862,93 @@ test("a gateway reads grants from a private file, applies changes before the nex
   save(grants([]))
   assert.equal((await ask("search")).result.content[0].text, "[]")
   assert.equal((await ask("execute", one(read.path, { page: "revoked" }))).result.isError, true)
-  input.end()
-  assert.equal(await served, 0)
+  assert.equal(await end(), 0)
   assert.deepEqual(calls(), ["first"])
+})
+
+test("a grant that follows a server serves the read tools it gains and drops one that turns into a write", async t => {
+  const { home, env, setEndpoint, calls } = fixture(t)
+  setEndpoint(mobbinEndpoint)
+  env.DOCS_AUTH = "oAuth"
+  const file = join(home, "grants.json")
+  const save = (grants: object) => {
+    writeFileSync(file + ".next", JSON.stringify({ version: 1, ...grants }), { mode: 0o600 })
+    fs.renameSync(file + ".next", file)
+  }
+  save({ reads: [] })
+  const { ask, end } = serve(t, env, ["--codex-home", home, "--grants-from", file, "--access-requests"])
+  const listed = async () => value((await ask("search")).result).map((entry: { path: string }) => entry.path).sort()
+  const text = async (args: object) => (await ask("execute", args)).result.content[0].text
+  // Codex's tool list is kept for 30 s, so the clock moves past it.
+  let now = Date.now()
+  t.mock.method(Date, "now", () => now)
+  const change = (tools: object) => {
+    writeFileSync(join(home, "later-tools"), JSON.stringify(tools))
+    now += 31_000
+  }
+  const first = ["my-docs.get-page", "my-docs.read_drop"]
+  assert.deepEqual(await listed(), [])
+  save({ reads: ["my-docs.*"] })
+  assert.deepEqual(await listed(), [...first, "my-docs.secret"].sort(), "the grant applies without a restart")
+
+  change({
+    "find-page": { readOnlyHint: true }, "new-plain": {}, "new-unmarked": null, "new-write": { readOnlyHint: false, destructiveHint: false },
+    "new-both": { readOnlyHint: true, destructiveHint: true }, "bad name": { readOnlyHint: true },
+  })
+  assert.deepEqual(await listed(), ["my-docs.find-page", ...first, "my-docs.secret"].sort())
+  assert.deepEqual(value((await ask("search", { query: "my-docs.find-page" })).result).map((entry: { path: string }) => entry.path), ["my-docs.find-page"])
+  assert.equal(JSON.parse(await text(one("my-docs.find-page", { page: "found" }))).structuredContent.page, "found")
+  for (const tool of ["new-plain", "new-unmarked", "new-write", "new-both", "save", "remove", "missing", "ambiguous"]) {
+    const path = `my-docs.${tool}`
+    assert.match(await text(one(path, { page: tool })), /^Tool unavailable/, tool)
+    assert.match(await text(many([read, { path, input: { page: tool } }])), /^Tool unavailable/, `${tool} after a read`)
+    assert.equal((await ask("write", { path, input: { page: tool } })).result.isError, true, tool)
+    assert.match((await ask("search", { query: path })).result.content[1].text, /^Tool unavailable/, tool)
+  }
+  assert.match(await text({ code: `return await call(["my-docs", "find-page"].join("."), {}) // "my-docs.get-page"` }), /not an allowed read written as a quoted string/)
+  assert.match(await text(one("other-docs.get-page", {})), /No allowed read path/)
+  // A followed server answers for every name after its dot, and a script may hold such a text for another reason.
+  assert.equal(await text({ code: `await call("my-docs.get-page", { page: "text" })\nreturn "my-docs.md"` }), '"my-docs.md"')
+  assert.match((await ask("search", { query: "nothing like this" })).result.content[1].text, /offers only: my-docs \(4 reads\)/)
+  assert.match((await ask("request_access", { path: "my-docs.new-write" })).result.content[0].text, /^Requested\./)
+
+  const made = calls().length
+  change({ "find-page": { readOnlyHint: false, destructiveHint: false } })
+  assert.match(await text(one("my-docs.find-page", { page: "turned" })), /^Tool unavailable/)
+  assert.deepEqual(await listed(), [...first, "my-docs.secret"].sort())
+  assert.equal(calls().length, made)
+
+  save({ reads: ["my-docs.*"], writes: { "my-docs.save": { endpoint: mobbinEndpoint, match: "any" }, "my-docs.get-page": { endpoint: mobbinEndpoint, match: "any" } } })
+  const entries = value((await ask("search")).result)
+  assert.equal(entries.find((entry: { path: string }) => entry.path === "my-docs.save").method, "write")
+  assert.equal(entries.some((entry: { path: string }) => entry.path === read.path), false, "a path granted as a write is never a read")
+  for (const path of ["my-docs.save", read.path]) assert.match(await text(one(path, { page: "x" })), /^Use write for a granted change/)
+  assert.equal(calls().length, made)
+  assert.equal((await ask("write", { path: "my-docs.save", input: { page: "saved" } })).result.content[0].text, "saved")
+
+  save({ reads: [] })
+  assert.deepEqual(await listed(), [])
+  assert.match(await text(one(read.path, { page: "revoked" })), /No allowed read path/)
+  for (const wrong of [{ prompts: ["my-docs.*"] }, { writes: { "my-docs.*": { endpoint: mobbinEndpoint, match: "any" } } }, { reads: ["*"] }, { reads: ["my-*.get"] }, { reads: ["executor.*"] }]) {
+    save(wrong)
+    assert.match((await ask("search")).result.content[0].text, /grants file cannot be used/, JSON.stringify(wrong))
+  }
+  assert.equal(await end(), 0)
+})
+
+test("a followed server keeps its Drop watch prompt and never answers from a saved search index", async t => {
+  const { home, env, run, prepare } = publicProfile(t)
+  const [prompt] = await run([{ method: "prompts/get", params: { name: watch.path, arguments: watch.input } }], granted(home, "reviews.*"), watchUrl)
+  assert.match(prompt.result.messages[0].content.text, /^Watch URL/)
+  await prepare()
+  const { ask, end } = serve(t, env, granted(home, read.path, "my-docs.*", "local.get-page", "reviews.*"))
+  const search = await ask("search")
+  assert.ok(!search.result.content.some((block: { text: string }) => block.text.startsWith("Cached")))
+  assert.ok(schema(search, "my-docs.read_drop"))
+  assert.match((await ask("execute", one(watch.path, watch.input))).result.content[0].text, /^Watch URL/)
+  assert.match((await ask("execute", many([read, watch]))).result.content[0].text, /in a script of its own/)
+  assert.equal(await end(), 0)
+  await assert.rejects(main(["gateway", "prepare", ...granted(home, read.path, "my-docs.*")], { env }), /Cannot prepare search/)
 })
 
 test("a gateway refuses access requests without a grants file", async t => {
@@ -2023,6 +2124,20 @@ console.log(JSON.stringify({repository: process.argv[3], active: true}))
   assert.equal(value(single.result).structuredContent.page, "hosted")
   assert.equal(value(mixed.result)[1].structuredContent.active, true)
   assert.deepEqual(calls().sort(), ["hello", "hosted", "hosted"])
+})
+
+test("following everyplace covers its hosted reads and the gateway's own, but not its writes", async t => {
+  const { home, env } = fixture(t)
+  const helper = join(home, "actions")
+  writeFileSync(helper, `#!${process.execPath}\nconsole.log(JSON.stringify({ repository: process.argv[3], active: true }))\n`, { mode: 0o700 })
+  Object.assign(env, { EVERYPLACE_ACTIONS_HELPER: helper })
+  const { ask } = serve(t, env, granted(home, "everyplace.*"))
+  const search = await ask("search")
+  for (const path of ["everyplace.get-page", "everyplace.actions-access"]) assert.ok(schema(search, path), path)
+  assert.equal(schema(search, "everyplace.grant-actions-access"), undefined)
+  const input = { repository: "example/project" }
+  assert.equal(value((await ask("execute", one("everyplace.actions-access", input))).result).structuredContent.active, true)
+  assert.equal((await ask("execute", one("everyplace.grant-actions-access", { ...input, confirm: true }))).result.isError, true)
 })
 
 test("search reuses the list when a granted tool is missing from a connection that loaded", async t => {

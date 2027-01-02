@@ -51,7 +51,18 @@ everyplace connections grant google_calendar list_events
 everyplace connections revoke google_calendar --reads
 ```
 
-`--reads` grants exactly the tools the server lists with `readOnlyHint: true` and no `destructiveHint`. It needs a signed-in connection. Name tools to grant fewer. `revoke` takes the grants back, by name or all with `--reads`.
+`--reads` grants exactly the tools the server lists with `readOnlyHint: true` and no `destructiveHint`. It needs a signed-in connection. Name tools to grant fewer. `revoke` takes the grants back, by name or all with `--reads`. Both save a fixed list, so a read tool the server adds later needs another grant.
+
+To follow a server instead, grant `*`, in quotes so the shell leaves it alone:
+
+```sh
+everyplace connections grant my_server '*'
+everyplace connections revoke my_server '*'
+```
+
+The gateway then serves every tool the server lists with `readOnlyHint: true` and no `destructiveHint`, including ones it adds later, and stops serving one that loses that marking. Nobody reviews a new tool before agents can read with it, so use `*` only for servers you run yourself. Writes, prompts and the `--allow` flag never take `*`, and a tool with a write grant stays a write. `revoke my_server --reads` removes the `*` too. While it is there, one tool cannot be revoked by name.
+
+Before the first `*`, update Everyplace and restart every gateway that reads this grants file. An older release refuses the whole file and serves nothing.
 
 A write is granted one tool at a time, tied to the connection's address and to the input it may carry:
 
@@ -74,7 +85,7 @@ List what is granted:
 everyplace connections grants
 ```
 
-Each line starts with `read`, `prompt` or `write`. Writes also show their match, and `destructive` when you allowed it.
+Each line starts with `read`, `prompt` or `write`. A followed server shows as `read my_server.*`. Writes also show their match, and `destructive` when you allowed it.
 
 ### Import a hand-written launcher line
 
