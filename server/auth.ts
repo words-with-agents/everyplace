@@ -60,7 +60,7 @@ function buildAuthParts(origin: string, membersList: string, services: boolean) 
         create: {
           after: async (session, ctx) => {
             // Only these two open a session with a passkey: a sign-in, and an account that starts with one.
-            if (services && ctx && ["/passkey/verify-authentication", "/passkey/verify-registration"].includes(ctx.path)) await keepPasskeyCheck(db, session.id)
+            if (ctx && ["/passkey/verify-authentication", "/passkey/verify-registration"].includes(ctx.path)) await keepPasskeyCheck(db, session.id)
             await sweepExpiredSessions(db)
           },
         },
@@ -69,7 +69,7 @@ function buildAuthParts(origin: string, membersList: string, services: boolean) 
         create: { before: async (person) => (isAllowedMember(person, allowed) ? { data: person } : false) },
       },
     } satisfies BetterAuthOptions["databaseHooks"],
-    hooks: services ? { before: guardPasskeys(db), after: afterPasskeyChange(db) } : {},
+    hooks: { before: guardPasskeys(db, services), after: afterPasskeyChange(db) },
     policy: memberPolicy(allowed),
     plugins: [
       ...mcpOAuth({ resource: `${origin}/mcp`, loginPage: "/oauth", scopes: services ? [ASK_SCOPE] : [], provider: services ? { signup: { shouldRedirect: showsPage(db) } } : {} }),
@@ -87,7 +87,7 @@ function buildAuthParts(origin: string, membersList: string, services: boolean) 
         rpName: "Everyplace",
         rpID: new URL(origin).hostname,
         origin,
-        authentication: services ? { afterVerification: refuseOtherPasskeys(db) } : {},
+        authentication: { afterVerification: refuseOtherPasskeys(db) },
         registration: {
           requireSession: false,
           // Signed out, this is a passkey-first sign-up: the account is created once the passkey verifies.
