@@ -2388,6 +2388,7 @@ test("a computer with no connections of its own reads online services", async t 
   assert.equal((await read({ content: [{ type: "text", text: "Not found" }], isError: "api_key=abcdefgh12345678" }, "find_notes", "failed")).isError, true)
   const withheld = await read({ content: [{ type: "text", text: "api_key=abcdefgh12345678" }] })
   assert.equal(withheld.isError, true)
+  assert.match(withheld.content[0].text, /outcome is unknown[.] Check the service before trying again/)
   assert.doesNotMatch(JSON.stringify(withheld), /abcdefgh/)
   const drop = await read({ content: [{ type: "text", text: "?key=abcdefgh12345678" }], structuredContent: { title: "Trip", content: "Day 1", watch: { url: "https://drop.test/w?key=abcdefgh12345678" } } }, "read_drop")
   assert.deepEqual(drop.structuredContent, { title: "Trip", content: "Day 1" })

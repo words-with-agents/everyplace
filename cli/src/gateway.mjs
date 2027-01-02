@@ -600,7 +600,7 @@ function serviceReply(name, tool, answer) {
     if (!Array.isArray(content) || !content.every(serviceContentBlock)
       || (structuredContent !== undefined && !isRecord(structuredContent))) throw new UnreadableAnswer()
     const read = toolResult({ name: tool, server: {} }, {}, content, structuredContent)
-    if (!read || (!read.screened && resultContainsSecret(read.result))) return sensitive
+    if (!read || (!read.screened && resultContainsSecret(read.result))) return failure("Everyplace withheld a potentially sensitive reply. The outcome is unknown. Check the service before trying again.")
     return { result: { ...read.result, ...(answer.status === "failed" && { isError: true }) } }
   }
   if (name === "read_service" && answer.status !== "needs_person") throw new UnreadableAnswer()
