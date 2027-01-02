@@ -1,0 +1,28 @@
+{
+  // The vault of the online services as a Worker of its own. No workflow deploys it and nothing uses it yet: without the
+  // binding of step 4, Everyplace keeps the vault in its own Worker.
+  //
+  // 1. Put the value of EVERYPLACE_D1_DATABASE_ID in `database_id` below.
+  // 2. pnpm exec wrangler secret put EVERYPLACE_SERVICES_KEYS -c server/vault-worker/wrangler.jsonc
+  //    Use a new key from `openssl rand -base64 32`. If people already connected services, put the current key after it,
+  //    with a comma, and call POST /api/services/keys until nothing is left under that one.
+  // 3. pnpm exec wrangler deploy -c server/vault-worker/wrangler.jsonc
+  // 4. Add this to `nitro.cloudflare.wrangler` in nuxt.config.ts, and deploy Everyplace:
+  //    services: [{ binding: "SERVICES_VAULT", service: "everyplace-services" }]
+  // 5. Delete EVERYPLACE_SERVICES_KEYS from the Worker `everyplace`.
+  //
+  // From then on, a change to the vault needs step 3 before Everyplace is deployed. To go back, undo steps 5 and 4.
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "everyplace-services",
+  "main": "worker.ts",
+  "compatibility_date": "2026-07-17",
+  // The second one sends a request for another Worker of this account to its public address, as for anybody else.
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } },
+  "secrets": { "required": ["EVERYPLACE_SERVICES_KEYS"] },
+  "d1_databases": [{ "binding": "DB", "database_name": "everyplace", "database_id": "EVERYPLACE_D1_DATABASE_ID" }],
+  // What leaves for the services of one person in a minute, as in server/utils/open-vault.ts.
+  "ratelimits": [{ "name": "LIMIT", "namespace_id": "7301", "simple": { "limit": 120, "period": 60 } }]
+}
