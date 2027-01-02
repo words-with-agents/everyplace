@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync } from "node:fs"
 import { dirname, join, posix, relative, sep } from "node:path"
 import { AGENTS, removeGlobalInstructions, writeGlobalInstructions } from "./agent-files.mjs"
 import { adoptableTarget, fileStamp, regularFile, readCachedManifest, rememberVerifiedFile, skillDestinations, hash, inspectPath, linkOnPath, manifestFile, lexists, noteWrites, readLink, safeLstat, SKILL_NAME, stampOf, temporaryPath, unfinishedWrites, verifiedFileMatch, flushFolder, flushParent, writeDurableFile, writeFile } from "./files.mjs"
@@ -213,7 +213,7 @@ function refreshSkill(options, checkpointed = false) {
   }
   for (const [rel, [data, mode]] of changes) {
     const path = join(store, rel)
-    writeFile(path, data, mode)
+    writeFile(path, data, mode, undefined, true)
     dirEntriesCache.delete(dirname(path))
     report.written.push(path)
   }
@@ -324,7 +324,6 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
       try { sidecarEntries = new Set(readdirSync(sidecars)) } catch {}
     }
   }
-  const isInstruction = rel => /^instructions\/[^/\\]+$/.test(rel) || rel === "project/AGENTS.md" || rel === "project/CLAUDE.md"
   const recovering = manifest.pendingInstructions
   // Unmatched pending attachments need inspection, but their contents aren't ours.
   // Keep one name per interrupted skill until it refreshes or leaves the profile.
@@ -337,8 +336,14 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
   const previousFiles = recovering ? { ...manifest.files } : manifest.files
   const oldModes = recovering ? { ...manifest.modes } : (manifest.modes ?? {})
   const unflushed = new Set()
-  const flushInstructions = () => {
-    for (const dir of unflushed) flushFolder(dir)
+  const flushStore = () => {
+    // A removal can prune a folder or replace it with a file. Flush the
+    // surviving parents too, before retiring the checkpoint.
+    for (const dir of unflushed) {
+      if (lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) flushFolder(dir)
+      const parent = dirname(dir)
+      if (dir !== store && parent !== dir && parent !== store) unflushed.add(parent)
+    }
     unflushed.clear()
   }
   for (const [rel, digest] of Object.entries(recovering ?? {})) {
@@ -349,9 +354,9 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
     if (hash(readFileSync(path)) !== digest) continue
     previousFiles[rel] = digest
     if (mode !== undefined) oldModes[rel] = mode
-    if (isInstruction(rel)) unflushed.add(dirname(path))
+    unflushed.add(dirname(path))
   }
-  flushInstructions()
+  flushStore()
   const pendingInstructions = {}
   const pendingModes = {}
   // The record of each block is saved at the end. Until then this says which files the sync is changing.
@@ -371,14 +376,13 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
   const changedFile = Symbol()
   const stageWrite = (rel, bytes, digest, stamp) => {
     const path = join(store, rel)
-    const durable = isInstruction(rel)
     pendingInstructions[rel] = digest
     nextFiles[rel] = digest
     const check = () => { if (!unchangedSince(store, rel, stamp, previousFiles[rel])) throw changedFile }
     storeWrites.push(() => {
       try {
         check()
-        writeFile(path, bytes, undefined, check, durable)
+        writeFile(path, bytes, undefined, check, true)
       } catch (error) {
         if (error !== changedFile) throw error
         if (linkOnPath(store, rel) || !safeLstat(path)?.isFile()) targetStats.set(rel.startsWith("skills/") ? dirname(path) : path, null)
@@ -387,7 +391,6 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
         else delete nextFiles[rel]
         return
       }
-      if (durable) unflushed.add(dirname(path))
       report.written.push(path)
     })
   }
@@ -606,13 +609,14 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
       continue
     }
     rmSync(path)
-    if (isInstruction(rel)) unflushed.add(dirname(path))
     report.removed.push(path)
     // Empty folders a skill's files left, up to its own folder.
     if (rel.startsWith("skills/")) pruneSkillDirs(store, path, storeDirs)
   }
   // Project links and the final manifest depend on these files.
-  flushInstructions()
+  for (const path of report.written) unflushed.add(dirname(path))
+  for (const path of report.removed) unflushed.add(dirname(path))
+  flushStore()
 
   const linkDirs = new Set()
   const dirStates = new Map()
@@ -972,8 +976,9 @@ export function detach(store) {
 function removeLinks(links, nextLinks, removed) {
   for (const [link, target] of Object.entries(links)) {
     if (nextLinks[link]) continue
-    if (readLink(link) === target) {
-      rmSync(link)
+    const { stamp } = stampOf(safeLstat(link, true))
+    if (readLink(link) === target && fileStamp(link).stamp === stamp) {
+      unlinkSync(link)
       if (target.endsWith(join("project", "AGENTS.md")) || target.endsWith(join("project", "CLAUDE.md"))) flushParent(link)
       removed.push(link)
     }

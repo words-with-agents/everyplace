@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
 import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
-import { apply, checkInstallation } from "../cli/src/apply.mjs"
+import { apply, checkInstallation, detach } from "../cli/src/apply.mjs"
 // @ts-expect-error plain JavaScript package
 import { createFile, unfinishedWrites } from "../cli/src/files.mjs"
 // @ts-expect-error plain JavaScript package
@@ -544,4 +544,44 @@ test("cleanup skips a scripts folder replaced by a link during the checkpoint", 
   })
   try { apply({ home, store, items: [script("one", "New")] }) } finally { restore() }
   assert.equal(readFileSync(join(outside, "two"), "utf8"), "Keep")
+})
+
+test("unpair keeps a link replaced while its target is being checked", (t) => {
+  const home = folder(t)
+  const store = join(home, "workspace")
+  const [link] = apply({ home, store, items: [{ kind: "skill", name: "backup", body: "Save" }] }).linked
+  const mine = join(home, "mine")
+  mkdirSync(mine)
+  const read = fs.readlinkSync
+  let replaced = false
+  const mock = t.mock.method(fs, "readlinkSync", (path: fs.PathLike) => {
+    const target = read(path)
+    if (path === link && !replaced) {
+      replaced = true
+      unlinkSync(link)
+      fs.symlinkSync(mine, link, "dir")
+    }
+    return target
+  })
+  syncBuiltinESMExports()
+  try { detach(store) } finally { mock.mock.restore(); syncBuiltinESMExports() }
+  assert.ok(replaced)
+  assert.equal(read(link), mine)
+})
+
+test("the final manifest never gets ahead of scripts and skill attachments", (t) => {
+  const home = folder(t)
+  const store = join(home, "workspace")
+  const disk = fragileDisk(t)
+  const sync = (body: string) => apply({ home, store, items: [
+    { kind: "script", name: "notes", body },
+    { kind: "skill", name: "backup", body, files: { "guide.md": body } },
+  ] })
+  sync("Old")
+  disk.lose(states => states)
+  sync("New")
+  disk.lose(() => 0)
+  assert.deepEqual(sync("Latest").kept, [])
+  assert.equal(readFileSync(join(store, "scripts", "notes"), "utf8"), "Latest")
+  assert.equal(readFileSync(join(store, "skills", "backup", "guide.md"), "utf8"), "Latest")
 })
