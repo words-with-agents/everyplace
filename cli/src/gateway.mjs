@@ -612,7 +612,6 @@ function serviceReviewLink(value, origin, { service, tool, input = {} }) {
 
 // What an online service answered goes through the same checks as what a local connection answers.
 function serviceReply(name, args, answer, origin) {
-  const { tool } = args
   if (!isRecord(answer)) throw new UnreadableAnswer()
   if (name === "read_service" && ["done", "failed"].includes(answer.status)) {
     if (!isRecord(answer.result)) throw new UnreadableAnswer()
@@ -620,9 +619,10 @@ function serviceReply(name, args, answer, origin) {
     if (answer.status === "done" && isError !== undefined && isError !== false) throw new UnreadableAnswer()
     if (!Array.isArray(content) || !content.every(serviceContentBlock)
       || (structuredContent !== undefined && !isRecord(structuredContent))) throw new UnreadableAnswer()
-    const read = toolResult({ name: tool, server: {} }, {}, content, structuredContent)
-    if (!read || (!read.screened && resultContainsSecret(read.result))) return failure("Everyplace withheld a potentially sensitive reply. The outcome is unknown. Check the service before trying again.")
-    return { result: { ...read.result, ...(answer.status === "failed" && { isError: true }) } }
+    // Online replies identify no provider. A tool name alone cannot identify Drop.
+    const result = { content, structuredContent }
+    if (resultContainsSecret(result)) return failure("Everyplace withheld a potentially sensitive reply. The outcome is unknown. Check the service before trying again.")
+    return { result: { ...result, ...(answer.status === "failed" && { isError: true }) } }
   }
   if (name === "read_service") {
     if (answer.status !== "needs_person" || typeof answer.message !== "string" || !answer.message.trim()

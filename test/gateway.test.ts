@@ -2391,7 +2391,10 @@ test("a computer with no connections of its own reads online services", async t 
   assert.match(withheld.content[0].text, /outcome is unknown[.] Check the service before trying again/)
   assert.doesNotMatch(JSON.stringify(withheld), /abcdefgh/)
   const drop = await read({ content: [{ type: "text", text: "?key=abcdefgh12345678" }], structuredContent: { title: "Trip", content: "Day 1", watch: { url: "https://drop.test/w?key=abcdefgh12345678" } } }, "read_drop")
-  assert.deepEqual(drop.structuredContent, { title: "Trip", content: "Day 1" })
+  assert.equal(drop.isError, true)
+  assert.doesNotMatch(JSON.stringify(drop), /abcdefgh/)
+  const reply = { content: [{ type: "text", text: "Following this thread" }], structuredContent: { watch: true } }
+  assert.deepEqual(await read(reply, "reply"), reply)
 
   const link = { status: "needs_person", url: "https://example.test/services?service=sv_1&tool=find_notes", message: "Give the person this link." }
   assert.deepEqual(JSON.parse((await ask("read_service", { service: "sv_1", tool: "find_notes" }, () => Response.json(link), link.url)).content[0].text), link)
