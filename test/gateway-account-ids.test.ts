@@ -6,6 +6,8 @@ import { join } from "node:path"
 import { PassThrough, Readable } from "node:stream"
 import { test } from "node:test"
 // @ts-expect-error plain JavaScript package
+import { valueContainsSecret } from "../cli/src/gateway.mjs"
+// @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
 import { containsCredential, containsSecret, namesCredential } from "../shared/redaction.ts"
 import { validateSkillBody } from "../shared/skill-files.ts"
@@ -48,6 +50,12 @@ const harmless = {
 }
 const answered = [...rows, harmless]
 const request = (name: string, args: object, method = "tools/call") => ({ method, params: { name, arguments: args } })
+
+test("a scan window ending inside a mask does not withhold a script reply", () => {
+  const content = [{ type: "text", text: JSON.stringify({ rows: answered }) }]
+  for (const result of [{ content }, { content, structuredContent: { rows: answered } }])
+    assert.equal(valueContainsSecret(JSON.stringify(result)), false)
+})
 
 test("granted calls take and return account ids, and still stop on a credential beside them", async t => {
   const home = mkdtempSync(join(tmpdir(), "gateway-account-ids-"))

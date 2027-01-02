@@ -167,7 +167,8 @@ function scan(text: unknown, looks: Rule): boolean {
     scanned += end - start
     if (len > 1024 && scanned > (len >> 2)) return fallback()
     const slice = text.slice(start, end)
-    if (looks(slice) || (slice.includes("\\") && looks(unescapeJson(slice)))) return true
+    // A window can cut through a mask or placeholder. Confirm a hit against the complete value.
+    if (looks(slice) || (slice.includes("\\") && looks(unescapeJson(slice)))) return fallback()
   }
   return false
 }
