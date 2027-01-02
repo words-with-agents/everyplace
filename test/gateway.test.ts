@@ -243,6 +243,32 @@ function preparedIndex(t: TestContext) {
 const script = (code: string, endpoints?: object) => request("execute", { code, ...endpoints && { endpoints } })
 const page = (name: string) => `(await call("my-docs.get-page", { page: "${name}" })).structuredContent.page`
 
+// Tests here run six at a time and timers are global, so one wrapper serves them all. Each test holds only the
+// waits it names, by a length no other test uses, and the real timers come back when the last one ends.
+const realTimers = { set: globalThis.setTimeout, clear: globalThis.clearTimeout }
+const holders = new Set<{ holds: (ms: number) => boolean, held: Map<object, () => void> }>()
+function holdTimers(t: TestContext, holds: (ms: number) => boolean) {
+  const holder = { holds, held: new Map<object, () => void>() }
+  if (!holders.size) {
+    globalThis.setTimeout = ((run: () => void, ms?: number, ...rest: unknown[]) => {
+      const owner = [...holders].find(each => each.holds(ms!))
+      if (!owner) return realTimers.set(run, ms, ...rest)
+      const timer = { unref() {} }
+      owner.held.set(timer, run)
+      return timer
+    }) as typeof setTimeout
+    globalThis.clearTimeout = (timer => {
+      if (![...holders].some(each => each.held.delete(timer as object))) realTimers.clear(timer)
+    }) as typeof clearTimeout
+  }
+  holders.add(holder)
+  t.after(() => {
+    holders.delete(holder)
+    if (!holders.size) Object.assign(globalThis, { setTimeout: realTimers.set, clearTimeout: realTimers.clear })
+  })
+  return holder.held
+}
+
 describe("gateway", { concurrency: 6 }, () => {
 test("prepared searches isolate approvals for reads without hints", t => {
   const { env, home } = publicProfile(t)
@@ -2778,8 +2804,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   // No clock decides this test. The wait for a connection is held, and it ends only once every other answer of that
   // round has reached the gateway and Codex has the question for "slow".
   const wait = 1000
-  const held = new Map<object, () => void>()
-  const timers = { set: globalThis.setTimeout, clear: globalThis.clearTimeout }
+  const held = holdTimers(t, ms => ms > wait - 100 && ms <= wait)
   let ended = 0
   const watch = setInterval(() => {
     if (held.size !== 1 || !existsSync(join(home, "asked"))) return
@@ -2789,17 +2814,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     held.delete(timer)
     end()
   }, 5)
-  t.after(() => {
-    clearInterval(watch)
-    Object.assign(globalThis, { setTimeout: timers.set, clearTimeout: timers.clear })
-  })
-  globalThis.setTimeout = ((run: () => void, ms?: number, ...rest: unknown[]) => {
-    if (!(ms! > wait - 100 && ms! <= wait)) return timers.set(run, ms, ...rest)
-    const timer = { unref() {} }
-    held.set(timer, run)
-    return timer
-  }) as typeof setTimeout
-  globalThis.clearTimeout = (timer => { if (!held.delete(timer as object)) timers.clear(timer) }) as typeof clearTimeout
+  t.after(() => clearInterval(watch))
   await serveGateway({ env: { PATH: home }, home, allowed: [...fast, "slow"].map(page), connectionWaitMs: wait, input, output })
   const [search, again, read, both] = text.trim().split("\n").map(line => JSON.parse(line))
   for (const reply of [search, again]) {
@@ -2839,20 +2854,11 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     const output = new PassThrough()
     // Once "slow" has timed out, no clock ends the wait of a later question: its timer is held, so only an answer
     // from Codex can end it, however slow this computer is.
-    const wait = 2000
-    const timers = { set: globalThis.setTimeout, clear: globalThis.clearTimeout }
-    const held = new Set<object>()
+    const wait = store === "file" ? 2000 : 2400
     let holding = false
-    globalThis.setTimeout = ((run: () => void, ms?: number, ...rest: unknown[]) => {
-      if (!holding || !(ms! > wait - 100 && ms! <= wait)) return timers.set(run, ms, ...rest)
-      const timer = { unref() {} }
-      held.add(timer)
-      return timer
-    }) as typeof setTimeout
-    globalThis.clearTimeout = (timer => { if (!held.delete(timer as object)) timers.clear(timer) }) as typeof clearTimeout
+    holdTimers(t, ms => holding && ms > wait - 300 && ms <= wait)
     const serving = serveGateway({ env: { PATH: home }, home, allowed: ["fast.get-page", "slow.get-page"], connectionWaitMs: wait, input, output })
     t.after(async () => {
-      Object.assign(globalThis, { setTimeout: timers.set, clearTimeout: timers.clear })
       input.end()
       await serving
       rmSync(home, { recursive: true, force: true })
@@ -2877,7 +2883,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     const retrying = await search("fast")
     waited(retrying)
     // The retry's question may still be on its way to Codex.
-    while (asked() === questions) await new Promise(resolve => timers.set(resolve, 5))
+    while (asked() === questions) await new Promise(resolve => realTimers.set(resolve, 5))
     const before = asked()
 
     const repeats = []
