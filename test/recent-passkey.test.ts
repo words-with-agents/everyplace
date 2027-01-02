@@ -16,7 +16,7 @@ const { db, sqlite } = testD1()
 // Pairing writes its key through Better Auth, which needs the plain SQLite driver.
 const pairing = drizzle({ client: sqlite })
 const sealed = (value: string) => ({ unseal: () => value })
-const everyplace = { members: sealed(""), services: "on" as string | undefined, servicesKeys: sealed(randomBytes(32).toString("base64")) }
+const everyplace = { members: sealed(""), productAdmins: sealed(""), services: "on" as string | undefined, servicesKeys: sealed(randomBytes(32).toString("base64")) }
 const provider = { clientId: sealed("id"), clientSecret: sealed("secret") }
 const env = { auth: { secret: sealed("a-secret-of-this-test-0123456789"), github: provider, google: provider }, everyplace }
 Object.assign(globalThis, { recentPasskeyTest: { db, schema: { ...authSchema, ...everyplaceSchema }, env } })
@@ -25,12 +25,13 @@ Object.assign(globalThis, { recentPasskeyTest: { db, schema: { ...authSchema, ..
 const provided: Record<string, string> = {
   "vite-hub/env": "export const useServerEnv = () => recentPasskeyTest.env",
   "vite-hub/database": "export const { db, schema } = recentPasskeyTest",
-  "nuxt/server": "export const useRuntimeConfig = () => ({ everyplaceHosted: false })",
+  "nuxt/server": "export const useRuntimeConfig = () => ({ everyplaceHosted: false, public: {} })",
   "#vitehub/auth/definition": `export { default, default as definition } from ${JSON.stringify(new URL("../server/auth.ts", import.meta.url).href)}; export const getAuthApp = () => undefined`,
 }
 registerHooks({
   resolve(specifier, context, next) {
     const source = provided[specifier]
+    if (specifier.endsWith("?raw")) return { url: "data:text/javascript,export default ''", shortCircuit: true }
     if (source) return { url: "data:text/javascript," + encodeURIComponent(source), shortCircuit: true }
     try {
       return next(specifier, context)
@@ -44,10 +45,10 @@ const { setAuthRuntimeEnvResolver } = await import("@vite-hub/auth/runtime/serve
 setAuthRuntimeEnvResolver(() => env)
 const { handleAuth } = await import("vite-hub/auth/server")
 const { default: middleware } = await import("../server/middleware/services.ts")
-const [{ default: approve }, { default: change }, { default: operations }] = await Promise.all([
-  import("../server/api/device/approve.post.ts"), import("../server/api/workspaces/[id]/machines/[machineId].patch.ts"), import("../server/operations/everyplace.ts"),
+const [{ default: approve }, { default: change }, { default: operations }, { default: mcp }] = await Promise.all([
+  import("../server/api/device/approve.post.ts"), import("../server/api/workspaces/[id]/machines/[machineId].patch.ts"), import("../server/operations/everyplace.ts"), import("../server/routes/mcp.ts"),
 ])
-const app = new H3().use(middleware).all("/api/auth/**", event => handleAuth(event)).post("/api/device/approve", approve).patch("/api/workspaces/:id/machines/:machineId", change)
+const app = new H3().use(middleware).all("/api/auth/**", event => handleAuth(event)).post("/api/device/approve", approve).patch("/api/workspaces/:id/machines/:machineId", change).all("/mcp", mcp)
 
 // GitHub, where the code of a sign-in is the name of the person.
 const others = globalThis.fetch
@@ -182,7 +183,8 @@ const landed = ({ location, url }: { location?: string | null; url?: string }) =
 async function assistant({ ask }: Person, scope: string) {
   const redirect = "https://chat.example/callback"
   const client = (await ask("/api/auth/oauth2/register", { client_name: "Chat", redirect_uris: [redirect], token_endpoint_auth_method: "none", grant_types: ["authorization_code"], response_types: ["code"] })).client_id
-  const asked = new URLSearchParams({ response_type: "code", client_id: client, redirect_uri: redirect, state: "state", scope, code_challenge: randomBytes(32).toString("base64url"), code_challenge_method: "S256" })
+  const verifier = randomBytes(32).toString("base64url"), resource = `${origin}/mcp`
+  const asked = new URLSearchParams({ response_type: "code", client_id: client, redirect_uri: redirect, state: "state", scope, resource, code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256" })
   /** Signs in again in a browser of this person: `in` when it gets its access at once, or `page`. */
   const again = async (browser = ask, more = "") => landed(await browser(`/api/auth/oauth2/authorize?${asked}${more}`))
   const consent = async (body: object = { accept: true }) => {
@@ -190,8 +192,22 @@ async function assistant({ ask }: Person, scope: string) {
     const { passkey, code, url } = await ask("/api/auth/oauth2/consent", { ...body, oauth_query: new URL(location!, origin).search.slice(1) })
     return passkey ? [passkey, code] : new URL(url).searchParams.get("error") ?? "done"
   }
+  /** Signs in and keeps its access, to call the tools of Everyplace. Without a tool, it gets their names. */
+  const connect = async () => {
+    const { location } = await ask(`/api/auth/oauth2/authorize?${asked}`)
+    const body = new URLSearchParams({ grant_type: "authorization_code", client_id: client, redirect_uri: redirect, resource, code_verifier: verifier, code: new URL(location!).searchParams.get("code")! })
+    const { access_token } = await (await app.request(`${origin}/api/auth/oauth2/token`, { method: "POST", body })).json()
+    return async (tool?: string, input: object = {}) => {
+      const response = await app.request(resource, {
+        method: "POST", headers: { "authorization": `Bearer ${access_token}`, "content-type": "application/json", "accept": "application/json, text/event-stream", "mcp-protocol-version": "2025-11-25" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: tool ? "tools/call" : "tools/list", params: tool ? { name: tool, arguments: input } : {} }),
+      })
+      const { result } = await response.json()
+      return tool ? JSON.parse(result.content[0].text) : result.tools.map(({ name }: { name: string }) => name)
+    }
+  }
   const kept = () => sqlite.prepare("SELECT id, scopes FROM oauth_consent WHERE client_id = ?").get(client) as { id: string; scopes: string } | undefined
-  return { asked, again, consent, scopes: () => JSON.parse(JSON.parse(kept()?.scopes ?? '"[]"')) as string[], widen: async (scopes: string[]) => (await ask("/api/auth/oauth2/update-consent", { id: kept()!.id, update: { scopes } })).code }
+  return { asked, again, consent, connect, scopes: () => JSON.parse(JSON.parse(kept()?.scopes ?? '"[]"')) as string[], widen: async (scopes: string[]) => (await ask("/api/auth/oauth2/update-consent", { id: kept()!.id, update: { scopes } })).code }
 }
 
 test("an assistant that may ask for changes needs a recent passkey, now and when it is allowed later", async context => {
@@ -220,6 +236,33 @@ test("an assistant that may ask for changes needs a recent passkey, now and when
   await max.use(key)
   assert.equal(await chat.consent(), "done")
   assert.deepEqual(chat.scopes(), ["openid", "services:write"])
+})
+
+test("an assistant that the person lets ask for changes asks for one, and it runs once after a passkey", async context => {
+  const zoe = await person("zoe"), key = device()
+  await zoe.add(key)
+  const notes = await connect(zoe, "zoe.example")
+  const chat = await assistant(zoe, "openid offline_access services:write")
+  assert.equal(await chat.consent(), "done")
+  const call = await chat.connect(), change = { service: notes.id, tool: "add_note", input: { title: "Milk" } }
+  const asks = async (client = call) => (await client()).filter((name: string) => name === "write_service" || name === "check_approval")
+  assert.deepEqual(await asks(), ["write_service", "check_approval"])
+
+  const { approval } = await call("write_service", change), page = `/api/services/approvals/${approval}`
+  assert.deepEqual([(await call("check_approval", { approval })).status, notes.online.calls], ["waiting", []])
+  context.mock.timers.enable({ apis: ["Date"], now: Date.now() + 6 * 60_000 })
+  assert.equal((await zoe.ask(page, { approve: true })).data.passkey, "check")
+  await zoe.use(key)
+  assert.equal((await zoe.ask(page, { approve: true })).status, "done")
+  await zoe.ask(page, { approve: true })
+  assert.equal((await call("check_approval", { approval })).status, "done")
+  assert.deepEqual(notes.online.calls, [{ tool: "add_note", input: change.input }])
+
+  chat.asked.set("scope", "openid offline_access")
+  assert.deepEqual(await asks(await chat.connect()), [], "an access that does not include changes")
+  chat.asked.set("prompt", "consent")
+  assert.equal(await chat.consent(), "done")
+  assert.deepEqual(await asks(), [], "the access from before keeps nothing that the person took away")
 })
 
 test("an assistant that asks for nothing in online services connects as before, until the person has one", async context => {
