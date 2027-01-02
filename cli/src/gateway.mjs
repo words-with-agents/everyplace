@@ -12,7 +12,7 @@ import { checkWriteGrant, gatewayGrants, isToolPath } from "./gateway-grants.mjs
 import { preparedSearch } from "./gateway-search.mjs"
 import { MAX_READS, MAX_SOURCE, prewarmWorker, runScript } from "./gateway-code.mjs"
 import { serveTools } from "./mcp-stdio.mjs"
-import { containsCredential, containsSecret } from "./redaction.mjs"
+import { containsCredential, containsSecret, namesCredential } from "./redaction.mjs"
 import { quotaRefusal, rejection, rejectionMessage, safeReason } from "./rejection.mjs"
 import { computerUseInstructions } from "./computer-use.mjs"
 import { servicesInstructions, serviceTools } from "./online-services.mjs"
@@ -99,14 +99,12 @@ function d1Document(target, input, document) {
   return { ...document, database }
 }
 
-const D1_SECRET_COLUMN = /\b(?:api[_-]?key|secret|token|password|passwd)\b/i
-
 function d1OutcomeContainsSecret(outcome) {
   if (!Array.isArray(outcome?.columns) || !Array.isArray(outcome.rows)) return false
   const indices = []
   for (let index = 0; index < outcome.columns.length; index++) {
     const column = outcome.columns[index]
-    if (typeof column === "string" && D1_SECRET_COLUMN.test(column)) indices.push(index)
+    if (typeof column === "string" && namesCredential(column)) indices.push(index)
   }
   if (!indices.length) return false
   return outcome.rows.some(row => Array.isArray(row) && indices.some(index => {
