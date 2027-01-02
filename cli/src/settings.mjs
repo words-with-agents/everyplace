@@ -34,7 +34,14 @@ export function settingsConflictPaths({ data, store, home, agentEnv = {} }) {
     locations("gemini", home, agentEnv).mcp.files[0],
     accounts,
   ]
-  const entries = lstatSync(accounts, { throwIfNoEntry: false })?.isDirectory() ? readdirSync(accounts, { withFileTypes: true }) : []
+  let entries
+  try {
+    if (!lstatSync(accounts, { throwIfNoEntry: false })?.isDirectory()) return paths
+    entries = readdirSync(accounts, { withFileTypes: true })
+  } catch {
+    // Keep watching the pool itself until its contents are readable again.
+    return paths
+  }
   for (const entry of entries) {
     if (entry.isDirectory()) paths.push(join(accounts, entry.name, "settings.json"))
   }

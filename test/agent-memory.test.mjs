@@ -159,7 +159,7 @@ test("a change in the confirmation takes effect before sync returns", async t =>
 test("installing the first skill disables memory in the newly created Claude home", async t => {
   const pc = computer(t, {})
   const skill = { id: "pdf", kind: "skill", name: "pdf", body: "Read PDFs", source: "", version: 1, updatedAt: 0 }
-  assert.equal(await pc.sync({ ...off, items: [skill] }), 0)
+  await assert.rejects(pc.sync([{ ...off, items: [skill] }, { agentMemory: "invalid" }]), /does not read/)
   assert.ok(existsSync(join(pc.home, ".claude/skills/pdf")))
   assert.equal(claude(readFileSync(join(pc.home, ".claude/settings.json"), "utf8")), false)
 })

@@ -563,6 +563,8 @@ export async function syncOnce({ config, where, since, applied, log, requireSkil
     return -1
   }
   const { revision, conflict, conflictPaths, settings, historyDays, modelReport, digest, quiet, applyMutated, settingsMutated } = result
+  // Installing skills can create the Claude home. Enforce memory before confirmation can fail.
+  if (res.items && res.agentMemory === false) await followMemory(where, config, false, log)
   if (quiet) return revision
   if (watchCache) {
     if (conflict && conflictPaths) {
@@ -596,8 +598,7 @@ export async function syncOnce({ config, where, since, applied, log, requireSkil
   checkSyncPairing(file, config)
   checkScope(confirmed)
   saveSessionPolicy(where, config, confirmed)
-  // Installing skills can create the Claude home after the first policy check.
-  if (confirmed.agentMemory !== res.agentMemory || (res.items && confirmed.agentMemory === false))
+  if (confirmed.agentMemory !== res.agentMemory)
     await followMemory(where, config, confirmed.agentMemory ?? true, log)
   saveMarkers(confirmed)
   where.lastModelReport = digest
