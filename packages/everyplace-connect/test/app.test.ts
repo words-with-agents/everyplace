@@ -970,7 +970,7 @@ for (const timing of ["during", "after"]) test(`a predecessor declines ${timing}
   assert.deepEqual((await store.find("ada", {}))[0]!.declined, ["one", "two"])
 })
 
-test("an aborted claim after a decline finishes the notice when the remaining listener leaves", async () => {
+for (const timing of ["before", "after"]) test(`an aborted last listener finishes a notice declined ${timing} selection`, async () => {
   const controller = new AbortController()
   const store = memoryStore()
   const app = createConnectApp({
@@ -978,6 +978,7 @@ test("an aborted claim after a decline finishes the notice when the remaining li
     store: {
       ...store,
       async update(owner, match, patch) {
+        if (timing === "after" && patch.takenBy === "two") await decline(match.ids![0]!)
         const updated = await store.update(owner, match, patch)
         if (patch.takenBy === "two" && updated.length) {
           await post(app, "bye", { id: "two" })
@@ -987,11 +988,14 @@ test("an aborted claim after a decline finishes the notice when the remaining li
       },
     },
   })
+  async function decline(id: string) {
+    assert.equal((await read(app, { id: "one" })).status, 200)
+    assert.equal((await ack(app, { id, status: "elsewhere", listener: "one" })).body.status, "sent")
+  }
   assert.equal((await read(app, { id: "two" })).status, 204)
   const notice = await app.add(decision())
   assert.ok(notice)
-  assert.equal((await read(app, { id: "one" })).status, 200)
-  assert.equal((await ack(app, { id: notice.id, status: "elsewhere", listener: "one" })).body.status, "sent")
+  if (timing === "before") await decline(notice.id)
   const request = new Request(`${ORIGIN}/api/agent/feed?id=two&after=0`, { signal: controller.signal })
   assert.equal((await app.feed(request)).status, 204)
   const [released] = await store.find("ada", {})

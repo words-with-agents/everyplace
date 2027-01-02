@@ -194,8 +194,8 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
         let patch: NoticePatch = first
         if (prior && prior.takenAt != null && prior.takenAt > RELEASED_FIRST) {
           patch = { takenAt: prior.takenAt, takenBy: prior.takenBy ?? null, claimId: prior.claimId ?? null, restoreAt: now, restorePrevious: prior.previousHolder }
-        } else if (prior?.declined.length) {
-          // A released decline still needs the last-listener check after rollback.
+        } else if (prior && notice.declined.length) {
+          // A decline between selection and claim can leave the claim ID null again.
           patch = { ...first, takenAt: null, restoreAt: now, restorePrevious: prior.previousHolder }
         }
         const key = JSON.stringify(patch)
