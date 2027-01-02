@@ -1,4 +1,4 @@
-import { readdirSync, realpathSync, watch } from "node:fs"
+import { readdirSync, realpathSync, statSync, watch } from "node:fs"
 import { open, readdir, readFile, stat } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
 import { createSource, listSourceSessions, readSourceSessionTail } from "@agntn/sessions"
@@ -21,6 +21,7 @@ const TAIL_CACHE_MAX = 48
 const OLD_SUMMARY_MAX = 256
 const FULL_SWEEP_MS = 5 * 60_000 // periodic full re-stat catches >7d sessions resumed in place
 const FS_CONCURRENCY = 16
+const STAT_BATCH = 256 // stats between two turns of the event loop
 const HEAD_CHUNK = 64 * 1024
 const SCAN_CHUNK = 64 * 1024
 const GUARD_BYTES = 64
@@ -40,6 +41,31 @@ function lineSource(tool) {
     lineSources.set(tool, source)
   }
   return source
+}
+
+// Keep the refresh for the whole lookup, including later batches of ids.
+function oncePerTool(toolFiles, tool, load) {
+  let pending = toolFiles?.get(tool)
+  if (!pending) {
+    pending = load()
+    toolFiles?.set(tool, pending)
+  }
+  return pending
+}
+
+/** Stats every path in order, undefined for an absent one. A sweep of thousands costs far less CPU this way than through the thread pool. */
+async function statAll(paths, skipped) {
+  const missing = absent(skipped)
+  const stats = []
+  for (const path of paths) {
+    try {
+      stats.push(statSync(path))
+    } catch (error) {
+      stats.push(missing(error))
+    }
+    if (stats.length % STAT_BATCH === 0) await new Promise(resolve => setImmediate(resolve))
+  }
+  return stats
 }
 
 /**
@@ -88,7 +114,7 @@ export function createClaudeFiles(projectsDirs, { fullSweepMs = FULL_SWEEP_MS, c
       }
     }
 
-    const dirStats = await mapConcurrent(projDirs, FS_CONCURRENCY, dir => stat(dir).catch(absent(skipped)))
+    const dirStats = await statAll(projDirs, skipped)
     const dirsToRead = []
     for (let i = 0; i < projDirs.length; i++) {
       const dir = projDirs[i]
@@ -150,10 +176,8 @@ export function createClaudeFiles(projectsDirs, { fullSweepMs = FULL_SWEEP_MS, c
         if (fullSweep || !info || info.mtime >= since) toStat.push([dir, cached.files, name, join(dir, name)])
       }
     }
-    const [fileStats, rootStats] = await Promise.all([
-      mapConcurrent(toStat, FS_CONCURRENCY, ([, , , path]) => stat(path).catch(absent(skipped))),
-      rootFiles.length ? mapConcurrent(rootFiles, FS_CONCURRENCY, path => stat(path).catch(absent(skipped))) : [],
-    ])
+    const fileStats = await statAll(toStat.map(([, , , path]) => path), skipped)
+    const rootStats = await statAll(rootFiles, skipped)
     for (let i = 0; i < toStat.length; i++) {
       const [dir, map, name, path] = toStat[i]
       const info = fileStats[i]
@@ -186,7 +210,7 @@ export function createClaudeFiles(projectsDirs, { fullSweepMs = FULL_SWEEP_MS, c
     return out.sort((a, b) => a.mtime - b.mtime)
   }
 
-  files.locate = async function locate(sessionId) {
+  files.locate = async function locate(sessionId, toolFiles) {
     if (!safeId(sessionId)) return undefined
     const check = async (path) => {
       const info = await stat(path).catch(absent())
@@ -206,7 +230,7 @@ export function createClaudeFiles(projectsDirs, { fullSweepMs = FULL_SWEEP_MS, c
       const found = await check(hit)
       if (found) return found
     }
-    await refreshDirs(Date.now())
+    await oncePerTool(toolFiles, "claude", () => refreshDirs(Date.now()))
     const after = byId.get(sessionId)
     return after ? check(after) : undefined
   }
@@ -303,7 +327,7 @@ export function createCodexFiles(sessionsDirs, { fullSweepMs = FULL_SWEEP_MS, cl
       }
       if (toCheck.length === 0) break
 
-      const stats = await mapConcurrent(toCheck, FS_CONCURRENCY, node => stat(node.dir).catch(absent(skipped)))
+      const stats = await statAll(toCheck.map(node => node.dir), skipped)
       const toRead = []
       const nextLevel = []
       for (let i = 0; i < toCheck.length; i++) {
@@ -416,7 +440,7 @@ export function createCodexFiles(sessionsDirs, { fullSweepMs = FULL_SWEEP_MS, cl
         }
       }
     }
-    const fileStats = await mapConcurrent(toStat, FS_CONCURRENCY, ([, , , path]) => stat(path).catch(absent(skipped)))
+    const fileStats = await statAll(toStat.map(([, , , path]) => path), skipped)
     for (let i = 0; i < toStat.length; i++) {
       const [, map, name, path, info] = toStat[i]
       const st = fileStats[i]
@@ -441,7 +465,7 @@ export function createCodexFiles(sessionsDirs, { fullSweepMs = FULL_SWEEP_MS, cl
     return out.sort((a, b) => a.mtime - b.mtime)
   }
 
-  files.locate = async function locate(sessionId) {
+  files.locate = async function locate(sessionId, toolFiles) {
     if (!safeId(sessionId)) return undefined
     const check = async (path) => {
       const info = await stat(path).catch(absent())
@@ -461,7 +485,7 @@ export function createCodexFiles(sessionsDirs, { fullSweepMs = FULL_SWEEP_MS, cl
       const found = await check(hit)
       if (found) return found
     }
-    await syncTree(Date.now(), undefined)
+    await oncePerTool(toolFiles, "codex", () => syncTree(Date.now()))
     const after = byId.get(sessionId)
     return after ? check(after) : undefined
   }
@@ -766,21 +790,24 @@ function summarySignature({ tool, file }) {
   return typeof file.size === "number" && typeof file.mtime === "number" ? `${file.size}:${file.mtime}` : null
 }
 
-async function readTail({ tool, source, path, native, file }, limit, counts, tailCache) {
+const versionFields = ["dev", "ino", "size", "mtimeNs", "ctimeNs"]
+const sameVersion = (info, other) => other && versionFields.every(key => info[key] === other[key])
+const transcriptVersion = path => stat(path, { bigint: true }).catch(() => undefined)
+
+async function readTail(found, limit, reads) {
+  const { tool, source, path, native } = found
   if (tool === "antigravity" && typeof source.tail === "function") {
     const read = await source.tail(path, limit)
     return read && { total: read.total, messages: read.messages.map(shapeMessage) }
   }
-  const version = () => stat(path, { bigint: true }).catch(() => undefined)
-  const info = await version()
+  const { tailCache, pending } = reads
+  const info = await transcriptVersion(path)
   if (!info) {
     tailCache.delete(path)
     return undefined
   }
-  const settled = settledStat(info)
-  const matches = other => other && ["dev", "ino", "size", "mtimeNs", "ctimeNs"].every(key => info[key] === other[key])
   const cachedTail = tailCache.get(path)
-  if (matches(cachedTail?.info)) {
+  if (sameVersion(info, cachedTail?.info)) {
     if (cachedTail.limit >= limit) {
       setLru(tailCache, path, cachedTail, TAIL_CACHE_MAX)
       return { total: cachedTail.total, messages: structuredClone(cachedTail.shapedMessages.slice(-limit)) }
@@ -789,6 +816,21 @@ async function readTail({ tool, source, path, native, file }, limit, counts, tai
     tailCache.delete(path)
   }
 
+  const key = JSON.stringify([tool, native, path, limit, ...versionFields.map(field => String(info[field]))])
+  const shared = pending.get(key)
+  if (shared) return structuredClone(await shared)
+  const read = readTranscript(found, limit, reads, info)
+  pending.set(key, read)
+  try {
+    return await read
+  } finally {
+    pending.delete(key)
+  }
+}
+
+async function readTranscript({ tool, source, path, native, file }, limit, { counts, tailCache }, info) {
+  const settled = settledStat(info)
+  const isCurrent = async () => sameVersion(info, await transcriptVersion(path))
   const finish = (total, rawMessages, unchanged) => {
     const shaped = rawMessages.map(shapeMessage)
     if (settled && unchanged) {
@@ -800,7 +842,7 @@ async function readTail({ tool, source, path, native, file }, limit, counts, tai
   const full = () => readSourceSessionTail(near(tool, file ?? { path, sessionId: native }), native, { limit })
   if ((tool !== "claude" && tool !== "codex") || !path.endsWith(".jsonl")) {
     const read = await full()
-    return read && finish(read.total, read.messages, matches(await version()))
+    return read && finish(read.total, read.messages, await isCurrent())
   }
 
   const parserSource = typeof source?.lines === "function" ? source : lineSource(tool)
@@ -808,9 +850,9 @@ async function readTail({ tool, source, path, native, file }, limit, counts, tai
   const mtime = Number(info.mtimeNs) / 1e6
   const cached = counts.get(path)
 
-  if (matches(cached?.info)) {
+  if (sameVersion(info, cached?.info)) {
     const tail = await readJsonlTail(tool, parserSource, path, { limit, endOffset: size, mtime })
-    if (matches(await version())) {
+    if (await isCurrent()) {
       setLru(counts, path, cached, 200)
       return finish(cached.total, tail.messages, true)
     }
@@ -846,7 +888,7 @@ async function readTail({ tool, source, path, native, file }, limit, counts, tai
         const messages = delta.messages.length >= limit
           ? delta.messages.slice(-limit)
           : (await readJsonlTail(tool, parserSource, path, { limit, endOffset: size, mtime })).messages
-        if (matches(await version())) {
+        if (await isCurrent()) {
           setLru(counts, path, {
             info,
             endOffset: delta.endOffset,
@@ -870,7 +912,7 @@ async function readTail({ tool, source, path, native, file }, limit, counts, tai
   try {
     fh = await open(path, "r")
     const scanned = await scanJsonlHandle(fh, parserSource, path, { start: 0, end: size, mtime, native, limit })
-    const unchanged = matches(await version())
+    const unchanged = await isCurrent()
     if (info.size > TAIL_CHUNK_START && unchanged) {
       setLru(counts, path, {
         info,
@@ -1136,8 +1178,7 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
   const cache = { sessions: [], byId: new Map(), paths: new Map(), checkedAt: 0 }
   const summaries = new Map()
   const oldSummaries = new Map()
-  const counts = new Map()
-  const tailCache = new Map()
+  const reads = { counts: new Map(), tailCache: new Map(), pending: new Map() }
   let recent = new Map()
   let stamp
   let running
@@ -1410,15 +1451,11 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
     let file = recent.get(id)
     if (!file) {
       if (typeof sources[tool].locate === "function") {
-        const hit = await sources[tool].locate(native)
+        const hit = await sources[tool].locate(native, toolFiles)
         if (hit && sessionFile(hit)) file = hit
       } else {
-        let filesPromise = toolFiles?.get(tool)
-        if (!filesPromise) {
-          filesPromise = sources[tool].files()
-          toolFiles?.set(tool, filesPromise)
-        }
-        file = (await filesPromise).find(item => item.sessionId === native && sessionFile(item))
+        const files = await oncePerTool(toolFiles, tool, () => sources[tool].files())
+        file = files.find(item => item.sessionId === native && sessionFile(item))
       }
     }
     return file && { source: resolveSource(tool, file), tool, native, path: file.path, file }
@@ -1428,7 +1465,7 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
     const span = startSpan(recorder, { parent: ctx?.trace, hop: "handler", name: "session.file.read" })
     const found = await locate(id)
     const cap = Math.min(Math.max(1, limit), 500)
-    const read = found && await readTail(found, cap, counts, tailCache)
+    const read = found && await readTail(found, cap, reads)
     span.end(read ? "ok" : "not_found")
     if (!read) throw new FleetlinkError("not_found", "There is no session with that id.")
     return { id, total: read.total, messages: read.messages }
@@ -1456,19 +1493,20 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
       }).catch(error => logger.warn({ link: { event: "session_read_failed", message: error.message } }))
       return w.chain
     }
-    const take = (read) => {
+    const take = (read, reset = read.restarted) => {
       w.position = read.position
-      const shaped = read.messages.map(shapeMessage)
-      if (read.restarted) {
-        w.recent = shaped.slice(-RECENT)
+      if (reset) {
+        w.recent = read.messages.slice(-RECENT).map(shapeMessage)
         events.append(topic, { type: "reset", messages: w.recent })
-        return
+        return w.recent
       }
+      const shaped = read.messages.map(shapeMessage)
       for (const message of shaped) {
         const [trace] = [...w.turns].map(turn => turn.see(message)).filter(Boolean)
         events.append(topic, { type: "message", message }, trace && { trace })
       }
       w.recent &&= [...w.recent, ...shaped].slice(-RECENT)
+      return shaped
     }
     /**
      * Reads the transcript from the top for a watcher that started at its end. The transcript can
@@ -1494,20 +1532,28 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
       // A transcript watched before is read from where that watcher stopped. One rewritten since then reads from the top.
       const last = positions.get(found.path)
       const kept = last && (following || last.recent) ? last : undefined
+      // A viewer can resume even at sequence zero, just after the first snapshot.
+      const replay = events.head(topic) > 0 || last?.recent !== undefined
       // A turn's first watcher starts at the end, unless the file changed since `since`: those messages are the turn's to see.
       const quiet = async () => following.since === undefined || (await stat(found.path)).mtimeMs < following.since
-      const end = !kept && following && await quiet()
+      const end = !kept && !replay && following && await quiet()
       const read = kept
         ? await found.source.resume(found.path, { position: kept.position })
         : end
           ? await found.source.resume(found.path, { from: "end" })
           : await readRecent(found.tool, found.source, found.path, RECENT)
-      w.fresh = read.messages.slice(-RECENT).map(shapeMessage)
-      w.position = read.position
-      w.recent = kept && !read.restarted ? kept.recent && [...kept.recent, ...w.fresh].slice(-RECENT) : end ? undefined : w.fresh
+      if (w.stopped) return false
+      // Resuming devices read the event log without asking for a snapshot.
+      if (replay) {
+        w.recent = kept?.recent
+        w.fresh = take(read, !kept || read.restarted).slice(-RECENT)
+      } else {
+        w.fresh = read.messages.slice(-RECENT).map(shapeMessage)
+        w.position = read.position
+        w.recent = end || (kept && !read.restarted) ? undefined : w.fresh
+      }
       remember(found.path, w)
       w.chain = Promise.resolve()
-      if (w.stopped) return false
       let debounce
       w.pull = () => queue(found.path, async () => take(await found.source.resume(found.path, { position: w.position })))
       w.hydrate = () => queue(found.path, () => whole(found.tool, found.source, found.path))

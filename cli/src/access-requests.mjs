@@ -10,6 +10,7 @@ const MAX_REQUESTS = 50
 const MAX_REASON = 500
 const MAX_PATH = 200
 const PATH = /^[a-z0-9_][a-z0-9_-]*(\.[a-z0-9_-]+)?$/i
+const isExecutor = path => typeof path === "string" && /^executor(\.|$)/i.test(path)
 const isPath = path => typeof path === "string" && path.length <= MAX_PATH && PATH.test(path)
 // After the terminal escapes are gone, every control, format, unassigned, private use or surrogate code
 // point, every separator but the plain space, and the letters and symbols drawn as a blank (Hangul fillers,
@@ -28,7 +29,7 @@ export function readRequests(file) {
     throw new Error("Cannot read the access requests.")
   }
   try {
-    return text.split("\n").filter(Boolean).map(line => JSON.parse(line))
+    return text.split("\n").filter(Boolean).map(line => JSON.parse(line)).filter(row => isPath(row?.path) && !isExecutor(row.path))
   } catch {
     throw new Error("The access requests file is malformed. Clear it with everyplace connections requests --clear.")
   }
@@ -39,7 +40,7 @@ export function readRequests(file) {
  * at most 50, each reason capped, rows without a valid path skipped. `hidden` counts the rest.
  */
 export function listedRequests(file) {
-  const rows = readRequests(file).filter(row => isPath(row?.path))
+  const rows = readRequests(file)
   const shown = rows.slice(0, MAX_REQUESTS).map(({ at, path, reason }) => ({
     at: cleanText(String(at)).slice(0, 40), path, ...typeof reason === "string" && { reason: cleanText(reason).slice(0, MAX_REASON) },
   }))
@@ -48,6 +49,7 @@ export function listedRequests(file) {
 
 /** Appends one request unless its path already waits, and returns the reply for the agent. Never touches grants. */
 export function recordRequest(file, { path, reason }) {
+  if (isExecutor(path)) return "Not recorded, because Executor tools cannot be granted. Ask the owner to add the app itself under Connections."
   if (!isPath(path) || (reason !== undefined && typeof reason !== "string")) return
   const cleaned = reason === undefined ? undefined : cleanText(reason)
   if ([path, reason ?? "", cleaned ?? ""].some(containsSecret)) return "Not recorded, because the request looked like it held a secret. Ask again without it."

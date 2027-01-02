@@ -16,7 +16,7 @@ export function openLocalStore(file, { wal = true, busyMs = 5000 } = {}) {
 
 /**
  * Runs optional synchronous beforeCheckpoint work after budget deletes, only on the claimed pass.
- * Deletes rows past each table's budget in batches, then truncates the WAL and refreshes statistics.
+ * The callback can return false when it made no changes. Budget deletes and oversized WALs still trigger truncation.
  * A budget is { table, column, before } (rows with column < before), { table, keep } (all but the newest `keep` rowids)
  * or { table, where } alone (rows that match); `where` also narrows the other two. It runs at most once per `every` ms per `name` in the file,
  * across processes, so calling it on every open costs one indexed read.
@@ -63,19 +63,24 @@ export function maintain(db, { name = "main", budgets = [], now = Date.now(), ev
       if (changes < batch) break
     }
   }
-  beforeCheckpoint?.()
-  db.exec("PRAGMA optimize")
+  const callbackChanged = beforeCheckpoint && beforeCheckpoint() !== false
+  let walFile
+  const oversized = () => walFile && (statSync(walFile, { throwIfNoEntry: false })?.size ?? 0) > WAL_LIMIT
+  let shouldCheckpoint = false
   if (db.prepare("PRAGMA journal_mode").get().journal_mode === "wal") {
-    let shouldCheckpoint = deleted > 0 || Boolean(beforeCheckpoint)
+    shouldCheckpoint = deleted > 0 || callbackChanged
     if (!shouldCheckpoint) {
       const file = typeof db.location === "function"
         ? db.location()
         : db.prepare("PRAGMA database_list").all().find(row => row.name === "main")?.file
-      const walSize = file ? statSync(`${file}-wal`, { throwIfNoEntry: false })?.size ?? 0 : 0
-      shouldCheckpoint = walSize > WAL_LIMIT
+      if (file) walFile = `${file}-wal`
+      shouldCheckpoint = oversized()
     }
-    if (shouldCheckpoint) db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
   }
+  // 0x10000 checks every table. Plain optimize skips those this connection has not queried, which for a short-lived CLI is most of them.
+  // Writing statistics can shrink an oversized WAL or push it over the limit, so check both sides.
+  db.exec("PRAGMA optimize=0x10002")
+  if (shouldCheckpoint || oversized()) db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
   return true
 }
 

@@ -18,6 +18,7 @@ const account = v.strictObject({
   provider: v.picklist(["codex", "claude", "anthropic", "antigravity"]),
   state: v.picklist(["ready", "paused", "signin", "unavailable", "untracked", "metered"]),
   checkedAt: count,
+  retriesAt: v.optional(count),
   session: v.nullable(limit),
   week: v.nullable(limit),
   models: v.pipe(v.array(v.strictObject({ name: label, ...limit.entries })), v.maxLength(16)),
@@ -35,61 +36,23 @@ export const TeleproxyReport = v.strictObject({
 })
 export const TeleproxySummary = v.strictObject({
   updatedAt: v.nullable(count),
-  accounts: v.pipe(v.array(v.omit(account, ["eligible"])), v.maxLength(100), v.check(rows => unique(rows))),
+  accounts: v.pipe(v.array(v.omit(account, ["eligible", "retriesAt"])), v.maxLength(100), v.check(rows => unique(rows))),
 })
 export const ResetBody = v.strictObject({ snapshot: TeleproxyReport.entries.snapshot, account: id })
-export type ProxyAccount = v.InferOutput<typeof account>
-export type ProxyReport = v.InferOutput<typeof TeleproxyReport>
-
-export function limitingQuota(a: ProxyAccount) {
-  if (a.provider === "antigravity") return a.models.toSorted((a, b) => a.left - b.left)[0] ?? null
-  if (!a.session) return a.week
-  if (!a.week) return a.session
-  if (a.session.left === 0 && a.week.left === 0)
-    return (a.session.renews ?? Infinity) > (a.week.renews ?? Infinity) ? a.session : a.week
-  return a.session.left <= a.week.left ? a.session : a.week
-}
-
-export function quotaStale(account: ProxyAccount, now: number) {
-  return now - account.checkedAt > (account.provider === "claude" ? 1_200_000 : 360_000)
-}
-
-export function measuredQuota(account: ProxyAccount, now: number) {
-  if (account.state !== "ready" || quotaStale(account, now)) return null
-  const current = (limit: NonNullable<ProxyAccount["session"]>) => limit.renews === null || limit.renews > now
-  if (account.provider === "antigravity") {
-    return account.models.filter(current).sort((x, y) => y.left - x.left || (x.renews ?? Infinity) - (y.renews ?? Infinity))[0] ?? null
-  }
-  const quota = limitingQuota(account)
-  return quota && current(quota) ? quota : null
-}
-
-export function hasQuota(account: ProxyAccount, now: number) {
-  if (account.state === "metered" || account.state === "untracked") return true
-  if (account.state !== "ready") return false
-  const quota = limitingQuota(account)
-  return !quota || quota.left > 0 || (quota.renews !== null && quota.renews <= now)
-}
-
-export function savedResets(
-  account: Pick<ProxyAccount, "credits" | "creditKind" | "creditExpiries">,
-  now: number,
-) {
-  if (account.credits == null) return null
-  const expiries = account.creditExpiries?.filter(time => time > now) ?? []
-  const expired = (account.creditExpiries?.length ?? 0) - expiries.length
-  const count = Math.max(0, account.credits - expired)
-  return { count, kind: count > 0 ? account.creditKind : undefined, expiries }
-}
-
-export function remainingTime(renews: number | null, now: number) {
-  if (renews === null) return "—"
-  const minutes = Math.ceil((renews - now) / 60000)
-  if (minutes <= 0) return "Due"
-  const hours = Math.floor(minutes / 60)
-  if (hours >= 24) return [Math.floor(hours / 24) + "d", hours % 24 ? hours % 24 + "h" : ""].join(" ").trim()
-  return [hours ? hours + "h" : "", minutes % 60 ? minutes % 60 + "m" : ""].join(" ").trim()
-}
+export {
+  fallbackReport,
+  hasQuota,
+  limitingQuota,
+  measuredQuota,
+  quotaStale,
+  remainingTime,
+  savedResets,
+  type ProxyAccount,
+  type ProxyBucket,
+  type ProxyLimit,
+  type ProxyModelLimit,
+  type ProxyReport,
+} from "./teleproxy-quota.ts"
 
 export const ProxyEndpoint = v.strictObject({
   hostname: v.pipe(v.string(), v.trim(), v.toLowerCase(), v.domain(), v.check(name => name.split(".").length >= 3)),
@@ -113,12 +76,6 @@ export const ClaudeFallback = v.union([
   v.pipe(v.array(ClaudeFallbackRule), v.minLength(1), v.maxLength(maxFallbackRules)),
 ])
 export type ClaudeFallback = v.InferOutput<typeof ClaudeFallback>
-
-export function fallbackReport(rule: ClaudeFallback | null) {
-  if (!rule) return "Removed the Claude fallback rules."
-  if (!Array.isArray(rule)) return `Saved the Fable fallback at ${rule.remainingPercent}% remaining.`
-  return `Saved ${rule.length} Claude fallback ${rule.length === 1 ? "rule" : "rules"} in priority order.`
-}
 
 export const ClaudeFallbackState = v.strictObject({
   machineId: v.pipe(v.string(), v.regex(/^mc_[a-z0-9]{1,40}$/), v.description("Computer ID from the primary’s latest fallback rule.")),

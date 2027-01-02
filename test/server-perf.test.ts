@@ -8,7 +8,7 @@ import * as v from "valibot"
 import { doctorReport } from "../shared/doctor.ts"
 import { readPreference, readPreferenceName } from "../shared/read-preference.ts"
 import { apikey, user } from "../server/databases/default/auth.ts"
-import { everyplaceItems, publicSkills, skillActivity } from "../server/databases/default/everyplace.ts"
+import { everyplaceItems, everyplaceMachines, publicSkills, skillActivity } from "../server/databases/default/everyplace.ts"
 import {
   batchQueries, bindDevice, createWorkspace, deviceSyncFromToken,
   getDoctorWorkspace, getItem, getWorkspace, getWorkspaceSummary, getWorkspaceWithInventory, listConnections,
@@ -27,11 +27,12 @@ import { actionsAccess } from "../server/utils/teleproxy-actions.ts"
 import { manageReader, teleproxySummaryResponse } from "../server/utils/teleproxy-reader.ts"
 import { HistoryQuery, workspaceHistoryPage } from "../server/utils/history.ts"
 import { claimDeliveries, claimDeliveriesFromToken, createWebhook, listWebhooks, receiveWebhook, reportDeliveryFromToken, waitingDeliveries } from "../server/utils/webhooks.ts"
-import { createTask, listTasks } from "../server/utils/tasks.ts"
+import { createTask, listTasks, listTasksResponse } from "../server/utils/tasks.ts"
 import { agentLibrary, setAgentAccess } from "../server/utils/agent-library.ts"
 import { agentMcp, type BuiltInSkill } from "../server/utils/agent-mcp.ts"
 import { operationUser } from "../server/utils/operation-user.ts"
 import { acceptConsoleLink, requestConsoleLink } from "../server/utils/console-link.ts"
+import type { AgentFiles } from "../server/utils/everyplace-schemas.ts"
 import { createOrganization, organizationDirectory, organizationRequest, workspaceIndex } from "../server/utils/organizations.ts"
 import { skillLibrary, skillLog, skillTokenRequest } from "../server/utils/skill-library.ts"
 import { organizationCliUser, readAgentRelease, readRelease, releaseForToken, releaseResponse, skillToken } from "../server/utils/skill-access.ts"
@@ -232,12 +233,13 @@ test("narrow workspace helpers match full getWorkspace output and cut redundant 
   assert.equal(queries.length, 1)
   await assert.rejects(listConnections(db, "stranger", ws.id), { status: 404 })
 
-  // getWorkspaceSummary matches getWorkspace without item bodies
+  // getWorkspaceSummary matches getWorkspace without item bodies, icons, model reports and agent files
   const full = await getWorkspace(db, "owner", ws.id)
   const summary = await getWorkspaceSummary(db, "owner", ws.id)
   assert.deepEqual(summary, {
     ...full,
     items: full.items.map(({ id, name, kind, version, updatedAt }) => ({ id, name, kind, version, updatedAt })),
+    machines: full.machines.map(({ icon: _icon, modelReport: _modelReport, agentFiles: _agentFiles, ...machine }) => machine),
   })
 
   // getDoctorWorkspace produces the exact same doctorReport as getWorkspace
@@ -254,6 +256,51 @@ test("narrow workspace helpers match full getWorkspace output and cut redundant 
   }))
   assert.equal(res.status, 200)
   assert.equal(queries.length, 2)
+})
+
+test("getWorkspaceSummary never reads or returns icons, model reports and agent files", async () => {
+  const { db: sqlite, queries, reset } = trackedDb()
+  const { d1Like: db, batchSizes } = trackedBatches(sqlite)
+  await db.insert(user).values({ id: "owner", name: "Owner", email: "owner@example.org", emailVerified: true })
+  const ws = await createWorkspace(db, "owner", "Personal")
+  const skill = await saveItem(db, "owner", ws.id, { kind: "skill", name: "notes", body: "---\nname: notes\ndescription: Take notes\n---\nBody" })
+  const ids: string[] = []
+  for (const [at, name] of ["Zeta", "Alpha", "Mid"].entries()) {
+    const { machineId } = await pairComputer(db, "owner", ws.id, name)
+    ids.push(machineId)
+    await db.update(everyplaceMachines).set({
+      createdAt: at + 1,
+      skillTargets: true,
+      icon: `data:image/png;base64,${"A".repeat(20_000)}`,
+      modelReport: { models: "x".repeat(4_000) } as never,
+      agentFiles: [{ agent: "claude", instructions: { text: "y".repeat(20_000) } }] as never,
+      doctor: { id: `dc_${at}`, requestedAt: at + 1, result: { completedAt: at + 2, changed: at } },
+    }).where(eq(everyplaceMachines.id, machineId))
+  }
+  await setSkillTarget(db, "owner", ws.id, ids[1]!, { itemId: skill.id, agent: "codex", enabled: false })
+  await saveJobs(db, ids[2]!, { epoch: true })
+  await setPrimary(db, "owner", ws.id, ids[0]!, null)
+
+  const full = await getWorkspace(db, "owner", ws.id)
+  assert.ok(full.machines.every(machine => machine.icon && machine.modelReport && machine.agentFiles))
+
+  reset()
+  batchSizes.length = 0
+  const summary = await getWorkspaceSummary(db, "owner", ws.id)
+  assert.deepEqual(batchSizes, [4])
+  assert.equal(queries.length, 4)
+  for (const sql of queries) assert.doesNotMatch(sql, /"(?:icon|agent_files|model_report)"/)
+
+  assert.deepEqual(summary.machines.map(machine => machine.id), ids)
+  for (const machine of summary.machines) {
+    for (const field of ["icon", "modelReport", "agentFiles"]) assert.equal(field in machine, false, field)
+  }
+  assert.deepEqual(summary, {
+    ...full,
+    items: full.items.map(({ id, name, kind, version, updatedAt }) => ({ id, name, kind, version, updatedAt })),
+    machines: full.machines.map(({ icon: _icon, modelReport: _modelReport, agentFiles: _agentFiles, ...machine }) => machine),
+  })
+  await assert.rejects(getWorkspaceSummary(db, "stranger", ws.id), { status: 404 })
 })
 
 test("operationUser uses index-only queries with zero SCAN user in EXPLAIN QUERY PLAN and 1 batch RPC", async () => {
@@ -367,7 +414,7 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
   assert.equal(queries[0]!.includes('"items"."body"'), false)
   assert.equal(queries[0]!.includes('"items"."files"'), false)
 
-  // organizationDirectory, organization list/members, and installOrganizationSkill (3 RTTs on happy path)
+  // organizationDirectory, organization list/members, and installOrganizationSkill (1 batch after the membership lookup)
   const auth = testAuth(d1Like).as("owner")
   await createOrganization(auth.api, "owner", "acme")
   await organizationRequest(d1Like, auth, "owner", ws.id, {
@@ -389,7 +436,7 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
   resetCounts()
   const installed = await organizationRequest(d1Like, auth, "owner", ws.id, { action: "install", slug: "acme", name: "team-skill" }, { email: "owner@example.org", emailVerified: true })
   assert.equal((installed as { ok: boolean }).ok, true)
-  assert.equal(queries.length, 4) // 1 membership lookup + 3 install queries (original+release, insert grant returning, insert item returning)
+  assert.equal(queries.length, 4) // 1 membership lookup + 1 batch of 3 install statements (grant, item, what is installed)
 
   // Hosted MCP create_skill and set_computer_icon reuse loaded workspaces + caller.user (2 queries total each!)
   const handler = defineHandler(agentMcp(d1Like, {
@@ -583,6 +630,7 @@ test("workspaceUsageResponse ETag 304 skips reading rows blobs and usage queries
   for (const [label, req] of [
     ["full", {}],
     ["snapshots", { format: "snapshots" as const }],
+    ["agents", { format: "agents" as const }],
     ["skills", { summary: "skills" as const, days: 30 as const }],
     ["models", { summary: "models" as const }],
     ["plugin", { summary: "plugin" as const, days: 30 as const, kind: "skill" as const, names: ["review"] }],
@@ -592,7 +640,7 @@ test("workspaceUsageResponse ETag 304 skips reading rows blobs and usage queries
     const res = await workspaceUsageResponse(d1Like, "owner", ws.id, req, null, now)
     assert.equal(res.status, 200, `${label} should return 200`)
     assert.equal(batchSizes.length, 1, `${label} cold read should take 1 D1 batch RPC`)
-    if (label === "full" || label === "snapshots") {
+    if (label === "full" || label === "snapshots" || label === "agents") {
       for (const q of logged) {
         const plan = explain(q.sql, q.params)
         assert.doesNotMatch(plan, /TEMP B-TREE/, `${label} query must not TEMP B-TREE sort rows: ${plan}`)
@@ -892,7 +940,7 @@ test("workspaceActions uses correlated per-machine top-K index seeks with exact 
     assert.equal(batchSizes.length, 1)
     const actionQuery = logged.find(q => q.sql.includes('"computer_actions"'))!
     const plan = explain(actionQuery.sql, actionQuery.params)
-    assert.match(plan, /CORRELATED LIST SUBQUERY/, `expected correlated top-K subquery: ${plan}`)
+    assert.match(plan, /CORRELATED SCALAR SUBQUERY/, `expected correlated top-K subquery: ${plan}`)
     assert.match(plan, /COVERING INDEX computer_actions_machine_at_id_idx/, `expected covering index seek: ${plan}`)
     assert.doesNotMatch(plan, /USE TEMP B-TREE FOR LAST TERM OF ORDER BY/, `covering index eliminates last-term sort: ${plan}`)
     assert.doesNotMatch(plan, /MULTI-INDEX OR/, `before cursor must use range upper bound: ${plan}`)
@@ -907,6 +955,139 @@ test("workspaceActions uses correlated per-machine top-K index seeks with exact 
   assert.deepEqual(rotated.actions.map(a => a.id), allExpected.filter(r => r.kind === "rotate").map(r => r.id))
   const onlyM2 = await workspaceActions(d1Like, "owner", ws.id, { machineId: m2.machineId, after: now - 35_000, limit: 100 }, now)
   assert.deepEqual(onlyM2.actions.map(a => a.id), allExpected.filter(r => r.machineId === m2.machineId && r.at > now - 35_000).map(r => r.id))
+})
+
+test("workspaceActions reads each action by rowid when the statistics date from a tiny table", async () => {
+  const logged: { sql: string; params: unknown[] }[] = []
+  const db = testDb({ logQuery(sql, params) { logged.push({ sql, params }) } })
+  const sqlite = sqliteClient(db)
+  const now = Date.parse("2026-12-20T12:00:00Z")
+  sqlite.exec("INSERT INTO workspaces (id, user_id, name, created_at) VALUES ('ws_p', 'owner', 'P', 1), ('ws_o', 'other', 'O', 1)")
+  const addMachine = sqlite.prepare("INSERT INTO machines (id, workspace_id, name, token_hash, last_seen, created_at) VALUES (?, ?, ?, ?, 1, 1)")
+  const addAction = sqlite.prepare("INSERT INTO computer_actions (machine_id, id, at, kind, actor, subject_kind, subject, outcome) VALUES (?, ?, ?, ?, 'recovery', 'thread', 's', 'ok')")
+  const saved: { machineId: string; id: string; at: number; kind: "revive" | "rotate" }[] = []
+  const fill = (machineId: string, from: number, to: number) => {
+    for (let i = from; i < to; i++) {
+      // Two computers share each time, so the order also depends on the id. Some actions are past the 30 days that are shown.
+      const action = { machineId, id: `${String(i).padStart(5, "0")}-${machineId}`, at: now - i * 1_500_000, kind: i % 3 ? "revive" as const : "rotate" as const }
+      addAction.run(action.machineId, action.id, action.at, action.kind)
+      saved.push(action)
+    }
+  }
+  for (const id of ["m1", "m2"]) {
+    addMachine.run(id, "ws_p", id, id)
+    fill(id, 0, 2)
+  }
+  sqlite.exec("ANALYZE")
+  for (const [id, workspace] of [["m3", "ws_p"], ["m4", "ws_p"], ["m5", "ws_o"]] as const) addMachine.run(id, workspace, id, id)
+  sqlite.exec("BEGIN")
+  for (const id of ["m1", "m2"]) fill(id, 2, 2000)
+  for (const id of ["m3", "m5"]) fill(id, 0, 2000)
+  sqlite.exec("COMMIT")
+  assert.equal(sqlite.prepare("SELECT stat FROM sqlite_stat1 WHERE idx = 'computer_actions_machine_at_id_idx'").get()?.stat, "4 2 1 1", "the statistics are stale")
+
+  const shown = saved.filter(action => action.machineId !== "m5" && action.at >= now - 30 * 86_400_000)
+    .sort((a, b) => b.at - a.at || (b.id > a.id ? 1 : -1))
+  const middle = shown[1000]!
+  const before = `${middle.at}.${middle.id}`
+  const older = (action: typeof middle) => action.at < middle.at || (action.at === middle.at && action.id < middle.id)
+  for (const [label, query, matches] of [
+    ["all", {}, () => true],
+    ["limit", { limit: 100 }, () => true],
+    ["before", { before }, older],
+    ["after", { after: now - 20_000_000 }, action => action.at > now - 20_000_000],
+    ["kind", { kind: "rotate" }, action => action.kind === "rotate"],
+    ["computer", { machineId: "m2" }, action => action.machineId === "m2"],
+    ["everything", { machineId: "m1", kind: "revive", after: now - 2_000_000_000, before, limit: 7 }, action =>
+      action.machineId === "m1" && action.kind === "revive" && action.at > now - 2_000_000_000 && older(action)],
+    ["computer without actions", { machineId: "m4" }, () => false],
+    ["computer of another profile", { machineId: "m5" }, () => false],
+    ["unknown computer", { machineId: "none" }, () => false],
+  ] as [string, NonNullable<Parameters<typeof workspaceActions>[3]>, (action: typeof middle) => boolean][]) {
+    logged.length = 0
+    const page = await workspaceActions(db, "owner", "ws_p", query, now)
+    const expected = shown.filter(matches), limit = query.limit ?? 50, last = expected[limit - 1]
+    assert.deepEqual(page.actions, expected.slice(0, limit).map(action => ({
+      ...action, actor: "recovery", subjectKind: "thread", subject: "s", cause: null, outcome: "ok", parentId: null, project: null,
+    })), label)
+    assert.equal(page.nextCursor, expected.length > limit ? `${last!.at}.${last!.id}` : null, label)
+
+    const { sql, params } = logged.find(entry => entry.sql.includes('"computer_actions"'))!
+    const plan = (sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params as (string | number)[]) as { detail: string }[]).map(row => row.detail)
+    assert.ok(plan.includes("SEARCH computer_actions USING INTEGER PRIMARY KEY (rowid=?)"), `${label}: ${plan.join(" | ")}`)
+    assert.ok(plan.some(step => step.startsWith("SEARCH a2 USING COVERING INDEX computer_actions_machine_at_id_idx (machine_id=?")
+      || (query.kind && step.startsWith("SEARCH a2 USING INDEX computer_actions_machine_at"))), `${label}: ${plan.join(" | ")}`)
+    assert.ok(!plan.some(step => /^SCAN (computer_actions|a2)/.test(step)), `${label}: ${plan.join(" | ")}`)
+  }
+})
+
+test("listTasks reads each run by rowid when the statistics date from a tiny table", async () => {
+  const logged: { sql: string; params: unknown[] }[] = []
+  const db = testDb({ logQuery(sql, params) { logged.push({ sql, params }) } })
+  const sqlite = sqliteClient(db)
+  const { d1Like } = trackedBatches(db)
+  const now = Date.parse("2026-12-20T12:00:00Z")
+  sqlite.exec("INSERT INTO workspaces (id, user_id, name, created_at) VALUES ('ws_p', 'owner', 'P', 1), ('ws_o', 'other', 'O', 1)")
+  const addTask = sqlite.prepare(`INSERT INTO webhooks (id, workspace_id, name, token_hash, prompt, provider, model, options, project, filters, max_per_hour, max_age_seconds, created_at, any_computer, schedule)
+    VALUES (?, ?, ?, ?, 'p', 'claude', 'm', '{}', 'p', '[]', 20, 3600, ?, 1, ?)`)
+  const addRun = sqlite.prepare("INSERT INTO webhook_deliveries (id, webhook_id, at, outcome, replay_key, state, runner, session_id, detail) VALUES (?, ?, ?, 'accepted', ?, 'started', 'claude', ?, 'd')")
+  const saved: { taskId: string; id: string; at: number; replayKey: string | null; row: number }[] = []
+  // "tied" has 5 runs at each time, so the 12 listed end in the middle of a tie. Ids run against the insertion order.
+  const fill = (taskId: string, from: number, to: number) => {
+    for (let i = from; i < to; i++) {
+      const at = now + (taskId === "tied" ? Math.floor(i / 5) : i) * 60_000
+      const run = { taskId, id: `${String(9999 - i)}-${taskId}`, at, replayKey: i % 2 ? `schedule:${at + i}` : null, row: saved.length }
+      addRun.run(run.id, taskId, at, run.replayKey, `s${i}`)
+      saved.push(run)
+    }
+  }
+  const schedule = JSON.stringify({ every: "day", at: "09:00", timezone: "UTC" })
+  for (const [i, [id, workspace]] of ([["tied", "ws_p"], ["spread", "ws_p"], ["empty", "ws_p"], ["foreign", "ws_o"]] as const).entries()) {
+    addTask.run(id, workspace, id, id, i, schedule)
+  }
+  for (const id of ["tied", "spread"]) fill(id, 0, 2)
+  sqlite.exec("ANALYZE")
+  sqlite.exec("BEGIN")
+  for (const id of ["tied", "spread"]) fill(id, 2, 1503)
+  fill("foreign", 0, 1503)
+  sqlite.exec("COMMIT")
+  const statistics = () => sqlite.prepare("SELECT stat FROM sqlite_stat1 WHERE idx = 'webhook_deliveries_webhook_at_idx'").get()?.stat
+  assert.equal(statistics(), "4 2 2", "the statistics are stale")
+
+  // The 12 newest, where a later row wins a tie. They are listed newest first, and tied runs in the order they were stored.
+  const expected = ["tied", "spread", "empty"].map(taskId => ({
+    id: taskId,
+    runs: saved.filter(run => run.taskId === taskId).sort((a, b) => b.at - a.at || b.row - a.row).slice(0, 12)
+      .sort((a, b) => b.at - a.at || a.row - b.row)
+      .map(run => ({ id: run.id, at: run.at, scheduledFor: run.replayKey ? Number(run.replayKey.slice(9)) : null })),
+  }))
+  assert.deepEqual(expected.map(task => task.runs.length), [12, 12, 0])
+  const short = ({ tasks }: Awaited<ReturnType<typeof listTasks>>) =>
+    tasks.map(task => ({ id: task.id, runs: task.runs.map(({ id, at, scheduledFor }) => ({ id, at, scheduledFor })) }))
+  // What these rows gave before the query changed. A new value makes every browser download its tasks again.
+  const etag = 'W/"19ec5bd1f6c61a78469b32428358247ecef13c2b2604a9fb1442f2d0b545de0a"'
+
+  for (const label of ["stale", "healthy"]) {
+    if (label === "healthy") {
+      sqlite.exec("ANALYZE")
+      assert.match(String(statistics()), /^4509 1503 /)
+    }
+    logged.length = 0
+    const list = await listTasks(d1Like, "owner", "ws_p")
+    assert.deepEqual(short(list), expected, label)
+    assert.deepEqual(await listTasksResponse(d1Like, "owner", "ws_p"), { status: 200, etag, body: list }, label)
+    assert.deepEqual(await listTasksResponse(d1Like, "owner", "ws_p", etag), { status: 304, etag }, label)
+    assert.deepEqual(await listTasksResponse(d1Like, "owner", "ws_p", 'W/"old"'), { status: 200, etag, body: list }, label)
+
+    const reads = logged.filter(entry => entry.sql.includes('"webhook_deliveries"'))
+    assert.equal(reads.length, 5, label)
+    for (const { sql, params } of reads) {
+      const plan = (sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params as (string | number)[]) as { detail: string }[]).map(row => row.detail)
+      assert.ok(plan.includes("SEARCH webhook_deliveries USING INTEGER PRIMARY KEY (rowid=?)"), `${label}: ${plan.join(" | ")}`)
+      assert.ok(plan.some(step => step.startsWith("SEARCH recent USING COVERING INDEX webhook_deliveries_webhook_at_idx (webhook_id=?")), `${label}: ${plan.join(" | ")}`)
+      assert.ok(!plan.some(step => /^SCAN (webhook_deliveries|recent)/.test(step)), `${label}: ${plan.join(" | ")}`)
+    }
+  }
 })
 
 test("ep_ tokens verify read-only in 1 D1 trip with 0 writes, index seeks, and metered fallback", async () => {
@@ -1269,6 +1450,68 @@ test("getDoctorWorkspace reads frontmatter-only skill bodies and bodyLength whil
   assert.deepEqual(longTitles, ["crlf-skill is long", "huge-frontmatter is long", "long-skill is long", "unclosed-frontmatter is long"])
   const missingDescTitles = report.findings.filter(f => f.title.endsWith(" has no description")).map(f => f.title).sort()
   assert.deepEqual(missingDescTitles, ["no-frontmatter has no description", "unclosed-frontmatter has no description"])
+})
+
+test("getDoctorWorkspace leaves shared agent file text in the database while matching full doctorReport", async () => {
+  const { db, queries, reset } = trackedDb()
+  const ws = await createWorkspace(db, "owner", "DoctorAgentFiles")
+  await saveItem(db, "owner", ws.id, { kind: "instruction", name: "style.md", body: "Be concise." })
+  const text = `shared-text "quoted" \\ \n é 日本 🧪 \0 ${"x".repeat(24_000)}`
+  const indexes = [{ project: "~/app", file: "MEMORY.md", text }, { file: "notes.md", text, truncated: true }]
+  const reports: Record<string, AgentFiles | null> = {
+    shared: [
+      { agent: "codex", instructions: { path: "~/.codex/AGENTS.md", exists: true, everyplace: true, bytes: 24_000, lines: 3, text, truncated: true } },
+      { agent: "claude", instructions: { path: "~/.claude/CLAUDE.md", exists: true, text }, memory: { path: "~/.claude/projects", inInstructions: true, folders: 2, files: 7, bytes: 48_000, indexes } },
+    ],
+    held: [
+      { agent: "codex", instructions: { path: "~/.codex/AGENTS.md", exists: true, held: "symlink", text } },
+      { agent: "claude", instructions: { path: "~/.claude/CLAUDE.md", exists: false, held: "removed" } },
+    ],
+    errors: [
+      { agent: "codex", error: "EACCES" },
+      { agent: "claude", error: "EACCES", memory: { path: "~/é 🧪 \"m\"", folders: 1, files: 2, bytes: 10, indexes } },
+    ],
+    unshared: [
+      { agent: "codex", instructions: { path: "~/.codex/AGENTS.md", exists: false } },
+      { agent: "claude", instructions: { path: "~/.claude/CLAUDE.md", exists: true, withheld: true }, memory: { path: "~/.claude/projects", folders: 0, files: 0, bytes: 0, indexes: [] } },
+      { agent: "gemini" },
+    ],
+    empty: [],
+    never: null,
+  }
+  for (const [name, agentFiles] of Object.entries(reports)) {
+    const { machineId } = await pairComputer(db, "owner", ws.id, name)
+    await db.update(everyplaceMachines).set({ agentFiles, revision: 1 }).where(eq(everyplaceMachines.id, machineId))
+  }
+
+  const full = await getWorkspace(db, "owner", ws.id)
+  reset()
+  const doc = await getDoctorWorkspace(db, "owner", ws.id)
+  const query = queries.find(statement => statement.includes("agent_files"))!
+  const read = JSON.stringify(sqliteClient(db).prepare(query).all(ws.id))
+  assert.ok(read.length < 8_000, `Doctor read ${read.length} bytes`)
+  assert.doesNotMatch(read, /shared-text|indexes/)
+
+  // Only the text and the indexes go: every other key stays, and a missing one stays missing.
+  for (const machine of doc.machines) {
+    const expected = structuredClone(reports[machine.name]!)
+    for (const entry of expected ?? []) {
+      delete entry.instructions?.text
+      delete entry.memory?.indexes
+    }
+    assert.deepEqual(machine.agentFiles, expected, machine.name)
+  }
+  const report = doctorReport(doc)
+  assert.deepEqual(report, doctorReport(full))
+  assert.deepEqual(Object.fromEntries(report.computers.map(computer => [computer.name, computer.agents.map(agent => [agent.id, agent.instructions, agent.memoryFiles])])), {
+    shared: [["codex", "managed", undefined], ["claude", "local", 7]],
+    held: [["codex", "symlink", undefined], ["claude", "removed", undefined]],
+    errors: [["codex", "unreadable", undefined], ["claude", undefined, 2]],
+    unshared: [["codex", "missing", undefined], ["claude", "local", 0], ["gemini", undefined, undefined]],
+    empty: [],
+    never: [],
+  })
+  assert.deepEqual(report.findings.filter(finding => finding.view === "instructions").map(finding => finding.title).sort(), ["Review instructions on errors", "Review instructions on held"])
 })
 
 test("30d usage skills/plugin summaries skip json_each and usageMetaQuery while 90d models stays on SQL", async () => {

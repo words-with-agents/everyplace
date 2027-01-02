@@ -12,6 +12,8 @@ import { isDeepStrictEqual } from "node:util"
 // @ts-expect-error plain JavaScript helper
 import * as harness from "./connection-setup-helper.mjs"
 // @ts-expect-error plain JavaScript package
+import { registrationKeys, setupCommand } from "../cli/src/connection-state.mjs"
+// @ts-expect-error plain JavaScript package
 import { containsSecret } from "../cli/src/redaction.mjs"
 
 const {
@@ -605,6 +607,28 @@ test("setup C4: search survives a broken config.toml and names no step for Execu
   await waiting.close()
 })
 
+test("setup C4: search offers no registration for an address another live server already answers", { timeout: 40_000 }, async t => {
+  const box = sandbox(t)
+  box.connections([
+    { name: "google_drive", url: DRIVE_URL }, { name: "drive_again", url: DRIVE_URL.replace("https://drivemcp", "HTTPS://DRIVEMCP") },
+    { name: "linear", url: LINEAR_URL }, { name: "notion", url: NOTION_URL }, { name: "google_gmail", url: GMAIL_URL },
+  ])
+  const live = ["carrier", "twin", "broken", "empty"]
+  for (const key of live) {
+    box.register(key, `https://${key}.example.com/mcp`)
+    box.signIn(key)
+  }
+  box.writeConfig(readFileSync(box.config, "utf8") + `\n[mcp_servers.notion]\nurl = "${NOTION_URL}"\nenabled = false\n`)
+  box.status({ carrier: { httpUrl: DRIVE_URL }, twin: { httpUrl: DRIVE_URL }, broken: { httpUrl: "not a url" }, empty: { httpUrl: null } })
+  const gw = box.gateway(live.flatMap(key => ["--allow", `${key}.search`]))
+  const setup = (await gw.search({})).filter((entry: any) => entry.setup)
+  assert.deepEqual(setup.map((entry: any) => [entry.path, entry.setup]), [
+    ["linear", { missing: "registration", command: "everyplace connections add linear" }],
+    ["google_gmail", { missing: "registration", command: "everyplace connections add google_gmail" }],
+  ])
+  await gw.close()
+})
+
 test("setup C4: search adds no setup entries without connections.json", { timeout: 30_000 }, async t => {
   const box = sandbox(t)
   box.register("google_calendar", CALENDAR_URL)
@@ -696,6 +720,78 @@ test("setup C6+C4: check names the next setup command", { timeout: 30_000 }, asy
   assert.equal(rows.find((row: any) => row.name === "google_gmail")?.next, "everyplace connections login google_gmail")
   assert.equal(rows.find((row: any) => row.name === "google_drive")?.next, "everyplace connections add google_drive")
   assert.equal(box.toolCalls().length, 0)
+})
+
+test("setup C6+C2: every connection the app suggests gets a setup command that works as printed", { timeout: 30_000 }, async t => {
+  const box = sandbox(t)
+  const catalog: { name: string }[] = JSON.parse(readFileSync(join(repo, "public/executor-catalog.json"), "utf8"))
+  // The names with other punctuation, such as "Bread & Butter", stay hidden and take --as.
+  const plain = catalog.filter(app => /^[\p{L}\p{N} ._-]+$/u.test(app.name))
+  assert.ok(plain.length > 1500)
+  assert.deepEqual(plain.filter(app => !setupCommand("registration", registrationKeys([app.name], new Set())(app.name))), [])
+  box.connections([{ name: "ViteHub Console", url: NOTION_URL }, { name: "Linear", url: LINEAR_URL }])
+  const next = async (name: string) =>
+    JSON.parse((await box.cli(["connections", "check", "--json"])).stdout).connections.find((row: any) => row.name === name)?.next
+  const command = await next("ViteHub Console")
+  assert.equal(command, "everyplace connections add vitehub_console")
+  succeeded(await box.cli(command.split(" ").slice(1)), command)
+  assert.equal(box.readToml().mcp_servers.vitehub_console.url, NOTION_URL)
+  assert.equal(await next("ViteHub Console"), "everyplace connections login vitehub_console")
+  const gw = box.gateway(["--allow", "vitehub_console.search"])
+  assert.deepEqual((await gw.search({})).map((entry: any) => entry.setup.command).sort(), [
+    "everyplace connections add linear", "everyplace connections login vitehub_console",
+  ])
+  await gw.close()
+  succeeded(await box.cli(["connections", "add", "Linear"]), "add with the name as saved")
+  assert.equal(box.readToml().mcp_servers.linear.url, LINEAR_URL)
+})
+
+test("setup C6+C2: a key registered by hand gets its next command, and an ambiguous name is refused", { timeout: 30_000 }, async t => {
+  const box = sandbox(t)
+  box.connections([{ name: "notion", url: NOTION_URL }, { name: "My Linear", url: LINEAR_URL }, { name: "my.linear", url: DRIVE_URL }])
+  box.register("Notion", NOTION_URL)
+  const { connections } = JSON.parse((await box.cli(["connections", "check", "--json"])).stdout)
+  assert.equal(connections.find((row: any) => row.name === "notion")?.next, "everyplace connections login Notion")
+  const result = await box.cli(["connections", "add", "my_linear"])
+  refused(result, "add with a name two connections share")
+  assert.match(result.stdout + result.stderr, /More than one saved connection matches my_linear/)
+  box.connections([{ name: "日本語", url: NOTION_URL }, { name: "Привет", url: LINEAR_URL }])
+  assert.match((await box.cli(["connections", "add", ""])).stderr, /No saved connection named/, "names without a short form match nothing")
+})
+
+test("setup C6+C2: a short name is suggested only when it is free here and no other saved name shares it", { timeout: 60_000 }, async t => {
+  const steps = async (box: any, saved: { name: string, url: string }[]) => {
+    box.connections(saved)
+    const { connections } = JSON.parse((await box.cli(["connections", "check", "--json"])).stdout)
+    const gw = box.gateway(["--allow", "other.search"])
+    const found = (await gw.search({})).map((entry: any) => entry.setup.command).sort()
+    await gw.close()
+    assert.deepEqual(connections.filter((row: any) => saved.some(({ name }) => name === row.name)).flatMap((row: any) => row.next ?? []).sort(), found, "check and search agree")
+    return found
+  }
+  const taken = sandbox(t)
+  taken.register("slack", LINEAR_URL)
+  assert.deepEqual(await steps(taken, [{ name: "Slack", url: NOTION_URL }]), [])
+
+  const shared = sandbox(t)
+  const names = [{ name: "My Linear", url: LINEAR_URL }, { name: "my.linear", url: DRIVE_URL }]
+  assert.deepEqual(await steps(shared, [names[0]!, { name: "my_linear", url: DRIVE_URL }]), [])
+  assert.deepEqual(await steps(shared, names), [])
+  succeeded(await shared.cli(["connections", "add", "My Linear"]), "add with the full name")
+  assert.deepEqual(await steps(shared, names), ["everyplace connections login my_linear"])
+})
+
+test("setup C6+C2: search suggests no short name that an Executor connection shares, in either order", { timeout: 60_000 }, async t => {
+  const box = sandbox(t)
+  for (const name of ["my.linear", "my_linear"]) {
+    const rows = [{ name, url: "https://mcp.executor.sh/mcp" }, { name: "My Linear", url: LINEAR_URL }]
+    for (const saved of [rows, rows.toReversed()]) {
+      box.connections(saved)
+      const gw = box.gateway(["--allow", "other.search"])
+      assert.deepEqual(await gw.search({}), [], saved.map(row => row.name).join(", "))
+      await gw.close()
+    }
+  }
 })
 
 // ---------------------------------------------------------------------------------------------

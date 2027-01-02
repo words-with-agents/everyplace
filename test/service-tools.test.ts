@@ -276,6 +276,60 @@ test("a person is not asked to review a change without a field that the service 
   assert.deepEqual(notes.calls, [])
 })
 
+test("asking for a change opens one session with the service", async () => {
+  const notes = goOnline("notes.example")
+  const { ana } = await people()
+  const service = await ana.connect("notes.example")
+  const online = globalThis.fetch
+  const ask = async (tool: string, input: object = {}) => {
+    const methods: string[] = []
+    globalThis.fetch = async (...request) => {
+      const { method } = await new Request(...request).json().catch(() => ({}))
+      methods.push(method)
+      return online(...request)
+    }
+    try {
+      return { ...await ana.assistant("write_service", { service, tool, input }), methods }
+    } finally {
+      globalThis.fetch = online
+    }
+  }
+  const session = ["initialize", "notifications/initialized", "tools/list"]
+  const asked = await ask("add_note", { title: "Milk" })
+  assert.ok(asked.approval)
+  assert.deepEqual(asked.methods, session)
+
+  // Changed since the person saw it, and never seen: the fields are checked before the person is sent to look at it.
+  notes.tools[1]!.inputSchema = { type: "object", required: ["title"] }
+  notes.tools.push({ ...notes.tools[1], name: "new_note" })
+  for (const tool of ["add_note", "new_note"]) {
+    const incomplete = await ask(tool)
+    assert.match(incomplete.error, /needs title/, tool)
+    assert.deepEqual(incomplete.methods, session, tool)
+    const complete = await ask(tool, { title: "Milk" })
+    assert.deepEqual([complete.url, complete.approval], [`${origin}/services?service=${service}&tool=${tool}`, undefined])
+    assert.deepEqual(complete.methods, session, tool)
+  }
+  assert.deepEqual(notes.calls, [])
+})
+
+test("asking for a change does not open the requests that already wait", async () => {
+  const { db, ana, service } = await waiting()
+  const ask = (title: string) => ana.assistant("write_service", { service, tool: "add_note", input: { title } })
+  for (let i = 0; i < 5; i++) await ask(`Note ${i}`)
+  // Opening one of these fails.
+  await db.run(sql`UPDATE vitehub_owned_connection_approvals SET input = 'unreadable'`)
+  const asked = await Promise.all(["Bread", "Eggs"].map(async title => ({ title, ...await ask(title) })))
+
+  const kept = await db.all<{ id: string; status: string }>(sql`SELECT id, status FROM vitehub_owned_connection_approvals ORDER BY sequence`)
+  assert.deepEqual(kept.map(({ status }) => status), Array.from({ length: 8 }, () => "pending"))
+  assert.deepEqual(kept.slice(6).map(({ id }) => id).sort(), asked.map(({ approval }) => approval).sort())
+  for (const { title, approval, url } of asked) {
+    assert.equal(url, `${origin}/services?approval=${approval}`)
+    assert.deepEqual((await ana.browser(`/api/services/approvals/${approval}`)).input, { title })
+  }
+})
+
 test("the person can say no", async () => {
   const { ana, notes, path, approve, status } = await waiting()
   assert.equal((await ana.browser(path, "POST", { approve: false })).status, "denied")

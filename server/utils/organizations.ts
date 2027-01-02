@@ -1,6 +1,6 @@
 import { organizationSkills } from "./skill-library.ts"
 import { installOrganizationSkill, updateOrganizationSkills } from "./organization-install.ts"
-import { and, asc, desc, eq, exists, gt, inArray, sql, type SQL } from "drizzle-orm"
+import { and, asc, desc, eq, exists, gt, sql, type SQL } from "drizzle-orm"
 import { HTTPError } from "h3"
 import type { OrganizationAction, OrganizationRole } from "../../shared/organizations.ts"
 import { apikey, invitation, member, organization, user } from "../databases/default/auth.ts"
@@ -277,7 +277,9 @@ export async function organizationRequest(
       case "agent-token": {
         if (!canManage) throw forbidden()
         const selected = await db.select({ id: items.id }).from(items)
-          .where(and(eq(items.workspaceId, orgId), eq(items.kind, "skill"), inArray(items.id, input.itemIds)))
+          .where(and(eq(items.workspaceId, orgId), eq(items.kind, "skill"),
+            // D1 takes at most 100 bound values, so the ids travel as one.
+            sql`${items.id} IN (SELECT value FROM json_each(${JSON.stringify(input.itemIds)}))`))
         if (selected.length !== input.itemIds.length) throw unavailable()
         const { id, key } = await organizationCall(auth.api.createApiKey({
           body: { configId: "agent", organizationId: orgId, userId, name: input.name, metadata: { itemIds: input.itemIds } },

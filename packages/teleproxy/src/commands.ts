@@ -6,6 +6,7 @@ import { claudeCommand } from "./claude.ts"
 import { recoverClaude } from "./claude-rotation.ts"
 import { setSubscriptionEnd, validSubscriptionEnd } from "./subscriptions.ts"
 import { client } from "./control.ts"
+import { lines } from "./lines.ts"
 
 function savedName(path: string) {
   try {
@@ -47,8 +48,7 @@ export async function poolCommand(args: string[], env: NodeJS.ProcessEnv) {
   if (action === "claude" || provider === "claude") return claudeCommand(args, dir, env)
   privateDirectory(dir)
   if ((action === "recover-codex" || action === "recover-claude") && args.length === 1) {
-    const lines = createInterface({ input: process.stdin })
-    for await (const line of lines) {
+    for await (const line of lines(process.stdin)) {
       const input = JSON.parse(line)
       console.log(action === "recover-codex" ? await client(dir, "/recover-codex", input)
         : JSON.stringify({ ready: await recoverClaude(input, async selection => JSON.parse(await client(dir, "/claude", selection))) }))

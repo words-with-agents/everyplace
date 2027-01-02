@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { refDebounced } from "@vueuse/core"
 import { searchCatalog, type CatalogApp } from "~/utils/connection-catalog"
 import { groupApps } from "~/utils/app-groups"
 import AppPill from "./AppPill.vue"
@@ -9,6 +10,9 @@ const dialog = useTemplateRef("dialog")
 const results = useTemplateRef("results")
 const isOpen = ref(false)
 const search = ref("")
+// Each logo sheet weighs about 80 KB, and every keystroke matches apps from other sheets.
+const settledSearch = refDebounced(search, 150)
+const typing = computed(() => !!search.value && search.value !== settledSearch.value)
 const category = ref("All")
 const groups = computed(() => isOpen.value ? groupApps(props.apps) : new Map<string, CatalogApp[]>())
 const categories = computed(() => isOpen.value ? [...groups.value.keys(), "Custom"] : [])
@@ -87,7 +91,7 @@ function custom() {
           <UiButton v-if="failed" label="Retry loading apps" @click="emit('retry')" />
           <div ref="results" class="min-h-0 flex-1 overflow-y-auto" :class="more && 'mask-b-from-90%'" @scroll="measure">
             <div class="grid grid-cols-2 gap-2 p-1 md:grid-cols-3">
-              <AppPill v-for="app in matches.slice(0, limit)" :key="app.id" :app="app" :selected="draftIds.has(app.id)" @click="choose(app)" />
+              <AppPill v-for="app in matches.slice(0, limit)" :key="app.id" :app="app" :selected="draftIds.has(app.id)" :wait-logo="typing" @click="choose(app)" />
             </div>
             <p v-if="!loading && !failed && !matches.length" class="text-sm text-muted">No matching apps.</p>
           </div>

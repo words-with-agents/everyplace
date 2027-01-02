@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import fs, { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { delimiter, join } from "node:path"
 import { test } from "node:test"
@@ -34,6 +35,42 @@ test("binding fields must be explicit and bindings cannot share a name or Codex 
   for (const duplicate of [{ ...binding, connection: "other" }, { ...binding, profile: "/profiles/other" }]) {
     assert.ok(verifyConnections([binding, duplicate]).every(result => !result.ok && result.kind === "ambiguous"))
   }
+})
+
+test("one check reads each Codex home once and the next check reads it again", t => {
+  const dir = mkdtempSync(join(tmpdir(), "stripe-homes-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const home = (name: string, config?: string) => {
+    mkdirSync(join(dir, name))
+    if (config !== undefined) writeFileSync(join(dir, name, "config.toml"), config)
+    return join(dir, name)
+  }
+  const good = '[mcp_servers.a]\nurl = "https://mcp.stripe.com"\n[mcp_servers.b]\nurl = "https://wrong.example"\n'
+  const homes = [home("one", good), home("two", '[mcp_servers.a]\nurl = "https://mcp.stripe.com"\nhttp_headers = {}\n'), home("broken", "not toml ="), home("missing"), home("empty", "")]
+  const list = homes.flatMap(profile => ["a", "b", "c"].map(registration => ({ ...binding, connection: `${profile} ${registration}`, profile, registration })))
+  let reads = 0
+  const read = fs.readFileSync
+  t.mock.method(fs, "readFileSync", (...args: Parameters<typeof read>) => {
+    reads++
+    return read(...args)
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+  })
+  const alone = list.map(entry => verifyIdentity(entry))
+  assert.equal(reads, 15)
+  reads = 0
+  const together = verifyConnections(list)
+  assert.equal(reads, 5)
+  assert.deepEqual(together, alone)
+  assert.deepEqual(together.map(result => result.kind), [
+    "missing-evidence", "mismatch", "missing-evidence", "ambiguous", ...Array.from({ length: 11 }, () => "missing-evidence"),
+  ])
+
+  writeFileSync(join(homes[0]!, "config.toml"), good.replace("wrong.example", "mcp.stripe.com"))
+  assert.equal(verifyConnections(list)[1]!.kind, "missing-evidence")
 })
 
 test("CLI reads only the selected Codex home config, never launches Codex, and keeps raw TOML private", t => {

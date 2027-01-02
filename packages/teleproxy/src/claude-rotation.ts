@@ -1,4 +1,4 @@
-import fs, { lstatSync, readFileSync, statSync } from "node:fs"
+import { lstatSync, readFileSync, statSync, type Stats } from "node:fs"
 import fsp from "node:fs/promises"
 import { join } from "node:path"
 import { maintain, openLocalStore } from "@everyplace/ai-recovery/local-store"
@@ -321,38 +321,10 @@ async function readdirWithTypesSafe(path: string) {
   }
 }
 
-function readdirSyncSafe(path: string) {
-  try { return fs.readdirSync(path) } catch (error) {
-    if (isMissingError(error)) return undefined
-    throw error
-  }
-}
-
-function readdirSyncWithTypesSafe(path: string) {
-  try { return fs.readdirSync(path, { withFileTypes: true }) } catch (error) {
-    if (isMissingError(error)) return undefined
-    throw error
-  }
-}
-
 async function resolveProjectsRootAsync(home: string) {
   const root = join(home, "projects")
   try {
     return await fsp.realpath(root)
-  } catch (error) {
-    if (isMissingError(error)) {
-      detachHome(home)
-      deleteRootIndex(root)
-      return undefined
-    }
-    return root
-  }
-}
-
-function resolveProjectsRootSync(home: string) {
-  const root = join(home, "projects")
-  try {
-    return fs.realpathSync(root)
   } catch (error) {
     if (isMissingError(error)) {
       detachHome(home)
@@ -451,45 +423,6 @@ function refreshTranscriptIndexAsync(realRoot: string, homes: string[]): Promise
   return nextPromise
 }
 
-function scanTranscriptRootSync(realRoot: string, homes: string[]): HomeTranscriptIndex | undefined {
-  const rootStat = fs.statSync(realRoot, { throwIfNoEntry: false })
-  if (!rootStat?.isDirectory()) {
-    for (const home of homes) detachHome(home)
-    deleteRootIndex(realRoot)
-    return undefined
-  }
-  let index = transcriptIndex.get(realRoot)
-  if (!index || !isFreshMs(rootStat, index)) {
-    const scannedAt = Date.now()
-    const dirents = readdirSyncWithTypesSafe(realRoot)
-    if (!dirents) {
-      for (const home of homes) detachHome(home)
-      deleteRootIndex(realRoot)
-      return undefined
-    }
-    index = syncRootIndex(realRoot, rootStat, dirents.filter(d => d.isDirectory()).map(d => d.name), scannedAt)
-  }
-  for (const home of homes) attachHome(home, realRoot, index)
-
-  for (const [name, folder] of Array.from(index.folders.entries())) {
-    const stat = fs.lstatSync(folder.path, { throwIfNoEntry: false })
-    if (!stat?.isDirectory()) {
-      removeFolderIndex(index, name, folder)
-      continue
-    }
-    if (!isFreshMs(stat, folder)) {
-      const scannedAt = Date.now()
-      const files = readdirSyncSafe(folder.path)
-      if (!files) {
-        removeFolderIndex(index, name, folder)
-        continue
-      }
-      updateFolderIndex(index, name, folder, stat, scannedAt, files)
-    }
-  }
-  return index
-}
-
 function uniqueRelMatch(index: HomeTranscriptIndex | undefined, key: string) {
   const hit = index?.byKey.get(key)
   return typeof hit === "string" ? hit : undefined
@@ -519,7 +452,7 @@ async function probeTranscriptRootAsync(realRoot: string, sessionId: string): Pr
   const folders = dirents.filter(d => d.isDirectory()).map(d => d.name)
   if (!folders.length) return undefined
   const filename = `${sessionId}.jsonl`
-  let match: { rel: string, stat: fs.Stats } | undefined
+  let match: { rel: string, stat: Stats } | undefined
   let duplicate = false
   const workerCount = Math.min(FOLDER_SCAN_CONCURRENCY, folders.length)
   let cursor = 0
@@ -547,24 +480,6 @@ async function probeTranscriptRootAsync(realRoot: string, sessionId: string): Pr
   return !duplicate && match && validTranscriptStat(match.stat) ? match.rel : undefined
 }
 
-function probeTranscriptRootSync(realRoot: string, sessionId: string): string | undefined {
-  const rootStat = fs.statSync(realRoot, { throwIfNoEntry: false })
-  if (!rootStat?.isDirectory()) return undefined
-  const dirents = readdirSyncWithTypesSafe(realRoot)
-  if (!dirents) return undefined
-  const filename = `${sessionId}.jsonl`
-  let match: { rel: string, stat: fs.Stats } | undefined
-  for (const dirent of dirents) {
-    if (!dirent.isDirectory()) continue
-    const rel = join(dirent.name, filename)
-    const stat = fs.lstatSync(join(realRoot, rel), { throwIfNoEntry: false })
-    if (!stat) continue
-    if (match) return undefined
-    match = { rel, stat }
-  }
-  return match && validTranscriptStat(match.stat) ? match.rel : undefined
-}
-
 async function transcriptPathAsync(home: string, key: string, sessionId?: string) {
   // Accounts that share transcripts reach them through a link.
   const root = join(home, "projects")
@@ -579,21 +494,6 @@ async function transcriptPathAsync(home: string, key: string, sessionId?: string
   if (!rel) return undefined
   const full = join(root, rel)
   return validTranscriptStat(await lstatOnlySafe(full)) ? full : undefined
-}
-
-function transcriptPathSync(home: string, key: string, sessionId?: string) {
-  const root = join(home, "projects")
-  const realRoot = resolveProjectsRootSync(home)
-  if (!realRoot) return undefined
-  const direct = directSessionId(sessionId, key)
-  if (direct) {
-    const rel = probeTranscriptRootSync(realRoot, direct)
-    return rel ? join(root, rel) : undefined
-  }
-  const rel = uniqueRelMatch(scanTranscriptRootSync(realRoot, [home]), key)
-  if (!rel) return undefined
-  const full = join(root, rel)
-  return validTranscriptStat(fs.lstatSync(full, { throwIfNoEntry: false })) ? full : undefined
 }
 
 async function findTranscriptHoldersAsync(profiles: ClaudeProfile[], key: string, sessionId?: string) {
@@ -613,26 +513,6 @@ async function findTranscriptHoldersAsync(profiles: ClaudeProfile[], key: string
     if (!validTranscriptStat(await lstatOnlySafe(join(realRoot, rel)))) return
     for (const idx of group.indices) matched[idx] = true
   }))
-  return profiles.filter((_, i) => matched[i])
-}
-
-function findTranscriptHoldersSync(profiles: ClaudeProfile[], key: string, sessionId?: string) {
-  const direct = directSessionId(sessionId, key)
-  const roots = profiles.map(p => resolveProjectsRootSync(p.home))
-  const byRealRoot = groupProfilesByRealRoot(profiles, roots)
-  const matched = Array.from({ length: profiles.length }, () => false)
-  for (const [realRoot, group] of byRealRoot) {
-    if (direct) {
-      const rel = probeTranscriptRootSync(realRoot, direct)
-      if (!rel) continue
-      for (const idx of group.indices) matched[idx] = true
-      continue
-    }
-    const rel = uniqueRelMatch(scanTranscriptRootSync(realRoot, group.homes), key)
-    if (!rel) continue
-    if (!validTranscriptStat(fs.lstatSync(join(realRoot, rel), { throwIfNoEntry: false }))) continue
-    for (const idx of group.indices) matched[idx] = true
-  }
   return profiles.filter((_, i) => matched[i])
 }
 
@@ -664,21 +544,25 @@ function createStore(dir: string): RotationStore {
     maintain(db, { name: "rotation", budgets: rotationBudgets(now) })
     const ino = lstatSync(path).ino
     const bind = db.prepare("INSERT OR IGNORE INTO owners VALUES (?, ?)")
-    const limit = db.prepare(`INSERT INTO cooldowns (profile, cooldown, known, rate_limit_type) VALUES (?, ?, ?, ?)
-      ON CONFLICT(profile) DO UPDATE SET cooldown = excluded.cooldown, known = excluded.known, rate_limit_type = excluded.rate_limit_type
-      WHERE excluded.known OR NOT cooldowns.known OR cooldowns.cooldown <= ?`)
-    const limitModel = db.prepare(`INSERT INTO model_cooldowns VALUES (?, ?, ?, ?)
-      ON CONFLICT(profile, model) DO UPDATE SET cooldown = excluded.cooldown, known = excluded.known
-      WHERE excluded.known OR NOT model_cooldowns.known OR model_cooldowns.cooldown <= ?`)
-    const clearKnownCooldown = db.prepare(`DELETE FROM cooldowns WHERE profile = ? AND known = 1
+    // Give each rejection a new identity even when the provider repeats the same reset.
+    const limit = db.prepare(`INSERT INTO cooldowns (rowid, profile, cooldown, known, rate_limit_type) VALUES (random(), ?, ?, ?, ?)
+      ON CONFLICT(profile) DO UPDATE SET rowid = excluded.rowid,
+        cooldown = CASE WHEN NOT excluded.known AND cooldowns.known AND cooldowns.cooldown > ? THEN cooldowns.cooldown ELSE excluded.cooldown END,
+        known = CASE WHEN NOT excluded.known AND cooldowns.known AND cooldowns.cooldown > ? THEN cooldowns.known ELSE excluded.known END,
+        rate_limit_type = CASE WHEN NOT excluded.known AND cooldowns.known AND cooldowns.cooldown > ? THEN cooldowns.rate_limit_type ELSE excluded.rate_limit_type END`)
+    const limitModel = db.prepare(`INSERT INTO model_cooldowns (rowid, profile, model, cooldown, known) VALUES (random(), ?, ?, ?, ?)
+      ON CONFLICT(profile, model) DO UPDATE SET rowid = excluded.rowid,
+        cooldown = CASE WHEN NOT excluded.known AND model_cooldowns.known AND model_cooldowns.cooldown > ? THEN model_cooldowns.cooldown ELSE excluded.cooldown END,
+        known = CASE WHEN NOT excluded.known AND model_cooldowns.known AND model_cooldowns.cooldown > ? THEN model_cooldowns.known ELSE excluded.known END`)
+    const clearKnownCooldown = db.prepare(`DELETE FROM cooldowns WHERE profile = ? AND rowid = ? AND known = 1
       AND (rate_limit_type IS NULL OR rate_limit_type IN (?, ?))`)
-    const clearKnownModelCooldown = db.prepare("DELETE FROM model_cooldowns WHERE profile = ? AND model = ? AND known = 1")
+    const clearKnownModelCooldown = db.prepare("DELETE FROM model_cooldowns WHERE profile = ? AND model = ? AND rowid = ? AND known = 1")
     const remember = db.prepare("INSERT OR REPLACE INTO continuations VALUES (?, ?)")
     const continuation = db.prepare("SELECT session FROM continuations WHERE directory = ?")
     const owner = db.prepare("SELECT profile FROM owners WHERE key = ?")
     const handoff = db.prepare("SELECT profile FROM handoffs WHERE session = ?")
-    const states = db.prepare(`SELECT profile, turn, cooldown FROM selections LEFT JOIN cooldowns USING (profile)
-      UNION ALL SELECT profile, NULL, cooldown FROM cooldowns WHERE profile NOT IN (SELECT profile FROM selections)`)
+    const states = db.prepare(`SELECT value AS profile, turn, cooldown FROM json_each(?)
+      LEFT JOIN selections ON selections.profile = value LEFT JOIN cooldowns ON cooldowns.profile = value`)
     const recordHandoff = db.prepare("INSERT OR REPLACE INTO handoffs VALUES (?, ?)")
     const recordSelection = db.prepare("INSERT OR REPLACE INTO selections (profile, turn) SELECT ?, MAX(?, COALESCE(MAX(turn), 0) + 1) FROM selections")
     const idleStmt = db.prepare(`SELECT 1 FROM selections WHERE profile = ? AND turn >= ?
@@ -783,9 +667,11 @@ export function claudeIdle(dir: string, registration: string, since: number) {
   return !store.idleStmt.get(registration, since, registration, Date.now())
 }
 
+type ClaudeCooldowns = { retriesAt?: number, modelCooldowns?: Record<string, number> }
+
 // Active account and model cooldowns by registration, for status reports. Never creates the store.
 export function claudeCooldowns(dir: string, now = Date.now()) {
-  const active = new Map<string, { retriesAt?: number, modelCooldowns?: Record<string, number> }>()
+  const active = new Map<string, ClaudeCooldowns>()
   if (!lstatSync(join(dir, "claude-rotation.db"), { throwIfNoEntry: false })) return active
   const store = openStore(dir)
   const entry = (profile: string) => active.get(profile) ?? active.set(profile, {}).get(profile)!
@@ -803,10 +689,22 @@ function cooldownModel(model?: string) {
   return family && /^[a-z0-9]{1,32}$/.test(family) ? family : undefined
 }
 
+export function pollCooldowns(dir: string, registration: string, now = Date.now()) {
+  if (!lstatSync(join(dir, "claude-rotation.db"), { throwIfNoEntry: false })) return
+  const { db } = openStore(dir)
+  const rows = db.prepare(`SELECT '' AS model, CAST(rowid AS TEXT) AS id FROM cooldowns
+    WHERE profile = ? AND known = 1 AND cooldown > ?
+    UNION ALL SELECT model, CAST(rowid AS TEXT) FROM model_cooldowns
+    WHERE profile = ? AND known = 1 AND cooldown > ?`).all(registration, now, registration, now)
+  return new Map(rows.map(row => [String(row.model), String(row.id)]))
+}
+
 // Clears known usage-window cooldowns once a fresh plan-usage poll shows quota is available again.
+// `before` holds the ones recorded when the poll started: a limit reached since then is newer than its reading.
 export function reconcileClaudeCooldowns(
   dir: string,
   registration: string,
+  before: ReadonlyMap<string, string>,
   available: { session: boolean, week: boolean, models: Iterable<string> },
 ) {
   const path = join(dir, "claude-rotation.db")
@@ -814,11 +712,13 @@ export function reconcileClaudeCooldowns(
   const store = openStore(dir)
   maybeMaintain(store)
   runInTransaction(store.db, () => {
-    if (available.session || available.week)
-      store.clearKnownCooldown.run(registration, available.session ? "five_hour" : null, available.week ? "seven_day" : null)
+    const account = before.get("")
+    if (account && (available.session || available.week))
+      store.clearKnownCooldown.run(registration, account, available.session ? "five_hour" : null, available.week ? "seven_day" : null)
     for (const model of available.models) {
       const family = cooldownModel(model)
-      if (family) store.clearKnownModelCooldown.run(registration, family)
+      const cooldown = family && before.get(family)
+      if (cooldown) store.clearKnownModelCooldown.run(registration, family, cooldown)
     }
   })
 }
@@ -984,10 +884,10 @@ function handleEvent(dir: string, input: ClaudeSelection): ClaudeSelectionResult
     const known = Number.isSafeInteger(reset) && reset > now
     const until = known ? reset : now + 15 * 60_000
     const family = cooldownModel(input.model)
-    if (family) store.limitModel.run(registration, family, until, Number(known), now)
+    if (family) store.limitModel.run(registration, family, until, Number(known), now, now)
     else {
       const type = input.rateLimitType
-      store.limit.run(registration, until, Number(known), type === "five_hour" || type === "seven_day" ? type : null, now)
+      store.limit.run(registration, until, Number(known), type === "five_hour" || type === "seven_day" ? type : null, now, now, now)
     }
   } else if (event === "started" && key && directory) {
     maybeMaintain(store, now)
@@ -1016,7 +916,7 @@ function planSelection(
   if (active && !resume) return { done: { error: "unknown_session" } }
   if (active && !input.handoff) return { done: { error: "session_limited" } }
   const stateByProfile = new Map<string, { turn: number, cooldown: number }>()
-  for (const row of store.states.all()) {
+  for (const row of store.states.all(JSON.stringify(profiles.map(p => p.registration)))) {
     if (typeof row.profile !== "string") continue
     stateByProfile.set(row.profile, { turn: Number(row.turn ?? 0), cooldown: Number(row.cooldown ?? 0) })
   }
@@ -1157,24 +1057,7 @@ function commitSelection(
   return writeSelection(store, router, plan, now, transcript)
 }
 
-export function selectClaude(dir: string, router: Router, input: ClaudeSelection): ClaudeSelectionResult {
-  validateInput(input)
-  if (input.event && !(input.probe && !input.resume)) return handleEvent(dir, input)
-  const profiles = claudeProfiles(dir)
-  if (input.probe && !input.resume) return { name: profiles[0]?.name }
-  const now = Date.now()
-  const store = openStore(dir)
-  const unknown = unowned(store, input)
-  const holders = unknown ? findTranscriptHoldersSync(profiles, unknown, input.sessionId) : []
-  const plan = holders.length
-    ? planSelection(store, router, holders, { ...input, resume: false }, now)
-    : planSelection(store, router, profiles, input, now)
-  if ("done" in plan) return plan.done
-  const transcript = plan.needsTranscript ? transcriptPathSync(plan.sourceHome!, plan.session!, input.sessionId) : undefined
-  return commitSelection(store, router, plan, now, transcript)
-}
-
-export async function selectClaudeAsync(dir: string, router: Router, input: ClaudeSelection): Promise<ClaudeSelectionResult> {
+export async function selectClaude(dir: string, router: Router, input: ClaudeSelection): Promise<ClaudeSelectionResult> {
   validateInput(input)
   if (input.event && !(input.probe && !input.resume)) return handleEvent(dir, input)
   let profiles = claudeProfiles(dir)

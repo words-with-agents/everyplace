@@ -2,20 +2,22 @@ import { execFile } from "node:child_process"
 import { once } from "node:events"
 import { createServer, type ServerResponse } from "node:http"
 import { performance } from "node:perf_hooks"
+import { text } from "node:stream/consumers"
 import { expect, onTestFinished, test } from "vitest"
 import { mcpServers } from "../src/acp-mcp.js"
 
 async function runBridge(
-  handler: (response: ServerResponse) => void | Promise<void>,
+  handler: (response: ServerResponse, body: string) => void | Promise<void>,
   request = '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n',
 ) {
-  const server = createServer((req, res) => {
+  const server = createServer(async (req, res) => {
+    const body = await text(req)
     if (req.headers.authorization !== "Bearer secret") {
       res.writeHead(401).end()
       return
     }
     res.writeHead(200, { "content-type": "text/event-stream" })
-    void Promise.resolve(handler(res)).catch(() => res.end())
+    void Promise.resolve(handler(res, body)).catch(() => res.end())
   })
   server.listen(0, "127.0.0.1")
   await once(server, "listening")
@@ -85,4 +87,16 @@ test("streams a 4 MB SSE event in 4 KB chunks in linear time", async () => {
   expect(parsed.result.blob.length).toBe(payload.length)
   expect(parsed.result.blob).toBe(payload)
   expect(elapsed).toBeLessThan(5000)
+})
+
+test("forwards a request with U+2028 and U+2029 whole and keeps them in the reply", async () => {
+  const note = "before\u2028middle\u2029after é"
+  const request = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { note } })
+  const bodies: string[] = []
+  const stdout = await runBridge((res, body) => {
+    bodies.push(body)
+    res.end(`data: ${JSON.stringify({ jsonrpc: "2.0", id: 1, result: JSON.parse(body).params })}\n\n`)
+  }, request + "\r\n")
+  expect(bodies).toEqual([request])
+  expect(JSON.parse(stdout)).toEqual({ jsonrpc: "2.0", id: 1, result: { note } })
 })

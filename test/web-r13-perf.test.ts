@@ -395,7 +395,7 @@ test("HomeView pauses 60s poll when hidden or !teleproxy, refreshes when stale, 
     if (name === "../../utils/computer") return computer
     if (name === "../../utils/computer-sessions") return computerSessions
     if (name === "../../utils/quota-window") return quotaWindow
-    if (name === "../../../shared/teleproxy") return teleproxyShared
+    if (name === "../../../shared/teleproxy" || name === "../../../shared/teleproxy-quota") return teleproxyShared
     return stub
   }
 
@@ -505,7 +505,7 @@ test("TeleproxyView pauses dynamic 30s/3s poll when hidden or !primary and stabi
 
   interface TeleproxyState {
     accounts: vue.ComputedRef<ProxyAccount[]>
-    groups: vue.ComputedRef<unknown[]>
+    groups: vue.ComputedRef<{ rows: { quota: ProxyAccount["session"] }[] }[]>
     reset: vue.ComputedRef<ResetState | null | undefined>
     checked: vue.ComputedRef<string>
     pending: vue.ComputedRef<boolean | undefined>
@@ -529,7 +529,7 @@ test("TeleproxyView pauses dynamic 30s/3s poll when hidden or !primary and stabi
       }
     }
     if (name === "../../../shared/account-selection") return accountSelection
-    if (name === "../../../shared/teleproxy") return teleproxyShared
+    if (name === "../../../shared/teleproxy" || name === "../../../shared/teleproxy-quota") return teleproxyShared
     if (name === "../../../shared/usage-view") return usageView
     if (name === "../../utils/quota-window") return quotaWindow
     return stub
@@ -555,6 +555,8 @@ test("TeleproxyView pauses dynamic 30s/3s poll when hidden or !primary and stabi
 
   const initialAccounts = state.accounts.value
   const initialGroups = state.groups.value
+  const left = vue.computed(() => initialGroups[0]!.rows[0]!.quota?.left)
+  assert.equal(left.value, 60)
 
   // Unchanged (machineId, snapshot) with updated reset and updatedAt keeps accounts & groups refs stable while reset/checked react!
   nowMs += 5000
@@ -595,6 +597,13 @@ test("TeleproxyView pauses dynamic 30s/3s poll when hidden or !primary and stabi
   await vue.nextTick()
   assert.equal(reloadCalls, 1)
 
+  // The same snapshot can become stale while polling.
+  nowMs += 360_000
+  fetchData.value = { ...fetchData.value }
+  await vue.nextTick()
+  assert.equal(state.groups.value, initialGroups)
+  assert.equal(left.value, undefined)
+
   // Clearing primary computer pauses polling immediately.
   props.workspace = makeWorkspace({ primaryMachineId: null })
   await vue.nextTick()
@@ -604,7 +613,7 @@ test("TeleproxyView pauses dynamic 30s/3s poll when hidden or !primary and stabi
 test("TasksView pauses 30s poll when hidden or editing and refreshes when stale on return", async (t) => {
   const code = compileSfc(
     "components/everyplace/TasksView.vue",
-    `import { computed, nextTick, ref, useTemplateRef, watch } from "vue";\n`,
+    `import { computed, nextTick, ref, shallowRef, useTemplateRef, watch } from "vue";\n`,
   )
 
   let nowMs = 2_000_000
@@ -956,7 +965,7 @@ test("useComputerJobs preserves ref on unchanged 15s polls and updates on report
 })
 
 test("ComputerActions stabilizes unchanged polls and computes single-pass cards in exact order", async (t) => {
-  const code = compileSfc("components/everyplace/ComputerActions.vue", `import { computed, ref, watch } from "vue";\n`)
+  const code = compileSfc("components/everyplace/ComputerActions.vue", `import { computed, nextTick, ref, useTemplateRef, watch } from "vue";\n`)
   const makeActions = (outcome = "ok") => ({
     answer: {
       computers: ["mc_1"],

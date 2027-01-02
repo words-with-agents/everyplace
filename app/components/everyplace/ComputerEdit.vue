@@ -28,8 +28,8 @@ async function save() {
     emit("refresh")
     emit("close")
     toast.add({ title: "Computer updated" })
-  } catch {
-    toast.add({ title: "Couldn't update the computer", description: "Try again in a moment.", color: "error" })
+  } catch (e) {
+    toast.add({ title: "Couldn't update the computer", description: problemText(e), color: "error" })
   } finally {
     saving.value = false
   }

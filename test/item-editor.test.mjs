@@ -75,6 +75,7 @@ function mountEditor(t, { kind = "script", id = "", body = "", save = request =>
     Object.defineProperty(globalThis, key, { value, configurable: true })
   }
   const requests = []
+  const toasts = []
   const module = { exports: {} }
   const item = { id, name: kind === "skill" ? "old-skill" : "new-script.sh", kind, body, source: "", version: 1 }
   const workspace = { id: "workspace", items: [{ id: "other", kind, name: "taken.sh" }], machines: [] }
@@ -82,7 +83,7 @@ function mountEditor(t, { kind = "script", id = "", body = "", save = request =>
     requests.push(body)
     return save({ ...item, ...body, id: "saved", version: 2 })
   }
-  new Function("require", "module", "useToast", "useRouter", "$fetch", code)(load, module, () => ({ add() {} }), () => ({ beforeEach: () => () => {} }), fetch)
+  new Function("require", "module", "useToast", "useRouter", "$fetch", code)(load, module, () => ({ add: toast => toasts.push(toast) }), () => ({ beforeEach: () => () => {} }), fetch)
   const renderer = vue.createRenderer({
     createElement: () => new Element(), createText: () => new Element(), createComment: () => new Element(),
     setText() {}, setElementText() {},
@@ -137,7 +138,7 @@ function mountEditor(t, { kind = "script", id = "", body = "", save = request =>
     input.parent.parent.props.onInput?.(event)
     await vue.nextTick()
   }
-  return { requests, field, type, find, finishEditing: instance.finishEditing, button: label => find(props => props.label === label) }
+  return { requests, toasts, field, type, find, finishEditing: instance.finishEditing, button: label => find(props => props.label === label) }
 }
 
 test("clicking Publish directly rejects a duplicate draft and saves a corrected name", async t => {
@@ -215,6 +216,19 @@ for (const outcome of ["saved", "failed", "newer draft"]) {
 
     assert.equal(await navigation, outcome === "saved")
     assert.deepEqual(editor.requests.map(request => request.name), ["renamed-skill"])
+  })
+}
+
+for (const [data, title, description] of [
+  [{ message: "This profile already has a script named used.sh." }, "Couldn't publish", "This profile already has a script named used.sh."],
+  [{ message: "Someone saved this item after you opened it.", data: { current: { version: 3 } } }, "Someone published a newer version", "Copy your edits before loading the new version."],
+]) {
+  test(`a publish refused with "${data.message}" says ${title}`, async t => {
+    const editor = mountEditor(t, { save() { throw { statusCode: 409, data } } })
+    await editor.type("used.sh")
+    await editor.button("Publish").props.onClick()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(editor.toasts.map(toast => [toast.title, toast.description]), [[title, description]])
   })
 }
 

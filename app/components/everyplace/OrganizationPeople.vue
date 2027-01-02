@@ -29,14 +29,14 @@ const members = computed(() => props.people.members.map(m => ({ ...m, ...memberP
     </div>
     <p class="text-xs text-muted">Invitations appear in Everyplace. Ask them to sign in with this verified email and open the sidebar switcher.</p>
   </form>
-  <section v-if="people.invitations.length" class="space-y-2">
+  <section v-if="people.invitations.length" v-memo="[people.invitations, role, slug]" class="space-y-2">
     <h3 class="font-medium">Pending invitations</h3>
     <div v-for="invite in people.invitations" :key="invite.id" class="flex items-center gap-2">
       <p class="min-w-0 flex-1">{{ invite.email }} · {{ invite.role }}</p>
       <UiButton v-if="role === 'owner' || invite.role === 'member'" variant="ghost" size="sm" label="Cancel invitation" @click="emit('change', { action: 'cancel', slug, invitationId: invite.id })" />
     </div>
   </section>
-  <section class="space-y-3">
+  <section v-memo="[members, editing, nextRole, removing, slug]" class="space-y-3">
     <h3 class="font-medium">Current members</h3>
     <p class="text-xs text-muted">Members can propose edits. Admins can publish skills and manage members and agents. Owners can also change roles.</p>
     <div v-for="m in members" :key="m.id" class="flex flex-wrap items-center gap-2">

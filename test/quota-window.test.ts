@@ -221,7 +221,7 @@ test("QuotaForecast buckets forecast to 5 min and ticks to local day while prese
   const load = (name: string) => {
     if (name === "vue") return vue
     if (name === "vite-hub/ui") return { LineChart }
-    if (name === "../../../shared/teleproxy") return teleproxy
+    if (name === "../../../shared/teleproxy" || name === "../../../shared/teleproxy-quota") return teleproxy
     if (name === "../../utils/quota-window") return trackedQuotaWindow
     return {}
   }

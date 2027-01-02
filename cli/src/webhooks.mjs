@@ -8,7 +8,13 @@ import { availableThread, route, runnerScope, threadBinding } from "./automation
 import { pairingKey } from "./files.mjs"
 
 const MAX_ACTIVE = 2
+// sync --watch waits for the claim, and a run waits for its reports. A claim that ran out lapses on the server.
+const ANSWER_MS = 10_000
 const RUN_LIMIT_MS = 2 * 60 * 60_000
+// Nobody waits after two hours, so an agent gets plenty of time to save its session before it is killed.
+const STOP_GRACE_MS = 30_000
+// What a program wrote before it ended is already in the pipe and is read in milliseconds.
+const DRAIN_MS = 2000
 const OUTPUT_LIMIT = 1024 * 1024
 
 // What a Claude Code turn that Drop's owner caused may use: the Everyplace gateway, nothing else. One
@@ -102,27 +108,47 @@ export function buildPrompt({ prompt, payload, task }, nonce = randomBytes(12).t
   ].join("\n")
 }
 
-/** Runs a program without a shell. The prompt goes in on stdin, and values never reach arguments. */
+/** The exit code of a program, once its output is read. A server it left running holds that output open: nobody waits for it, and what it still writes is thrown away, so it lives on. */
+export function ended(child) {
+  return new Promise((resolve, reject) => {
+    child.on("error", reject)
+    child.once("close", resolve)
+    child.once("exit", (code) => {
+      const drain = setTimeout(() => {
+        for (const stream of [child.stdout, child.stderr]) stream?.removeAllListeners("data").resume().unref()
+        resolve(code)
+      }, DRAIN_MS)
+      child.once("close", () => clearTimeout(drain))
+    })
+  })
+}
+
+/**
+ * Runs a program without a shell. The prompt goes in on stdin, and values never reach arguments.
+ * Returning true from onLine stops scanning both pipes, but still drains them.
+ */
 export function execute(file, args, { cwd, input, env, onLine } = {}) {
   return new Promise((resolve) => {
     const out = { stdout: "", stderr: "" }
     let timedOut = false
     const child = spawn(file, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] })
-    const timer = setTimeout(() => {
+    let timer = setTimeout(() => {
       timedOut = true
       child.kill("SIGTERM")
+      timer = setTimeout(() => child.kill("SIGKILL"), STOP_GRACE_MS)
     }, RUN_LIMIT_MS)
+    child.once("exit", () => clearTimeout(timer))
+    const flush = []
+    let buffers = onLine && { stdout: [], stderr: [] }
+    const report = (name, line) => {
+      if (onLine(name, line) === true) buffers = undefined
+    }
     const watch = (name, stream) => {
       stream.setEncoding("utf8")
-      if (!onLine) {
-        stream.on("data", (chunk) => {
-          if (out[name].length < OUTPUT_LIMIT) out[name] += chunk
-        })
-        return
-      }
-      const parts = []
       stream.on("data", (chunk) => {
         if (out[name].length < OUTPUT_LIMIT) out[name] += chunk
+        if (!buffers) return
+        const parts = buffers[name]
         let start = 0
         for (let nl = chunk.indexOf("\n"); nl !== -1; nl = chunk.indexOf("\n", start)) {
           let line = chunk.slice(start, nl)
@@ -131,26 +157,33 @@ export function execute(file, args, { cwd, input, env, onLine } = {}) {
             line = parts.join("")
             parts.length = 0
           }
-          onLine(name, line)
+          report(name, line)
+          if (!buffers) return
           start = nl + 1
         }
         if (start < chunk.length) parts.push(start === 0 ? chunk : chunk.slice(start))
       })
-      stream.on("end", () => {
-        if (parts.length) onLine(name, parts.join(""))
+      if (!onLine) return
+      const finish = () => {
+        if (!buffers) return
+        const parts = buffers[name]
+        if (parts.length) report(name, parts.join(""))
+        parts.length = 0
+      }
+      stream.once("end", finish)
+      flush.push(() => {
+        stream.off("end", finish)
+        finish()
       })
     }
     watch("stdout", child.stdout)
     watch("stderr", child.stderr)
     child.stdin.on("error", () => {})
     child.stdin.end(input)
-    child.on("error", (error) => {
+    ended(child).then(code => ({ code, ...out }), error => ({ code: null, ...out, stderr: error.message })).then((result) => {
       clearTimeout(timer)
-      resolve({ code: null, ...out, stderr: error.message, timedOut })
-    })
-    child.on("close", (code) => {
-      clearTimeout(timer)
-      resolve({ code, ...out, timedOut })
+      for (const finish of flush) finish()
+      resolve({ ...result, timedOut })
     })
   })
 }
@@ -194,7 +227,10 @@ export const runners = {
     let thread
     const found = (line) => {
       const match = /^Thread (\S+)/.exec(line)
-      if (match && !thread) started(thread = match[1])
+      if (match) {
+        started(thread = match[1])
+        return true
+      }
     }
     const result = await execute("t3", args, { cwd, input, env, onLine: (name, line) => name === "stderr" && found(line) })
     // Without a run to wait for, T3 prints just the thread id.
@@ -220,10 +256,13 @@ export const runners = {
   async codex(d, { cwd, env, started, input }) {
     let sessionId
     const onLine = (name, line) => {
-      if (name !== "stdout" || sessionId) return
+      if (name !== "stdout") return
       try {
         const event = JSON.parse(line)
-        if (event.type === "thread.started" && typeof event.thread_id === "string") started(sessionId = event.thread_id)
+        if (event.type === "thread.started" && typeof event.thread_id === "string" && event.thread_id.trim()) {
+          started(sessionId = event.thread_id)
+          return true
+        }
       } catch {}
     }
     const result = await execute("codex", ["exec", ...(d.resume ? ["resume"] : []), "--json", ...(d.ownFolder ? ["--skip-git-repo-check"] : []), ...(d.model ? ["--model", d.model] : []), ...(d.resume ? [d.resume] : []), "-"], { cwd, input, env, onLine })
@@ -272,7 +311,7 @@ function note(log, run) {
 
 async function runDelivery(delivery, { post, config, where, env, log, found, settings, agents }) {
   const d = { ...delivery }
-  const report = body => post(config.server, "/api/device/hooks", { action: "report", id: d.id, ...body }, config.token)
+  const report = body => post(config.server, "/api/device/hooks", { action: "report", id: d.id, ...body }, config.token, undefined, AbortSignal.timeout(ANSWER_MS))
     .catch(() => log(`Couldn't report webhook ${d.webhook.name} to Everyplace.`))
   const action = note(log, () => recordAction(where.data, {
     kind: d.task ? "task_run" : "webhook_run", actor: d.task ? "schedule" : "webhook", subjectKind: "webhook", subject: d.webhook.id, outcome: "pending", detail: { delivery: d.id, name: d.webhook.name },
@@ -303,7 +342,7 @@ async function runDelivery(delivery, { post, config, where, env, log, found, set
   async function dispatch(resume, binding) {
     ran = true
     // Starting is confirmed first. Without that the claim lapses and another computer would run the same request again.
-    const { recorded } = await post(config.server, "/api/device/hooks", { action: "report", id: d.id, status: "started", runner: chosen.runner }, config.token)
+    const { recorded } = await post(config.server, "/api/device/hooks", { action: "report", id: d.id, status: "started", runner: chosen.runner }, config.token, undefined, AbortSignal.timeout(ANSWER_MS))
       .catch(() => ({ recorded: false }))
     if (!recorded) {
       finish("skipped", { error: "Everyplace didn't confirm the start, so nothing ran." })
@@ -347,7 +386,7 @@ export async function takeWebhooks({ post, config, where, env = process.env, log
   const settings = webhookSettings(where, config)
   if (active >= MAX_ACTIVE || !settings) return
   const found = installedRunners(env)
-  const { deliveries } = await post(config.server, "/api/device/hooks", { action: "claim", runners: found, limit: MAX_ACTIVE - active }, config.token)
+  const { deliveries } = await post(config.server, "/api/device/hooks", { action: "claim", runners: found, limit: MAX_ACTIVE - active }, config.token, undefined, AbortSignal.timeout(ANSWER_MS))
   for (const delivery of deliveries) {
     active++
     runDelivery(delivery, { post, config, where, env, log, found, settings, agents })

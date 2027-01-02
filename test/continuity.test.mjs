@@ -62,6 +62,20 @@ console.log(JSON.stringify({ structuredContent: { state: "proposed", environment
   assert.doesNotMatch(failed.stderr, /test-only/)
 })
 
+test("handoff fails when T3 does not confirm the same destination", t => {
+  const { env, run } = setup(t)
+  env.T3_ACP_MCP_ENDPOINT = "http://localhost.invalid"
+  env.T3_ACP_MCP_AUTHORIZATION = "test-only"
+  for (const response of [{ isError: true }, { structuredContent: { state: "proposed", environmentId: "other" } }, { structuredContent: { state: "completed", environmentId: "machine" } }]) {
+    writeFileSync(env.EVERYPLACE_T3, `#!/usr/bin/env node\nconsole.log(${JSON.stringify(JSON.stringify(response))})\n`, { mode: 0o700 })
+    const { status, stderr } = run("handoff", "--environment", "machine")
+    assert.equal(status, 1)
+    assert.match(stderr, /did not confirm/)
+  }
+  assert.match(run("handoff", "--project", "repo").stderr, /Specify a machine/)
+  assert.match(run("handoff", "--environment", " ").stderr, /non-empty/)
+})
+
 test("watch skips low usage, supersedes pending work and validates cached excerpts", { timeout: 10000 }, async t => {
   const { cwd, env } = setup(t)
   const child = spawn(process.execPath, [bin, "context", "--watch"], { cwd, env })
@@ -89,4 +103,16 @@ test("watch skips low usage, supersedes pending work and validates cached excerp
   assert.equal(updated.state, "ready")
   assert.equal(updated.prepared.text, "user: updated")
   assert.equal((await output.next()).done, true)
+})
+
+test("watch reads a snapshot with U+2028 and U+2029 in a message as one line", { timeout: 10000 }, t => {
+  const { cwd, env } = setup(t)
+  const text = "before\u2028middle\u2029after"
+  const { stdout } = spawnSync(process.execPath, [bin, "context", "--watch"], { cwd, env, encoding: "utf8", input: JSON.stringify({
+    provider: "local", model: "model", sessionId: "session", nativeId: "native",
+    windowTokens: 100000, estimatedTokens: 70000, messages: [{ role: "user", text }],
+  }) + "\n" })
+  const { state, prepared } = JSON.parse(stdout)
+  assert.equal(state, "ready")
+  assert.equal(prepared.text, "user: " + text)
 })

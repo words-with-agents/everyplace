@@ -1,8 +1,9 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { decodeBase64, encodeBase64 } from "../src/fields.ts"
+import { decodeBase64 } from "../src/fields.ts"
 
 const textDecoder = new TextDecoder()
+const encodeBase64 = (text: string) => Buffer.from(text, "utf8").toString("base64")
 
 function referenceDecodeBase64(data: string): string {
   const binary = atob(data)

@@ -1075,7 +1075,7 @@ test("sync accepts either hosted alias without changing the saved destination", 
   const requests: string[] = []
   t.mock.method(globalThis, "fetch", async (url: URL) => {
     requests.push(url.origin)
-    return Response.json({ revision: 1 })
+    return Response.json({ revision: 1, items: [] })
   })
   const sync = (server: string, id = "ws_demo") => main(["sync", "--workspace", id, "--server", server], { env, log() {} })
   const server = "https://everyplace.dev"
@@ -1084,7 +1084,7 @@ test("sync accepts either hosted alias without changing the saved destination", 
   await assert.rejects(sync(server + ".example"), /does not match/)
   await assert.rejects(sync(server + ":8443"), /does not match/)
   assert.equal(await sync(server), 0)
-  assert.deepEqual(requests, [server])
+  assert.deepEqual(requests, [server, server])
 })
 
 test("sync acknowledges a disabled skill without its required local files", async (t) => {
@@ -1148,7 +1148,7 @@ test("skills-only pairing stops before sync on a server that ignores the option"
   const env = { EVERYPLACE_TEST_HOME: home }
   const fetch = t.mock.method(globalThis, "fetch", async (url: URL) => Response.json(url.pathname === "/api/auth/device/code"
     ? { device_code: "device-secret-1", user_code: "ABCD2345", verification_uri_complete: "https://everyplace.dev/device?user_code=ABCD2345", expires_in: 600, interval: 0 }
-    : { token: "old" }))
+    : { token: "old", workspaceId: "ws_one", machineId: "mc_one" }))
   await assert.rejects(main(["pair", "--skills-only"], { env, log() {} }), /did not confirm/)
   assert.equal(fetch.mock.callCount(), 2)
   await assert.rejects(main(["pair", "ABCD-EFGH"], { env }), /takes no code/)
@@ -1311,7 +1311,7 @@ test("a sync poll that got no answer leaves the revision in place, and one that 
   const timers = t.mock.timers
   timers.enable({ apis: ["setTimeout"] })
 
-  answers.push(() => Response.json({ revision: 3, items: [plan("Plan.")] }), () => Response.json({}))
+  answers.push(() => Response.json({ revision: 3, items: [plan("Plan.")] }), () => Response.json({ revision: 3 }))
   assert.equal(await poll(-1), 3)
 
   // No answer, a server error, a cut-off answer and a silent server all happen before anything is applied.

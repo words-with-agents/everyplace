@@ -78,6 +78,9 @@ test("session sharing is one switch for the account that every computer reads on
   await setShareSessions(db, "owner", true)
   assert.equal(await shared(second), undefined)
   await assert.rejects(deviceShareSessions(db, "Bearer lo_unknown", true), { status: 401 })
+  await updateMachine(db, "owner", other!.id, second.machine.id, { skillsOnly: true })
+  await assert.rejects(deviceShareSessions(db, second.token, false), { status: 403 })
+  assert.deepEqual(await deviceShareSessions(db, second.token), { enabled: true })
 })
 
 test("skill destinations are scoped to one workspace, computer and agent", async () => {

@@ -2,12 +2,12 @@
 import { createHash, randomUUID } from "node:crypto"
 import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, watch, writeFileSync } from "node:fs"
 import { basename, delimiter, dirname, join } from "node:path"
+import { StringDecoder } from "node:string_decoder"
 
-let netModule, childProcessModule, eventsModule, readlineModule
+let netModule, childProcessModule, eventsModule
 const loadNet = () => (netModule ??= import("node:net"))
 const loadChildProcess = () => (childProcessModule ??= import("node:child_process"))
 const loadEvents = () => (eventsModule ??= import("node:events"))
-const loadReadline = () => (readlineModule ??= import("node:readline"))
 
 export const snapshot = home => join(home, "everyplace-quota.json")
 export const quote = arg => "'" + arg.replaceAll("'", "'\\''") + "'"
@@ -115,7 +115,7 @@ export function quota(home, now) {
   const file = snapshot(home)
   if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) return {}
   try {
-    const { session, week, checked, sessionChecked, weekChecked, models, modelChecked, plan } = JSON.parse(readFileSync(file, "utf8"))
+    const { session, week, checked, sessionChecked, weekChecked, clearedSession, clearedWeek, models, modelChecked, plan } = JSON.parse(readFileSync(file, "utf8"))
     if (!Number.isSafeInteger(checked) || checked <= 0 || checked > now) return {}
     // Older snapshots only recorded the account check time.
     const observation = (at = checked) => Number.isSafeInteger(at) && at <= checked ? at : 0
@@ -129,12 +129,24 @@ export function quota(home, now) {
       observed[name] = observation(modelChecked?.[name])
     }
     return { session: activeQuotaWindow(session?.left, session?.renews, now), week: activeQuotaWindow(week?.left, week?.renews, now),
+      clearedSession: Number.isSafeInteger(clearedSession) && clearedSession > now ? clearedSession : undefined,
+      clearedWeek: Number.isSafeInteger(clearedWeek) && clearedWeek > now ? clearedWeek : undefined,
       sessionChecked: observation(sessionChecked), weekChecked: observation(weekChecked),
       models: Object.keys(active).length ? active : undefined, modelChecked: observed, checked,
       plan: ["pro", "team", "max5", "max20"].includes(plan) ? plan : undefined }
   } catch {
     return {}
   }
+}
+
+// Every session repeats the limits of its own last reply, so an idle one can bring back quota that another has spent.
+// While the recorded reading is recent, an earlier window or more quota in the same one is older news.
+// The status line rounds a reset to the second and the usage poll does not, so close resets are the same window.
+function outdated(reading, recorded, cleared, age) {
+  if (age > 20 * 60_000) return false
+  if (!recorded) return !!cleared && reading.renews < cleared + 60_000
+  const later = reading.renews - recorded.renews
+  return later < -60_000 || (later < 60_000 && reading.left > recorded.left)
 }
 
 function statusLine(home) {
@@ -148,15 +160,21 @@ function statusLine(home) {
   const read = w =>
     w && Number.isFinite(w.used_percentage) && Number.isSafeInteger(w.resets_at)
       ? activeQuotaWindow(100 - w.used_percentage, w.resets_at * 1000, checked) : undefined
-  const session = read(limits?.five_hour)
-  const week = read(limits?.seven_day)
+  let session = read(limits?.five_hour)
+  let week = read(limits?.seven_day)
   if (session || week) {
     const previous = quota(home, checked)
-    replaceFile(snapshot(home), JSON.stringify({
+    const keepSession = !session || outdated(session, previous.session, previous.clearedSession, checked - previous.sessionChecked)
+    const keepWeek = !week || outdated(week, previous.week, previous.clearedWeek, checked - previous.weekChecked)
+    if (!keepSession || !keepWeek) replaceFile(snapshot(home), JSON.stringify({
       ...previous, checked,
-      session: session ?? previous.session, sessionChecked: session ? checked : previous.sessionChecked,
-      week: week ?? previous.week, weekChecked: week ? checked : previous.weekChecked,
+      clearedSession: keepSession ? previous.clearedSession : undefined,
+      session: keepSession ? previous.session : session, sessionChecked: keepSession ? previous.sessionChecked : checked,
+      clearedWeek: keepWeek ? previous.clearedWeek : undefined,
+      week: keepWeek ? previous.week : week, weekChecked: keepWeek ? previous.weekChecked : checked,
     }), 0o600)
+    if (session && keepSession) session = previous.session
+    if (week && keepWeek) week = previous.week
   }
   console.log([basename(home), session && `5h ${session.left}% left`, week && `7d ${week.left}% left`].filter(Boolean).join(" · "))
 }
@@ -186,10 +204,13 @@ export function runClaude(home, args, env, registration = undefined) {
 
 /** The account this computer is fixed to for one provider in `selection.json`, or nothing for Auto. */
 export function pinnedAccount(dir, provider) {
+  const file = join(dir, "selection.json")
   let alias
   try {
-    alias = JSON.parse(readFileSync(join(dir, "selection.json"), "utf8"))?.[provider]
-  } catch {
+    alias = JSON.parse(readFileSync(file, "utf8"))?.[provider]
+  } catch (error) {
+    if (error.code && error.code !== "ENOENT")
+      console.error(`Could not read ${file}, so Claude ignores any account chosen there and uses automatic account rotation. Check the file's permissions.`)
     return
   }
   return typeof alias === "string" && alias !== "auto" && /^[a-z0-9][a-z0-9_-]{0,47}$/.test(alias) ? alias : undefined
@@ -597,9 +618,11 @@ function hasPrefix(buf, start, end, prefix) {
   return true
 }
 
-function indexOfInRange(buf, start, end, needle) {
-  const idx = buf.indexOf(needle, start)
-  return idx >= 0 && idx + needle.length <= end ? idx : -1
+// Search only the line. A chunk can hold thousands of them, and most do not contain the needle.
+export function indexOfInRange(buf, start, end, needle) {
+  if (end <= start) return -1
+  const idx = buf.subarray(start, end).indexOf(needle)
+  return idx < 0 ? -1 : start + idx
 }
 
 function equalsAscii(buf, start, end, bytes) {
@@ -665,7 +688,7 @@ function hasNoActiveParentToolUseId(buf, start, end) {
   return true
 }
 
-function fastAssistantModel(buf, start, end) {
+export function fastAssistantModel(buf, start, end) {
   if (end - start < ASSISTANT_PREFIX.length + 2 || buf[end - 1] !== 0x7d) return undefined
   if (!hasPrefix(buf, start, end, ASSISTANT_PREFIX)) return undefined
   if (indexOfInRange(buf, start, end, RATE_LIMIT_BYTES) >= 0) return undefined
@@ -728,7 +751,7 @@ function scanRemainingFlatObject(buf, pos, end) {
   return -1
 }
 
-function fastStdinUser(buf, start, end) {
+export function fastStdinUser(buf, start, end) {
   if (end - start < USER_PREFIX.length + 2 || buf[end - 1] !== 0x7d) return false
   if (!hasPrefix(buf, start, end, USER_PREFIX)) return false
   if (!hasNoActiveParentToolUseId(buf, start, end)) return false
@@ -993,22 +1016,44 @@ async function sdkSession() {
         return process.stdout.write(out) ? null : waitDrain()
       }
 
-      function handleSingleLineBuf(lineBuf) {
-        if (next) return null
-        const lineEnd = lineBuf.length > 0 && lineBuf[lineBuf.length - 1] === 0x0d ? lineBuf.length - 1 : lineBuf.length
+      function flushCarriedLine() {
+        // The CR can be in the previous chunk when the next one starts with LF.
+        const last = carryChunks.at(-1)
+        if (last.at(-1) === 0x0d) carryChunks[carryChunks.length - 1] = last.subarray(0, -1)
+        const first = carryChunks[0]
+        const output = process.stdout
+        // Only these prefixes decide a pass-through without inspecting the rest of the line.
+        if (carryChunks.length > 1 && !restoring.size && !held
+          && typeof output.cork === "function" && typeof output.uncork === "function"
+          && (isStreamProgressBuf(first, 0, first.length) || (!unanswered && hasPrefix(first, 0, first.length, USER_PREFIX)))) {
+          unanswered = false
+          carryChunks.push(LF)
+          let ok = true
+          output.cork()
+          try {
+            // Finish queuing this line before waiting for drain, which requires uncorking.
+            for (const piece of carryChunks) if (!output.write(piece)) ok = false
+          } finally {
+            carryChunks.length = 0
+            output.uncork()
+          }
+          return ok ? null : waitDrain()
+        }
+        const lineBuf = carryChunks.length === 1 ? first : Buffer.concat(carryChunks)
+        carryChunks.length = 0
+        const lineEnd = lineBuf.length
         if (!restoring.size) {
           const progress = isStreamProgressBuf(lineBuf, 0, lineEnd)
           const assistantModel = !progress && !unanswered ? fastAssistantModel(lineBuf, 0, lineEnd) : undefined
           if (progress || assistantModel !== undefined || (!unanswered && hasPrefix(lineBuf, 0, lineEnd, USER_PREFIX))) {
             if (progress) unanswered = false
             if (assistantModel !== undefined) observeAssistantModel(assistantModel)
-            const slice = lineEnd === lineBuf.length ? lineBuf : lineBuf.subarray(0, lineEnd)
-            const out = held ? Buffer.concat([Buffer.from(held), slice, LF]) : Buffer.concat([slice, LF])
+            const out = held ? Buffer.concat([Buffer.from(held), lineBuf, LF]) : Buffer.concat([lineBuf, LF])
             held = ""
             return process.stdout.write(out) ? null : waitDrain()
           }
         }
-        return handleSlowLine(lineBuf.toString("utf8", 0, lineEnd))
+        return handleSlowLine(lineBuf.toString("utf8"))
       }
 
       function processBuffer(buf, startOffset) {
@@ -1036,10 +1081,8 @@ async function sdkSession() {
 
           if (carryChunks.length > 0) {
             if (nl > offset) carryChunks.push(buf.subarray(offset, nl))
-            const lineBuf = carryChunks.length === 1 ? carryChunks[0] : Buffer.concat(carryChunks)
-            carryChunks.length = 0
             offset = nl + 1
-            const wait = handleSingleLineBuf(lineBuf)
+            const wait = flushCarriedLine()
             if (wait) return { wait, resumeOffset: offset }
             if (next) return null
             continue
@@ -1119,9 +1162,7 @@ async function sdkSession() {
         const finish = async () => {
           try {
             if (!next && carryChunks.length > 0) {
-              const tail = carryChunks.length === 1 ? carryChunks[0] : Buffer.concat(carryChunks)
-              carryChunks.length = 0
-              const wait = handleSingleLineBuf(tail)
+              const wait = flushCarriedLine()
               if (wait) await wait
             }
             if (restoring.size && !cancelled) await failRestore("Claude exited before restoring the SDK configuration")
@@ -1445,8 +1486,6 @@ const zeroUsage = {
 
 async function waitForSdkPrompt(timeoutMs = 5_000) {
   if (process.stdin.readableEnded || process.stdin.destroyed) return undefined
-  const { createInterface } = await loadReadline()
-  const input = createInterface({ input: process.stdin })
   let userMessageUuid
   let done
   const finished = new Promise(resolve => { done = resolve })
@@ -1454,7 +1493,7 @@ async function waitForSdkPrompt(timeoutMs = 5_000) {
   let timer = setTimeout(stop, timeoutMs)
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"]
   for (const signal of signals) process.on(signal, stop)
-  input.on("line", line => {
+  const onLine = line => {
     const frame = parseFrame(line)
     if (frame?.type === "control_request" && typeof frame.request_id === "string") {
       clearTimeout(timer)
@@ -1492,14 +1531,32 @@ async function waitForSdkPrompt(timeoutMs = 5_000) {
       if (typeof frame.uuid === "string") userMessageUuid = frame.uuid
       stop()
     }
-  })
-  input.once("close", stop)
+  }
+  // node:readline also ends a line at U+2028 and U+2029, which JSON allows unescaped inside a string.
+  const decoder = new StringDecoder("utf8")
+  let partial = []
+  const onData = chunk => {
+    const [tail, ...rest] = decoder.write(chunk).split("\n")
+    partial.push(tail)
+    for (const next of rest) {
+      onLine(partial.join("")) // JSON.parse ignores the "\r" of a CRLF.
+      partial = [next]
+    }
+  }
+  const onEnd = () => {
+    onLine(partial.join("") + decoder.end())
+    stop()
+  }
+  process.stdin.on("data", onData)
+  process.stdin.on("end", onEnd)
+  process.stdin.resume()
   try {
     await finished
   } finally {
     clearTimeout(timer)
     for (const signal of signals) process.off(signal, stop)
-    input.close()
+    process.stdin.off("data", onData)
+    process.stdin.off("end", onEnd)
     process.stdin.pause()
     process.stdin.unref?.()
   }

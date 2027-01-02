@@ -1,5 +1,6 @@
+import { AsyncLocalStorage } from "node:async_hooks"
 import { createHash, randomUUID } from "node:crypto"
-import { closeSync, existsSync, fchmodSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { appendFileSync, closeSync, existsSync, fchmodSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { performance } from "node:perf_hooks"
 
@@ -221,18 +222,94 @@ export function insideCheckout(dir) {
   }
 }
 
-export function writeFile(path, text, mode = 0o600) {
+const TEMPORARY = /^\.everyplace-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
+const writes = new AsyncLocalStorage()
+
+export const unfinishedWrites = data => join(data, "unfinished-writes")
+
+/** The store lock covers recovery and all writes, including nested apply and detach calls. */
+export function noteWrites(journal, work) {
+  if (writes.getStore()?.journal === journal) return work()
+  removeUnfinished(journal)
+  const state = { journal, started: false }
+  function finish() {
+    state.journal = undefined
+    if (state.started) rmSync(journal, { force: true })
+  }
+  let result
+  try {
+    result = writes.run(state, work)
+  } catch (error) {
+    finish()
+    throw error
+  }
+  if (result instanceof Promise) return result.finally(finish)
+  finish()
+  return result
+}
+
+/** Record the exact path before creation. Other writers can share the same folder. */
+export function temporaryPath(folder) {
+  const path = join(folder, `.everyplace-${randomUUID()}`)
+  const state = writes.getStore()
+  if (state?.journal) {
+    if (!state.started) mkdirSync(dirname(state.journal), { recursive: true })
+    appendFileSync(state.journal, `\n${JSON.stringify(resolve(path))}\n`, { mode: 0o600 })
+    state.started = true
+  }
+  return path
+}
+
+function removeUnfinished(journal) {
+  if (!existsSync(journal)) return
+  for (const line of readFileSync(journal, "utf8").split("\n")) {
+    if (!line) continue
+    // A power cut or full disk may have truncated the last record.
+    let path
+    try { path = JSON.parse(line) } catch { continue }
+    if (typeof path !== "string" || !isAbsolute(path) || !TEMPORARY.test(basename(path))) continue
+    try {
+      if (!lstatSync(path).isDirectory()) rmSync(path)
+    } catch (error) {
+      if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error
+    }
+  }
+  rmSync(journal)
+}
+
+export function flushFolder(dir) {
+  // Windows does not support opening a directory through Node's fs.open.
+  if (process.platform === "win32") return
+  const fd = openSync(dir, "r")
+  try {
+    fsyncSync(fd)
+  } finally {
+    closeSync(fd)
+  }
+}
+
+export const flushParent = path => flushFolder(dirname(path))
+
+export function writeDurableFile(path, text, mode, beforeRename) {
+  writeFile(path, text, mode, beforeRename, true)
+  flushParent(path)
+}
+
+/** `durable` flushes the file's bytes. The caller flushes the folder, once for all the files it writes there. */
+export function writeFile(path, text, mode = 0o600, beforeRename, durable = false) {
   mkdirSync(dirname(path), { recursive: true })
-  const tmp = join(dirname(path), `.everyplace-${randomUUID()}`)
+  const tmp = temporaryPath(dirname(path))
   const fd = openSync(tmp, "wx", 0o600)
   try {
     try {
       writeFileSync(fd, text)
       // Scripts from the server stay non-executable. Local files can keep their execute bits.
       if (mode !== 0o600) fchmodSync(fd, mode)
+      if (durable) fsyncSync(fd)
     } finally {
       closeSync(fd)
     }
+    beforeRename?.()
     renameSync(tmp, path)
     verifiedFiles.delete(path)
     manifestCache.delete(path)
@@ -244,7 +321,7 @@ export function writeFile(path, text, mode = 0o600) {
 
 /** Saves a new file whole. One that is already there stays, and the call fails with EEXIST. */
 export function createFile(path, text, mode) {
-  const tmp = join(dirname(path), `.everyplace-${randomUUID()}`)
+  const tmp = temporaryPath(dirname(path))
   try {
     writeFile(tmp, text, mode)
     linkSync(tmp, path)

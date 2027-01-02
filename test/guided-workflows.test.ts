@@ -7,7 +7,10 @@ import { compileScript, parse } from "vue/compiler-sfc"
 import { skillSlug } from "../shared/skill-slug.ts"
 import { newDraft } from "../app/utils/guided-skill.ts"
 import { recommended, savedWorkflow, workflowBody } from "../app/utils/workflows.ts"
-import catalog from "../public/executor-catalog.json" with { type: "json" }
+import { decodeCatalogSnapshot } from "../app/utils/connection-catalog.ts"
+import rawCatalog from "../public/executor-catalog.v2.json" with { type: "json" }
+
+const catalog = decodeCatalogSnapshot(rawCatalog)
 
 function skill(draft: ReturnType<typeof newDraft>) {
   return { kind: "skill" as const, id: "it_test", version: 2, name: skillSlug(draft.title), body: workflowBody(draft), source: "" }

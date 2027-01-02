@@ -207,8 +207,8 @@ importers:
         specifier: 0.4.0
         version: 0.4.0
       fleetlink:
-        specifier: 0.0.1
-        version: 0.0.1
+        specifier: 0.0.2
+        version: 0.0.2
       h3:
         specifier: 2.0.8
         version: 2.0.8(crossws@0.4.17(srvx@1.0.9))(ocache@0.3.2)
@@ -279,9 +279,6 @@ importers:
       '@everyplace/ai-context':
         specifier: workspace:*
         version: link:packages/ai-context
-      '@everyplace/ai-handoff':
-        specifier: workspace:*
-        version: link:packages/ai-handoff
       '@everyplace/ai-session-index':
         specifier: workspace:*
         version: link:packages/ai-session-index
@@ -341,12 +338,6 @@ importers:
         version: link:../ai-recovery
 
   packages/ai-context:
-    devDependencies:
-      oxlint:
-        specifier: 1.97.0
-        version: 1.97.0
-
-  packages/ai-handoff:
     devDependencies:
       oxlint:
         specifier: 1.97.0
@@ -4974,8 +4965,8 @@ packages:
     resolution: {integrity: sha512-vkrs/6Mg1EXWbCvZdTOtW5QQOsqkJmUgqzJpbmQhM8MyANT7QR9O5tsB9h+wna42+hMmtPUQwxdG/LIOK5xG6Q==}
     engines: {node: '>=22.20.0'}
 
-  fleetlink@0.0.1:
-    resolution: {integrity: sha512-wmCFnBvMrhZhwCQ70C+9czrF+FQK+DIEf+DsT9j8Q8IvT/vsZcTSpkrorZWpv38qo8qrQhfhWw/s/EiW+C1V7A==}
+  fleetlink@0.0.2:
+    resolution: {integrity: sha512-EoxVOlhcGgeMp9luZXru+FgHBTXy+e9zOEOpclizYdyZLD3LTihMTTym3qmNeC8Snggs9NslC3JMiV+vZclGjw==}
     engines: {node: '>=22.20.0'}
 
   flru@1.0.2:
@@ -11078,7 +11069,7 @@ snapshots:
 
   fleethosts@0.4.0: {}
 
-  fleetlink@0.0.1: {}
+  fleetlink@0.0.2: {}
 
   flru@1.0.2: {}
 

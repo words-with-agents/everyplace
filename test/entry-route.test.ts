@@ -78,7 +78,7 @@ test("static public routes skip session checks while root and app routes still c
 })
 
 test("public asset misses never enter signed-in workspace rendering", () => {
-  for (const path of ["/guide", "/guide/missing.webp", "/table/missing.webp", "/guides/migrate-from-executor/missing", "/everyplace-cli/missing.tgz", "/executor-logos-99.webp", "/executor-catalog.json/", "/plugin-catalog.json/"]) {
+  for (const path of ["/guide", "/guide/missing.webp", "/table/missing.webp", "/guides/migrate-from-executor/missing", "/everyplace-cli/missing.tgz", "/executor-logos-99.webp", "/executor-catalog.json/", "/executor-catalog.v2.json/", "/plugin-catalog.json/"]) {
     assert.equal(staticPublicRoute(url(path)), "missing-asset", path)
     assert.equal(entryRoute(url(path), true), "missing-asset", path)
   }
@@ -119,7 +119,7 @@ function compileApp(
     useRequestURL: () => requestUrl,
     useRouter: () => ({ replace: async () => {} }),
     useResponseHeader: () => vue.ref(""),
-    useEveryplaceSession: async () => ({ data: sessionRef, refresh: async () => { sessionRef.value = null } }),
+    useEveryplaceSession: async () => ({ data: sessionRef, error: vue.ref(null), refresh: async () => { sessionRef.value = null } }),
     useToast: () => ({ add() {} }),
     createError: (e: unknown) => new Error(String(e)),
     navigateTo: async () => {},

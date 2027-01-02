@@ -9,8 +9,8 @@ import { aggregateUsage } from "./model-library.mjs"
 import { isLocked, readNew, scanStat } from "./read.mjs"
 import { skippedText } from "./text.mjs"
 import {
-  clearDailyCacheOk, costAttribution, dailyCacheReady, dailyModelCostsQuery, dailySummaryFromQuery, dailySummaryQuery,
-  dailyTokensFromQuery, dailyTokensQuery, DAY, EVENT_KEEP_MS, groupedModelCostsQuery, hasher,
+  clearDailyCacheOk, costAttribution, dailyCacheReady, dailyModelCostsQuery, dailySourceCostsQuery, dailySummaryFromQuery, dailySummaryQuery,
+  dailyTokensCoverCostsQuery, dailyTokensFromQuery, dailyTokensQuery, DAY, EVENT_KEEP_MS, groupedModelCostsQuery, hasher,
   isDailyCacheOk, open, rebuildDailyCacheInTx, recentQuery, refreshDailyDays, setDailyCacheOk, skillSamplesQuery,
   summaryQuery, tokensQuery, utcDayRange, writer,
 } from "./store.mjs"
@@ -727,6 +727,7 @@ function prepareHandle(db) {
       AND NOT EXISTS (SELECT 1 FROM model_attribution WHERE id = events.id) RETURNING ts`),
     getCursor: db.prepare("SELECT cursor FROM files WHERE id = ?"),
     putCursor: db.prepare("INSERT OR REPLACE INTO files (id, cursor, mtime) VALUES (?, ?, ?)"),
+    getSession: db.prepare("SELECT e.end_ts, s.project FROM events e LEFT JOIN session_state s ON s.id = e.id WHERE e.id = ?"),
     readMoved: null,
     clearMoved: null,
   }
@@ -927,7 +928,8 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
           INSERT INTO _daily_moved VALUES (coalesce(old.ts, old.end_ts) / 86400000);
         END;
         CREATE TEMP TRIGGER IF NOT EXISTS _session_project_changed AFTER UPDATE OF project ON session_state
-        WHEN old.project IS NOT new.project
+        -- The collector tracks NULL-to-project changes by session day range.
+        WHEN old.project IS NOT NULL AND old.project IS NOT new.project
         BEGIN
           INSERT INTO _daily_moved VALUES (-1);
         END;
@@ -1026,6 +1028,8 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
     if (sanitized?.length !== records.length) throw new Error("Usage batch was not delivered.")
     begin()
     for (const record of sanitized) {
+      const mayAttribute = dailyCacheValid && record.kind === "session" && record.project
+      const stored = mayAttribute ? stmts.getSession.get(record.id) : undefined
       const at = write({
         ...record,
         name: record.name == null ? record.name : label(record.name),
@@ -1034,8 +1038,10 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
       if (at != null && at >= 0) {
         const startDay = Math.floor(at / DAY)
         allDirtyDayNums.add(startDay)
-        if (record.kind === "session" && record.project && record.endTs != null && record.endTs > at) {
-          const endDay = Math.floor(record.endTs / DAY)
+        // Only a session's first project sticks, and it moves the costs of every day already stored.
+        // `at` is the earliest start, but the stored session can end after this record.
+        if (mayAttribute && !stored?.project) {
+          const endDay = Math.floor(Math.max(record.endTs ?? at, stored?.end_ts ?? at) / DAY)
           if (endDay - startDay <= 14) {
             for (let d = startDay + 1; d <= endDay; d++) allDirtyDayNums.add(d)
           } else {
@@ -1561,6 +1567,11 @@ export async function usageCosts(where, { groupBy = "actor", from, to, skipColle
     if (dailyDim && range && range.endDay !== null && dailyCacheReady(db)) {
       const rows = db.prepare(dailyModelCostsQuery(dailyDim)).iterate(range.startDay, range.endDay)
       return aggregateGroupedCosts(rows, { groupBy, emptyToNull: true })
+    }
+    if (groupBy === "source" && range && range.endDay !== null && dailyCacheReady(db)
+      && db.prepare(dailyTokensCoverCostsQuery).get(range.startDay, range.endDay).covered) {
+      const rows = db.prepare(dailySourceCostsQuery).iterate(range.startDay, range.endDay)
+      return aggregateGroupedCosts(rows, { groupBy })
     }
     const links = groupBy === "pr" ? pullRequests(where, hasher(db)) : null
     const spec = EVENT_COST_SPEC.get(groupBy) ?? { dimExpr: "NULL", needAttr: false, needSession: false }

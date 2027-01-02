@@ -9,7 +9,7 @@ import { DatabaseSync } from "node:sqlite"
 import { listActions } from "../cli/src/actions.mjs"
 import { superviseOnce, ward } from "../cli/src/recovery.mjs"
 import { memoryState } from "../cli/src/recovery-signals.mjs"
-import { classify, sendMessage } from "../cli/src/recovery-t3.mjs"
+import { classify, DEAD, latestRuns, sendMessage } from "../cli/src/recovery-t3.mjs"
 import { FAILURES, createT3 } from "./fixtures/recovery-t3.mjs"
 
 const MIN = 60_000
@@ -236,6 +236,23 @@ test("leaves alone what is not its own to revive", async (t) => {
   assert.deepEqual(w.actions(), [], "nothing was done to them, so nothing is logged")
 })
 
+test("an untracked pass reads only dead runs, and tracking a thread brings every status back", async (t) => {
+  const w = ward_(t)
+  const statuses = ["queued", "preparing", "starting", "running", "waiting", "completed", "rolled_back", "failed", "interrupted", "cancelled"]
+  for (const status of statuses) {
+    for (const [suffix, options] of [["", {}], ["-stopped", { stop: true }], ["-unstarted", { started: false }], ["-failure", { failure: FAILURES.transient }]])
+      w.t3.thread(status + suffix).run(status + suffix, 1, "failed", T0 - MIN).run(status + suffix, 2, status, T0, options)
+  }
+  w.t3.thread("old").run("old", 1, "completed", T0 - 30 * 24 * 60 * MIN)
+  const since = new Date(T0 - 60 * MIN).toISOString()
+  const tracked = latestRuns(w.t3.t3dir, since, ["old"])
+  assert.equal(tracked.length, statuses.length * 4 + 1)
+  const untracked = latestRuns(w.t3.t3dir, since)
+  assert.deepEqual(untracked, tracked.filter(run => DEAD.includes(run.status)))
+  assert.deepEqual(untracked.filter(run => run.dead), tracked.filter(run => run.dead))
+  assert.deepEqual([...new Set(untracked.map(run => run.status))].sort(), [...DEAD].sort())
+})
+
 test("a thread that finishes after a revival is discharged", async (t) => {
   const w = ward_(t, {}, { subprocess: true })
   w.t3.dead("a", T0, FAILURES.transient)
@@ -383,6 +400,19 @@ test("a quota death without a reset leaves when Teleproxy has an account with ca
   assert.match(w.sends()[0].text, /usage limit/)
   await w.tick(T0 + 3 * MIN, { send: true })
   assert.deepEqual(w.sends().map(call => call.thread), ["a", "b"])
+})
+
+test("a successful pool report without a reset clears the cached quota deadline", async (t) => {
+  let capacity = { available: false, resetAt: T0 + 30 * MIN }
+  const w = ward_(t, { capacity: async () => capacity })
+  w.t3.dead("a", T0, FAILURES.quota)
+  w.t3.behave({ default: "hold" })
+  await w.tick(T0 + 10 * MIN, { send: true })
+  capacity = { available: false }
+  await w.tick(T0 + 20 * MIN, { send: true })
+  capacity = undefined
+  await w.tick(T0 + 31 * MIN, { send: true })
+  assert.deepEqual(w.sends(), [])
 })
 
 test("a quota death leaves when the reset Teleproxy knows has passed", async (t) => {
@@ -603,9 +633,8 @@ test("recovery indexes existing actions databases, memoizes capacity per provide
 
   const db = new DatabaseSync(join(w.data, "actions.db"), { readOnly: true })
   t.after(() => db.close())
-  const wardPlan = db.prepare("EXPLAIN QUERY PLAN SELECT * FROM recovery_threads WHERE state IN ('observation','icu','review') ORDER BY died_at").all().map(r => r.detail)
+  assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'recovery_threads_ward_idx'").get())
   const breakerPlan = db.prepare("EXPLAIN QUERY PLAN SELECT COUNT(*) AS n FROM recovery_deaths WHERE provider = ? AND cause = 'provider_outage' AND at BETWEEN ? AND ?").all("codex", T0 - 5 * MIN, T0).map(r => r.detail)
-  assert.ok(wardPlan.some(d => d.includes("recovery_threads_state_died_idx")), wardPlan.join(" | "))
   assert.ok(breakerPlan.some(d => d.includes("recovery_deaths_provider_cause_at_idx")), breakerPlan.join(" | "))
 
   // A subsequent idle tick writes nothing to actions.db.
@@ -624,6 +653,52 @@ test("recovery indexes existing actions databases, memoizes capacity per provide
   await w.tick(T0 + 3 * MIN, { capacity: async provider => (calls.push(provider), undefined) })
   assert.deepEqual(calls.sort(), ["claudeAgent", "codex"])
 })
+})
+
+test("ward queries read only the active rows, in the same order, on empty and analyzed tables", async (t) => {
+  const w = ward_(t)
+  // An actions.db from before the ward index: the next open adds it.
+  await w.tick(T0)
+  const file = join(w.data, "actions.db")
+  const db = new DatabaseSync(file)
+  t.after(() => db.close())
+  db.exec("DROP INDEX recovery_threads_ward_idx")
+
+  const queries = new Set()
+  const prepare = DatabaseSync.prototype.prepare
+  const spy = t.mock.method(DatabaseSync.prototype, "prepare", function (sql) {
+    if (/^SELECT \* FROM recovery_threads .*WHERE state IN/.test(sql)) queries.add(sql)
+    return prepare.call(this, sql)
+  })
+  await w.tick(T0 + MIN)
+  ward(w.data)
+  spy.mock.restore()
+  const [inWard, wardList] = queries
+  assert.equal(queries.size, 2)
+  assert.match(inWard, /ORDER BY died_at$/)
+  assert.match(wardList, /ORDER BY CASE state/)
+  const plan = sql => db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map(row => row.detail)
+  const checkPlans = () => {
+    assert.deepEqual(plan(inWard), ["SCAN recovery_threads USING INDEX recovery_threads_ward_idx"])
+    assert.equal(plan(wardList)[0], "SCAN recovery_threads USING INDEX recovery_threads_ward_idx")
+  }
+  checkPlans()
+
+  // Ties and missing deaths in every state, among many closed threads.
+  const insert = db.prepare("INSERT INTO recovery_threads (thread, state, died_at, entered_at, updated_at) VALUES (?, ?, ?, 0, ?)")
+  const states = ["review", "ignored", "icu", "discharged", "observation"]
+  db.exec("BEGIN")
+  for (let i = 0; i < 2000; i++) insert.run(`closed-${i}`, i % 2 ? "ignored" : "discharged", i % 50 || null, T0)
+  for (let i = 0; i < 20; i++) insert.run(`mixed-${i}`, states[i % 5], [7, null, 3][i % 3], T0)
+  db.exec("COMMIT")
+  checkPlans()
+  db.exec("ANALYZE")
+  checkPlans()
+
+  const ids = sql => db.prepare(sql).all().map(row => row.thread)
+  const unindexed = sql => sql.replace("INDEXED BY recovery_threads_ward_idx", "NOT INDEXED")
+  assert.equal(ids(inWard).length, 12)
+  for (const sql of [inWard, wardList]) assert.deepEqual(ids(sql), ids(unindexed(sql)))
 })
 
 test("superviseOnce batches synchronous actions.db mutations into atomic transactions", async (t) => {

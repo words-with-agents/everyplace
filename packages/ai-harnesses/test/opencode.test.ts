@@ -190,7 +190,7 @@ async function collectFrames(chunks: Uint8Array[]) {
     for (const chunk of chunks) yield chunk
   }
   await expect((async () => {
-    for await (const frame of frames(source())) received.push(frame)
+    for await (const frame of frames(source(), "")) received.push(frame)
   })()).rejects.toThrow("OpenCode event stream disconnected")
   return received
 }
@@ -230,7 +230,7 @@ test("parses SSE frames across CRLF, LF, mixed and split chunk boundaries", asyn
   expect(await collectFrames(pieces)).toEqual([{ blob: bigValue }])
 })
 
-function mockOpenCodeStream(v2: boolean, events: { type: string, payload: Record<string, unknown> }[]) {
+function mockOpenCodeStream(v2: boolean, events: { type: string, payload: Record<string, unknown> }[], session = "s1") {
   const encoder = new TextEncoder()
   const stream = new ReadableStream<Uint8Array<ArrayBuffer>>({
     start(controller) {
@@ -249,7 +249,7 @@ function mockOpenCodeStream(v2: boolean, events: { type: string, payload: Record
     async json() { return {} },
     async subscribe() { return stream },
   }
-  return openCodeTurn(api, "s1", undefined, "hi", [], true)
+  return openCodeTurn(api, session, undefined, "hi", [], true)
 }
 
 test.each([false, true])("preserves OpenCode reasoning delta and snapshot semantics (v2=%s)", async v2 => {
@@ -379,4 +379,53 @@ test("handles 5000 reasoning blocks interleaved with tool flushes cleanly", asyn
     { type: "text", id: "m1:text:9999", phase: "final", messageId: "m1", text: "done" },
   ])
   expect(events.at(-1)).toMatchObject({ type: "terminal", outcome: "completed" })
+})
+
+test.each([false, true])("keeps two interleaved sessions apart when one mentions the other's id (v2=%s)", async v2 => {
+  const text = (sessionID: string, value: string) => v2
+    ? { type: "session.text.ended", payload: { sessionID, assistantMessageID: "m_" + sessionID, ordinal: 0, text: value } }
+    : { type: "message.part.updated", payload: { part: { sessionID, messageID: "m_" + sessionID, id: "p_" + sessionID, type: "text", text: value } } }
+  const end = (sessionID: string) => ({ type: v2 ? "session.execution.succeeded" : "session.idle", payload: { sessionID } })
+  const feed = [
+    text("ses_a", "from a"), text("ses_b", "from b"),
+    text("ses_b", "from b about ses_a"), end("ses_b"),
+    text("ses_a", "from a, done"), end("ses_a"),
+  ]
+  const parse = vi.spyOn(JSON, "parse")
+  onTestFinished(() => parse.mockRestore())
+  const run = async (session: string) => {
+    parse.mockClear()
+    const turn = mockOpenCodeStream(v2, feed, session)
+    await turn.ready
+    const events = await collect(turn.events)
+    return { events, parsed: parse.mock.calls.length }
+  }
+  // Session a parses its own three events and the one that mentions it, but reports only its own text.
+  expect(await run("ses_a")).toMatchObject({ parsed: 4, events: [
+    { type: "text", phase: "final", messageId: "m_ses_a", text: "from a, done" }, { type: "terminal", outcome: "completed" },
+  ] })
+  expect(await run("ses_b")).toMatchObject({ parsed: 3, events: [
+    { type: "text", phase: "final", messageId: "m_ses_b", text: "from b about ses_a" }, { type: "terminal", outcome: "completed" },
+  ] })
+})
+
+test("closes the event stream when a permission reply fails", async () => {
+  let subscription: AbortSignal | undefined
+  const api = {
+    prefix: "", v2: false,
+    async json(path: string) {
+      if (path.startsWith("/permission/")) throw new Error("reply refused")
+    },
+    async subscribe(signal: AbortSignal) {
+      subscription = signal
+      return (async function* () {
+        yield new TextEncoder().encode("data: " + JSON.stringify({ type: "permission.asked", properties: { sessionID: "s1", id: "per" } }) + "\n\n")
+        await new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)))
+      })()
+    },
+  } as unknown as Server
+  const turn = openCodeTurn(api, "s1", {}, "hello", [], true)
+  await turn.ready
+  expect(await collect(turn.events)).toEqual([{ type: "terminal", outcome: "failed", reason: "reply refused" }])
+  await vi.waitFor(() => expect(subscription?.aborted).toBe(true))
 })

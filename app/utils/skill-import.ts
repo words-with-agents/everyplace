@@ -1,6 +1,8 @@
 // What the Add skill modal and the Source tab call. npm and GitHub go through GET /api/import; a skill index
 // sits on any host, so the browser reads it directly, without cookies, and only when that host allows it (CORS).
 import { checkDigest, formatSource, ImportError, indexEntries, LIMITS, parseSource, readLimited, skillName, skillsInArchive, type ImportedSkill } from "../../shared/skill-import.ts"
+import { trimEndChars } from "../../shared/trim-end.ts"
+import { problemText } from "./services.ts"
 
 const INDEX_PATHS = ["/.well-known/agent-skills/index.json", "/.well-known/skills/index.json"]
 const IMPORT_CONCURRENCY = 6
@@ -56,7 +58,7 @@ export async function saveSkillBatch<T, R>(
 export function indexCandidates(url: string) {
   const at = new URL(url)
   if (at.pathname.endsWith(".json")) return [at.toString()]
-  const base = at.pathname.replace(/\/+$/, "")
+  const base = trimEndChars(at.pathname, "/")
   return INDEX_PATHS.map((path) => new URL(`${base}${path}`, at.origin).toString())
 }
 
@@ -127,7 +129,5 @@ export async function importSkills(input: string): Promise<ImportedSkill[]> {
 
 /** The message to show for a failed import: ours as written, the server's from its JSON body. */
 export function importFailure(error: unknown) {
-  if (error instanceof ImportError) return error.message
-  const message = (error as { data?: { message?: unknown } })?.data?.message
-  return typeof message === "string" && message ? message : "Couldn't read that source. Check the name and that it's public."
+  return error instanceof ImportError ? error.message : problemText(error)
 }

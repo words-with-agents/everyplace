@@ -101,9 +101,9 @@ async function save() {
     emit("refresh")
     emit("created", item.id)
   } catch (error) {
-    const conflict = (error as { statusCode?: number }).statusCode === 409
+    const conflict = !!(error as { data?: { data?: { current?: Item } } }).data?.data?.current
     toast.add({ title: props.workflow ? "Couldn’t save this template" : "Couldn’t save this skill",
-      description: conflict ? "Reopen the latest version before editing." : "Check the name and try again.", color: "error" })
+      description: conflict ? "Reopen the latest version before editing." : problemText(error), color: "error" })
   } finally {
     saving.value = false
   }

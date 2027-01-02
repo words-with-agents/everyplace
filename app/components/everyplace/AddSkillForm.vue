@@ -42,7 +42,14 @@ watch([way, pasted, importSource], () => {
   failure.value = ""
 })
 
-const existing = (name: string) => props.workspace.items.find((item) => item.kind === "skill" && item.name === name)
+const skillsByName = computed(() => {
+  const byName = new Map<string, Item>()
+  for (const item of props.workspace.items) {
+    if (item.kind === "skill" && !byName.has(item.name)) byName.set(item.name, item)
+  }
+  return byName
+})
+const existing = (name: string) => skillsByName.value.get(name)
 
 function previewPaste() {
   const name = skillSlug(skillFields(pasted.value).name)
@@ -94,7 +101,12 @@ async function lookUp() {
 }
 
 const chosen = computed(() => candidates.value.filter((c) => c.selected))
-const duplicate = (name: string) => chosen.value.filter(c => c.name === name).length > 1
+const nameCounts = computed(() => {
+  const counts = new Map<string, number>()
+  for (const { name } of chosen.value) counts.set(name, (counts.get(name) ?? 0) + 1)
+  return counts
+})
+const duplicate = (name: string) => (nameCounts.value.get(name) ?? 0) > 1
 const invalid = computed(() => chosen.value.some(c => !SKILL_NAME.test(c.name) || duplicate(c.name) || !c.body.trim()))
 const canSave = computed(() =>
   way.value === "write" ? !!writeName.value && !existing(writeName.value) : chosen.value.length > 0 && !invalid.value,
@@ -145,10 +157,7 @@ async function save() {
         ]
       : chosen.value.slice()
   if (!batch.length) return
-  const existingByName = new Map<string, Item>()
-  for (const item of props.workspace.items) {
-    if (item.kind === "skill" && !existingByName.has(item.name)) existingByName.set(item.name, item)
-  }
+  const existingByName = skillsByName.value
   saving.value = true
   let failed = 0
   let last: Item | undefined
@@ -252,7 +261,11 @@ async function save() {
         <p v-if="failure" class="text-sm text-error" role="alert">{{ failure }}</p>
 
         <ul v-if="way !== 'write' && candidates.length" class="max-h-72 overflow-y-auto px-1">
-          <li v-for="(candidate, index) in candidates" :key="index" class="flex items-start gap-3 py-3">
+          <li
+            v-for="(candidate, index) in candidates" :key="index"
+            v-memo="[candidate, candidate.name, candidate.body, candidate.selected, duplicate(candidate.name), existing(candidate.name)?.version]"
+            class="flex items-start gap-3 py-3"
+          >
             <UiCheckbox v-model="candidate.selected" class="mt-0.5" :aria-label="`Include ${candidate.name}`" />
             <div class="min-w-0 flex-1">
               <input

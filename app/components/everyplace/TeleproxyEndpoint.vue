@@ -4,7 +4,7 @@ import { ProxyEndpoint } from "../../../shared/teleproxy"
 
 const props = defineProps<{ workspaceId: string; machine: { id: string; name: string } }>()
 const path = `/api/workspaces/${props.workspaceId}/teleproxy-endpoint` as const
-const { data, status, refresh } = useFetch(path, { server: false, key: path + props.machine.id })
+const { data, status, error: unread, refresh } = useFetch(path, { server: false, key: path + props.machine.id })
 const endpoint = computed(() => data.value?.endpoint)
 const draft = ref({ hostname: "", address: "" })
 const editing = ref(false)
@@ -31,8 +31,8 @@ async function save(value: ProxyEndpoint | null) {
     showSetup.value = !!value
     editing.value = false
     draft.value = { hostname: "", address: "" }
-  } catch {
-    error.value = "Couldn’t save the endpoint. Check the primary server and try again."
+  } catch (cause) {
+    error.value = `Couldn’t save the endpoint. ${problemText(cause)}`
   } finally {
     busy.value = false
   }
@@ -44,7 +44,7 @@ async function save(value: ProxyEndpoint | null) {
     <h2 class="font-medium">Direct endpoint</h2>
     <p v-if="status === 'pending'" class="text-muted">Loading endpoint…</p>
     <div v-else-if="data?.machineId !== machine.id" class="flex items-center gap-2">
-      Check the primary server.
+      <p role="alert">{{ unread ? `Couldn’t load the endpoint. ${problemText(unread)}` : "Check the primary server." }}</p>
       <UiButton label="Reload" variant="outline" size="sm" @click="refresh()" />
     </div>
     <form v-else-if="!endpoint || editing" class="space-y-3" @submit.prevent="save(draft)">

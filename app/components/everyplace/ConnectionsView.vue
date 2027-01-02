@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import ConnectionEditor, { type ConnectionRequest } from "./ConnectionEditor.vue"
-import AddConnections from "./AddConnections.vue"
+import type { ConnectionRequest } from "./ConnectionEditor.vue"
 import LoadError from "./LoadError.vue"
 import { isLandingfolioMcp } from "~~/shared/connection-url"
 import { claudeConnector } from "~~/shared/chat"
 import { connectionConfig, logoStyle, searchCatalog, type CatalogApp } from "~/utils/connection-catalog"
-import { availableConnectionApps, canRecordDirectRead, connectionHost as host, indexCatalog, linkedConnection, matchesConnection, recordDirectRead, type ConnectionInventoryApp, type ConnectionRow } from "~/utils/connection-migration"
+import { availableConnectionApps, canRecordDirectRead, connectionRows, connectionSearchIndex, filterConnections, inventoryDisplay, connectionHost as host, indexCatalog, linkedConnection, recordDirectRead, type ConnectionInventoryApp, type ConnectionRow } from "~/utils/connection-migration"
 import AgentMatrix from "./AgentMatrix.vue"
 import PluginTargets from "./PluginTargets.vue"
 import ConnectionAccountStatus from "./ConnectionAccountStatus.vue"
@@ -14,7 +13,9 @@ import CopyPrompt from "./CopyPrompt.vue"
 import type { Item, WorkspaceDetail } from "../../../shared/workspace"
 import type { PaletteTarget } from "./CommandPalette.vue"
 
+const AddConnections = defineAsyncComponent(() => import("./AddConnections.vue"))
 const ConnectionDiagnostics = defineAsyncComponent(() => import("./ConnectionDiagnostics.vue"))
+const ConnectionEditor = defineAsyncComponent(() => import("./ConnectionEditor.vue"))
 const ExecutorImport = defineAsyncComponent(() => import("./ExecutorImport.vue"))
 const moreSetupOpen = ref(false)
 const diagnosticsOpen = ref(false)
@@ -23,8 +24,6 @@ const props = defineProps<{
   workspace: WorkspaceDetail
   itemId?: string
   linkedAppId?: string | null
-  inventory: ConnectionInventoryApp[]
-  rows: ConnectionRow<Item>[]
   catalog?: CatalogApp[]
   catalogStatus: "idle" | "pending" | "success" | "error"
   /** An app to add, or a term to find in all apps, chosen in the search. */
@@ -35,12 +34,17 @@ const toast = useToast()
 
 const items = computed(() => props.workspace.items)
 const connections = computed(() => items.value.filter((item) => item.kind === "connection"))
+const inventory = computed(() => inventoryDisplay(props.workspace.inventory, connections.value))
+const catalogIndex = computed(() => props.catalog ? indexCatalog(props.catalog) : undefined)
+// Made here, not in Workspace, so the server sends the list instead of "No connections yet".
+const rows = computed(() => connectionRows(connections.value, inventory.value, catalogIndex.value ?? []))
 const query = ref("")
 const term = computed(() => query.value.trim())
-const hasInventory = computed(() => !!props.inventory?.length)
+const hasInventory = computed(() => !!inventory.value.length)
 const current = computed(() => props.workspace.machines.filter((m) => m.revision >= props.workspace.revision).length)
 
-const filtered = computed(() => term.value ? props.rows.filter(row => matchesConnection(row, term.value)) : props.rows)
+const searchIndex = computed(() => connectionSearchIndex(rows.value))
+const filtered = computed(() => term.value ? filterConnections(rows.value, searchIndex.value, term.value) : rows.value)
 const rowId = (row: ConnectionRow<Item>) => row.app?.slug ?? row.items[0]!.id
 const rowName = (row: ConnectionRow<Item>) => row.app?.name ?? row.items[0]!.name
 const selectedId = ref(props.itemId)
@@ -69,7 +73,7 @@ const categories = computed(() => {
   const values = new Set(props.catalog?.map(app => app.category))
   return ["All categories", "Direct MCP", ...Array.from(values).sort()]
 })
-const available = computed(() => availableConnectionApps(props.catalog ?? [], connections.value, props.inventory))
+const available = computed(() => availableConnectionApps(props.catalog ?? [], connections.value, inventory.value))
 const matches = computed(() => term.value ? searchCatalog(available.value, term.value, category.value) : [])
 const pageSize = 48
 const page = ref(1)
@@ -84,11 +88,10 @@ function changePage(next: number) {
   browse.value?.scrollIntoView({ block: "start" })
 }
 
-const catalogIndex = computed(() => props.catalog ? indexCatalog(props.catalog) : undefined)
 const rowLogos = computed(() => {
   const index = catalogIndex.value
   const logos = new Map<ConnectionRow<Item>, ReturnType<typeof logoStyle>>()
-  for (const row of props.rows) {
+  for (const row of rows.value) {
     const item = row.items[0]
     const icon = row.icon ?? (item
       ? (index?.byHost.get(host(item.body)) ?? index?.byName.get(item.name))?.icon
@@ -101,7 +104,9 @@ const connectedLogo = (row: ConnectionRow<Item>) => rowLogos.value.get(row)
 
 const editor = useTemplateRef("editor")
 const request = shallowRef<ConnectionRequest>()
+const editorMounted = ref(false)
 function edit(options: ConnectionRequest = {}) {
+  editorMounted.value = true
   request.value = options
 }
 const verifying = ref(false)
@@ -123,8 +128,8 @@ async function confirmRead() {
   try {
     await $fetch(`/api/workspaces/${read.workspaceId}/inventory`, { method: "POST", body: { ...read.report, profile: read.profile } })
     toast.add({ title: "Direct read verified" })
-  } catch {
-    toast.add({ title: "Couldn’t record the direct read", description: "Refresh the connection and try again after checking the read.", color: "error" })
+  } catch (error) {
+    toast.add({ title: "Couldn’t record the direct read", description: problemText(error), color: "error" })
   } finally {
     verifying.value = false
     savingRead.value = false
@@ -138,15 +143,19 @@ function configCopied(items: Item[]) {
 }
 
 const picker = useTemplateRef("picker")
+const pickerMounted = ref(false)
 function browseApps() {
+  pickerMounted.value = true
   picker.value?.open()
 }
+// The first request loads the picker, which opens once it is in the page.
+watch(picker, loaded => loaded?.open())
 defineExpose({ browseApps })
 onMounted(() => {
   const item = connections.value.find(item => item.id === props.itemId)
   if (item) edit({ item })
 })
-const linkedApp = computed(() => linkedConnection(props.linkedAppId, props.rows, catalogIndex.value ?? props.catalog))
+const linkedApp = computed(() => linkedConnection(props.linkedAppId, rows.value, catalogIndex.value ?? props.catalog))
 const linkedAppReady = computed(() => !!linkedApp.value && (props.catalogStatus === "success" || !!linkedApp.value.app))
 watch([() => props.linkedAppId, linkedAppReady], ([id, ready]) => {
   if (id === undefined) return
@@ -275,9 +284,9 @@ const actions = (item: Item) => [
             </div>
             <UiCopyButton size="sm" variant="outline" label="Copy MCP configuration" :value="connectionConfig([item])" @copy="configCopied([item])" />
             <UiButton v-if="canRecordDirectRead(selected.app, item)" size="sm" variant="outline" label="Record verified read" @click="reviewRead(selected.app, item)" />
-            <UiDropdownMenu v-slot="{ trigger }" :items="actions(item)" :content="{ align: 'end' }">
+            <UiDeferredMenu v-slot="{ trigger }" :items="actions(item)" :content="{ align: 'end' }">
               <UiButton v-bind="trigger" variant="ghost" icon="i-lucide-ellipsis" :loading="editor?.busy === item.id" :aria-label="`Options for ${item.name}`" />
-            </UiDropdownMenu>
+            </UiDeferredMenu>
           </div>
         </div>
         <div v-if="!selected && !term && connections.length" class="flex flex-wrap items-center justify-between gap-2">
@@ -289,7 +298,7 @@ const actions = (item: Item) => [
         </div>
       </section>
 
-      <UiModal v-model:open="verifying" title="Record a verified direct read" description="Only confirm after a read-only task succeeds through this connection, without Executor.">
+      <LazyUiModal v-if="verifying" v-model:open="verifying" title="Record a verified direct read" description="Only confirm after a read-only task succeeds through this connection, without Executor.">
         <template #body>
           <div v-if="verification" class="space-y-2 text-sm">
             <p><strong>{{ verification.name }}</strong> · {{ verification.address }}</p>
@@ -300,7 +309,7 @@ const actions = (item: Item) => [
           <UiButton variant="ghost" label="Cancel" @click="verifying = false" />
           <UiButton label="Confirm successful read" :loading="savingRead" @click="confirmRead" />
         </template>
-      </UiModal>
+      </LazyUiModal>
 
       <section v-if="!term && !selected" class="flex flex-col gap-3 border-t border-default pt-4 text-sm">
         <details @toggle="moreSetupOpen = ($event.target as HTMLDetailsElement).open">
@@ -366,9 +375,9 @@ const actions = (item: Item) => [
       </section>
     </div>
 
-    <AddConnections ref="picker" :term="term" :workspace="workspace" :inventory="inventory" :rows="rows" :catalog="catalog" :catalog-status="catalogStatus"
+    <AddConnections v-if="pickerMounted" ref="picker" :term="term" :workspace="workspace" :inventory="inventory" :rows="rows" :catalog="catalog" :catalog-status="catalogStatus"
       @load-catalog="emit('loadCatalog')" @refresh="query = ''; emit('refresh')" />
-    <ConnectionEditor ref="editor" :request="request" :workspace="workspace" :inventory="inventory" :term="term" :panel="panel"
+    <ConnectionEditor v-if="editorMounted" ref="editor" :request="request" :workspace="workspace" :inventory="inventory" :term="term" :panel="panel"
       @refresh="emit('refresh')" @saved="query = ''" />
   </div>
 </template>

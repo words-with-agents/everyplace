@@ -40,6 +40,9 @@ const QUIET = 24 * HOUR // an observed thread that never got a newer run is drop
 const KEEP = 3 * 24 * HOUR
 const SHOW_CONCURRENCY = 6
 const WARD = ["observation", "icu", "review"]
+// Literal values, because SQLite cannot match bound ones to the partial index. The queries name that index: on its own,
+// SQLite picks the (state, died_at) one and sorts.
+const IN_WARD = `state IN (${WARD.map(state => `'${state}'`).join(", ")})`
 const LEDGER_CAUSES = ["quota", "provider_outage", "memory", "restart", "transient"]
 
 // recovery_breakers and recovery_kv are state (one row per provider or key, overwritten) and need no limit.
@@ -60,6 +63,7 @@ const SCHEMA = `
     wake TEXT, next_at INTEGER, entered_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS recovery_threads_state_died_idx ON recovery_threads(state, died_at);
+  CREATE INDEX IF NOT EXISTS recovery_threads_ward_idx ON recovery_threads(died_at) WHERE ${IN_WARD};
   CREATE TABLE IF NOT EXISTS recovery_deaths (run TEXT PRIMARY KEY, thread TEXT NOT NULL, provider TEXT, cause TEXT NOT NULL, at INTEGER NOT NULL);
   CREATE INDEX IF NOT EXISTS recovery_deaths_provider_cause_at_idx ON recovery_deaths(provider, cause, at);
   CREATE TABLE IF NOT EXISTS recovery_breakers (
@@ -72,7 +76,7 @@ const SCHEMA = `
 
 const RECOVERY_OBJECTS = [
   "recovery_threads", "recovery_deaths", "recovery_breakers", "recovery_claims", "recovery_kv",
-  "recovery_threads_state_died_idx", "recovery_deaths_provider_cause_at_idx",
+  "recovery_threads_state_died_idx", "recovery_threads_ward_idx", "recovery_deaths_provider_cause_at_idx",
 ]
 const RECOVERY_SCHEMA_CHECK = `SELECT count(*) AS n FROM sqlite_master WHERE type IN ('table', 'index') AND name IN (${RECOVERY_OBJECTS.map(name => `'${name}'`).join(", ")})`
 
@@ -132,9 +136,9 @@ function stmt(c, sql) {
   return prepared
 }
 
-const IN_WARD_SQL = `SELECT * FROM recovery_threads WHERE state IN (${WARD.map(() => "?").join(",")}) ORDER BY died_at`
+const IN_WARD_SQL = `SELECT * FROM recovery_threads INDEXED BY recovery_threads_ward_idx WHERE ${IN_WARD} ORDER BY died_at`
 const thread = (c, id) => stmt(c, "SELECT * FROM recovery_threads WHERE thread = ?").get(id)
-const inWard = c => stmt(c, IN_WARD_SQL).all(...WARD)
+const inWard = c => stmt(c, IN_WARD_SQL).all()
 /** Whether the thread's latest run is still the death it is in the ward for. A resumed thread keeps its place but takes no turn. */
 const stillDead = (c, row) => c.latest.get(row.thread)?.run === row.run
 const breaker = (c, provider) => stmt(c, "SELECT * FROM recovery_breakers WHERE provider = ?").get(provider)
@@ -384,7 +388,7 @@ async function wake(c) {
     } else if (w.kind === "capacity" && !(row.next_at > c.now)) {
       if (!capacities.has(row.provider)) capacities.set(row.provider, await c.capacity(row.provider))
       const capacity = capacities.get(row.provider)
-      const resetAt = capacity?.resetAt ?? w.resetAt
+      const resetAt = capacity ? capacity.resetAt : w.resetAt
       if (resetAt !== w.resetAt) put(c, row.thread, { wake: { ...w, resetAt } })
       if (!waking.capacity.has(row.provider) && (capacity?.available || (resetAt && resetAt <= c.now))) {
         waking.capacity.add(row.provider)
@@ -552,7 +556,7 @@ export function ward(dir, now = Date.now()) {
   const db = openState(dir)
   try {
     const breakers = db.prepare("SELECT * FROM recovery_breakers ORDER BY opened_at").all()
-    const rows = db.prepare(`SELECT * FROM recovery_threads WHERE state IN ('observation', 'icu', 'review') ORDER BY CASE state WHEN 'icu' THEN 0 WHEN 'review' THEN 1 ELSE 2 END, died_at`).all()
+    const rows = db.prepare(`SELECT * FROM recovery_threads INDEXED BY recovery_threads_ward_idx WHERE ${IN_WARD} ORDER BY CASE state WHEN 'icu' THEN 0 WHEN 'review' THEN 1 ELSE 2 END, died_at`).all()
     return {
       send: readSettings(dir).send,
       threads: rows.map(row => ({

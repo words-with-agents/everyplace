@@ -568,7 +568,7 @@ test("saveItem create takes 1 D1 RTT and preserves 404 stranger, 409 profile mis
   env.reset()
   await assert.rejects(
     saveItem(env.d1, "owner", ws.id, { kind: "instruction", name: "tone.md", body: "Dup" }),
-    { status: 409, message: "This profile already has a instruction named tone.md." },
+    { status: 409, message: "This profile already has an instruction named tone.md." },
   )
   assert.equal(env.rpcs, 1)
   assert.equal(env.historyCount(ws.id), histBeforeErrors)

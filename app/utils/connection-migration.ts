@@ -207,8 +207,12 @@ export function connectionSearchText({ app, catalogName, items }: ConnectionRow<
   return [app?.name, app?.slug, catalogName, ...items.flatMap(item => [item.name, new URL(item.body).host])].join(" ")
 }
 
-export function matchesConnection(row: ConnectionRow<Connection>, term: string) {
-  return connectionSearchText(row).toLowerCase().includes(term.toLowerCase())
+/** The lowercase text of each row, in row order. Build it once per list and pass it to `filterConnections`. */
+export const connectionSearchIndex = (rows: ConnectionRow<Connection>[]) => rows.map(row => connectionSearchText(row).toLowerCase())
+
+export function filterConnections<T extends Connection>(rows: ConnectionRow<T>[], index: string[], term: string) {
+  const needle = term.toLowerCase()
+  return rows.filter((_, i) => index[i]!.includes(needle))
 }
 
 export { readPreference, readPreferenceComputer, readPreferenceName } from "../../shared/read-preference.ts"

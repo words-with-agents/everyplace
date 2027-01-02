@@ -97,7 +97,7 @@ export function useConnectedApps(machine: () => MachineView) {
   }, { immediate: true })
 
   watch(active, (shouldPoll) => {
-    if (shouldPoll) interval?.resume()
+    if (shouldPoll && !import.meta.server) interval?.resume()
     else interval?.pause()
   }, { immediate: true })
 

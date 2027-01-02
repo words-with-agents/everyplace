@@ -162,9 +162,9 @@ test("discovery requires both opt-ins and sends only bounded, anonymized peer re
   writeFileSync(join(cwd, "sync.mjs"), `
     globalThis.fetch = async (url, init) => {
       if (init.headers.authorization !== "Bearer local-token") throw new Error("Missing token")
-      if (url.pathname === "/api/device/sync") return Response.json({ revision: 1, discoveryId: process.env.ENABLED })
+      if (url.pathname === "/api/device/sync") return Response.json({ revision: 1, items: [], discoveryId: process.env.ENABLED })
       if (url.pathname !== "/api/device/tailscale") throw new Error("Unexpected route")
-      console.log(init.body)
+      console.log("tailscale:" + init.body)
       return Response.json({ shared: true })
     }
     await import(${JSON.stringify(cli.href)})
@@ -174,7 +174,7 @@ test("discovery requires both opt-ins and sends only bounded, anonymized peer re
       cwd, env: { ...env, STATUS: JSON.stringify(snapshot), ENABLED: enabled ? "ts_abc" : "" },
     })
     assert.equal(result.status, 0, result.stderr)
-    return result.stdout.trim()
+    return result.stdout.split("\n").filter(line => line.startsWith("tailscale:")).map(line => line.slice("tailscale:".length)).join("\n")
   }
   assert.equal(await sync(true, false), "")
   assert.equal(await sync(false, true), "")

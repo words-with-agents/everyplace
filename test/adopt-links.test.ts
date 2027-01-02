@@ -130,7 +130,7 @@ test("sync imports required local files and adopts the opted-in links together",
   mkdirSync(data)
   writeFileSync(join(data, "config.json"), JSON.stringify({ server: "https://example.test", token: "token" }))
   t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
-    if (url.pathname === "/api/device/unpair") return Response.json({})
+    if (url.pathname === "/api/device/unpair") return Response.json({ ok: true })
     assert.equal(url.pathname, "/api/device/sync")
     const body = JSON.parse(String(init.body))
     return Response.json({ revision: 1, items: body.since === -1 ? items : undefined })
@@ -209,7 +209,7 @@ test("status and unpair continue when an adopted skills directory becomes a file
   assert.deepEqual(skillCounts(store, home), [{ agent: "codex", dir: "~/.agents/skills", mine: 2, elsewhere: 0 }])
   t.mock.method(globalThis, "fetch", async (url: URL) => {
     assert.equal(url.pathname, "/api/device/unpair")
-    return Response.json({})
+    return Response.json({ ok: true })
   })
   const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: data, PATH: "" }
   assert.equal(await main(["unpair"], { env, log: () => {} }), 0)

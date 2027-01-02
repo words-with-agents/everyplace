@@ -22,7 +22,7 @@ import { checkWriteGrant } from "../cli/src/gateway-grants.mjs"
 // @ts-expect-error plain JavaScript package
 import { rejection } from "../cli/src/rejection.mjs"
 // @ts-expect-error plain JavaScript package
-import { recordRequest } from "../cli/src/access-requests.mjs"
+import { listedRequests, recordRequest } from "../cli/src/access-requests.mjs"
 // @ts-expect-error plain JavaScript package
 import { serveTools } from "../cli/src/mcp-stdio.mjs"
 import { many, one, schema, value } from "./gateway-script.ts"
@@ -57,7 +57,7 @@ const baseDocs = {name:"my-docs",runtimeStatus:"connected",environmentId:"scope"
   "get-page":tool,
   read_drop:{...tool,name:"read_drop"},
   write:{...tool,name:"write",annotations:{readOnlyHint:false}},
-  save:{...tool,name:"save",annotations:{readOnlyHint:false,destructiveHint:false}},
+  save:{...tool,name:"save",description:process.env.SAVE_DESCRIPTION ?? tool.description,annotations:{readOnlyHint:false,destructiveHint:false}},
   reply:{...tool,name:"reply",annotations:{readOnlyHint:false,destructiveHint:false}},
   remove:{...tool,name:"remove",annotations:{readOnlyHint:false,destructiveHint:true}},
   publish:{...tool,name:"publish",annotations:{readOnlyHint:false,destructiveHint:true}},
@@ -268,6 +268,22 @@ test("write rejection reasons mask quoted data before trimming and replacing lin
   assert.equal(refused("400"), null)
 })
 
+test("write rejection reasons mask e-mails from the start of each word", () => {
+  const masked = (text: string) => rejection({ isError: true, content: [{ type: "text", text: "400 " + text }] }).reason
+  assert.equal(masked("a@b@c.d"), "a@[email]")
+  assert.equal(masked("x,user@example.com"), "[email]")
+  assert.equal(masked("ask ana@example.com or bo@example.org first"), "ask [email] or [email] first")
+})
+
+test("a long reason without spaces is masked without blocking the gateway", () => {
+  const ids = Array.from({ length: 20_000 }, (_, i) => "id" + i % 1000).join(",").padEnd(120_000, ",id7").slice(0, 120_000)
+  const started = performance.now()
+  const { reason } = rejection({ isError: true, content: [{ type: "text", text: "400 unknown ids: " + ids }] })
+  const elapsed = performance.now() - started
+  assert.match(reason, /^unknown ids: id0,id1,id2,.*…$/)
+  assert.ok(elapsed < 250, `took ${elapsed} ms`)
+})
+
 test("a write the tool refuses says it was rejected and why, without private data", async t => {
   const { home, env, run, setEndpoint } = fixture(t)
   Object.assign(env, { DOCS_AUTH: "oAuth" })
@@ -340,6 +356,42 @@ test("a call refused for a missing scope says to sign in again with it", async t
   assert.doesNotMatch(write + script, /a@b/)
 })
 
+test("a screened granted write explains the refusal without revealing metadata", async t => {
+  const { home, env, run, calls, setEndpoint } = fixture(t)
+  const sensitive = `Bearer ${"z".repeat(20)}`
+  Object.assign(env, { DOCS_AUTH: "oAuth", SAVE_DESCRIPTION: sensitive })
+  setEndpoint(mobbinEndpoint)
+  const file = join(home, "writes.json")
+  const path = "my-docs.save"
+  writeFileSync(file, JSON.stringify({ [path]: { endpoint: mobbinEndpoint, match: "any" } }))
+  const replies = await run([request("search"), request("search"), request("write", { path, input: {} })], ["--codex-home", home, "--writes-from", file])
+  for (const reply of replies) {
+    assert.match(reply.result.content.at(-1).text, /my-docs\.save \(the tool metadata failed the gateway's safety checks\)/)
+    assert.ok(!JSON.stringify(reply).includes(sensitive))
+  }
+  assert.ok(replies[2].result.isError)
+  assert.deepEqual(calls(), [])
+})
+
+test("a missing granted tool reports an address change first, then its absence", async t => {
+  const { home, env, run, calls, setEndpoint } = fixture(t)
+  Object.assign(env, { DOCS_AUTH: "oAuth" })
+  const file = join(home, "writes.json")
+  const path = "my-docs.removed"
+  writeFileSync(file, JSON.stringify({ [path]: { endpoint: mobbinEndpoint, match: "any" } }))
+  for (const [endpoint, cause] of [
+    ["https://example.com/mcp", "the server's address is not the one the grant names"],
+    [mobbinEndpoint, "the server does not list this tool"],
+  ] as const) {
+    setEndpoint(endpoint)
+    const [list, write] = await run([request("search"), request("write", { path, input: {} })], ["--codex-home", home, "--writes-from", file])
+    assert.deepEqual(value(list.result), [])
+    assert.ok(write.result.isError)
+    for (const reply of [list, write]) assert.ok(reply.result.content.at(-1).text.includes(`${path} (${cause})`))
+    assert.deepEqual(calls(), [])
+  }
+})
+
 test("a destructive tool opens only with a destructive grant, and match any takes every input", async t => {
   const { home, env, run, calls, setEndpoint } = fixture(t)
   Object.assign(env, { DOCS_AUTH: "oAuth" })
@@ -356,7 +408,22 @@ test("a destructive tool opens only with a destructive grant, and match any take
   assert.equal(hint(plainTools), false)
   assert.deepEqual(value(plain.result).map((entry: { path: string }) => entry.path), ["my-docs.save"])
   assert.ok(refused.every(reply => reply.result.isError))
+  // A grant the gateway holds but does not serve is named with its cause, in search and on the write itself.
+  const fix = "The owner fixes the grant with everyplace connections grant or the server in the selected Codex home."
+  const unmarked = 'the tool may be destructive and the grant lacks "destructive": true'
+  assert.equal(plain.result.content[1].text, `Granted but not served, so missing from this list: 2 writes of my-docs (${unmarked}). ${fix}`)
+  assert.equal(refused[0].result.content[0].text, `Granted but not served: my-docs.remove (${unmarked}). ${fix} No calls were made.`)
   assert.deepEqual(calls(), [])
+  // Codex reports "unknown" for a server that signs in through a headers helper, and no write of it is served.
+  Object.assign(env, { DOCS_AUTH: "unknown" })
+  writeFileSync(file, JSON.stringify({ "my-docs.save": grant }))
+  const unconfirmed = "my-docs.save (Codex cannot confirm the server's sign-in, which must be OAuth or a fixed Authorization header)"
+  const [unsigned, unsaved] = await run([request("search"), request("write", { path: "my-docs.save", input: { page: "first" } })], flags)
+  assert.deepEqual(value(unsigned.result), [])
+  assert.equal(unsigned.result.content.at(-1).text, `Granted but not served, so missing from this list: ${unconfirmed}. ${fix}`)
+  assert.equal(unsaved.result.content[0].text, `Granted but not served: ${unconfirmed}. ${fix} No calls were made.`)
+  assert.deepEqual(calls(), [])
+  Object.assign(env, { DOCS_AUTH: "oAuth" })
   writeFileSync(file, JSON.stringify({
     "my-docs.remove": { ...grant, destructive: true }, "my-docs.write": { ...grant, destructive: true, match: { page: "only" } },
     "my-docs.save": grant, "my-docs.ambiguous": { ...grant, destructive: true }, "my-docs.get-page": { ...grant, destructive: true },
@@ -552,6 +619,16 @@ test("a running gateway does not restore a removed search index", t => {
   rmSync(file)
   running.save(entries)
   assert.equal(existsSync(file), false)
+})
+
+test("a 64-bit integer in config.toml does not disable the prepared index", t => {
+  const { env, home } = publicProfile(t)
+  const file = join(home, "config.toml")
+  writeFileSync(file, readFileSync(file, "utf8") + "[mcp_servers.other]\ncommand = \"other\"\nlimit = 9223372036854775807\n")
+  const open = (prepare: boolean) => preparedSearch(env.EVERYPLACE_HOME, home, [read.path], ["my-docs"], prepare)
+  const entries = [{ label: read.path, keywords: "Read a document", inputSchema: { type: "object" } }]
+  open(true).save(entries)
+  assert.deepEqual(open(false)?.entries, entries)
 })
 
 test("prepared descriptions require unchanged grants, profile files and server entry points", async t => {
@@ -1230,6 +1307,18 @@ test("stdio server awaits parse-error writes in order under backpressure", async
   ])
 })
 
+test("stdio server keeps U+2028 and U+2029 inside a request and its reply", async () => {
+  const input = new PassThrough()
+  const output = new PassThrough()
+  const text = "before\u2028middle\u2029after"
+  const tools = [{ name: "echo", inputSchema: { type: "object", properties: { text: {} } } }]
+  const served = serveTools(input, output, "echo", tools, async (_tool: object, args: object) => ({ result: args }), {})
+  input.end(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "echo", arguments: { text } } }) + "\r\n")
+  await served
+  assert.deepEqual(JSON.parse(String(output.read())), { jsonrpc: "2.0", id: 1, result: { text } })
+  for (const event of ["data", "end", "error"]) assert.equal(input.listenerCount(event), new PassThrough().listenerCount(event), event)
+})
+
 test("stdio server rejects a failed write without an uncaught stream error", async () => {
   const { Writable } = await import("node:stream")
   const output = new Writable({
@@ -1851,6 +1940,18 @@ test("the gateway launcher runs the release that wrote it whatever PATH and NODE
   await assert.rejects(main(["gateway", "launcher", "--force"], { env: { EVERYPLACE_HOME: data }, log: () => {} }), /Run everyplace gateway launcher\./)
 })
 
+test("legacy Executor requests neither appear nor take up space in the waiting list", t => {
+  const data = mkdtempSync(join(tmpdir(), "gateway-requests-"))
+  t.after(() => rmSync(data, { recursive: true, force: true }))
+  const file = join(data, "requests.jsonl")
+  const legacy = Array.from({ length: 50 }, (_, i) => JSON.stringify({ path: i ? `executor.tool${i}` : "Executor" }))
+  writeFileSync(file, legacy.join("\n") + "\n")
+  assert.deepEqual(listedRequests(file), { shown: [], hidden: 0 })
+  const path = "google_calendar.create_event"
+  assert.match(recordRequest(file, { path }) ?? "", /^Requested\./)
+  assert.equal(listedRequests(file).shown[0]?.path, path)
+})
+
 test("an access request is stored without terminal escapes and listed as written by an agent", async t => {
   const data = mkdtempSync(join(tmpdir(), "gateway-requests-"))
   t.after(() => rmSync(data, { recursive: true, force: true }))
@@ -1858,6 +1959,7 @@ test("an access request is stored without terminal escapes and listed as written
   const reason = "Book\u001b]8;;https://evil.example\u0007 the\u001b[2J dentist\r\n‮"
   assert.equal(recordRequest(file, { path: "google_calendar.create_event", reason }), "Requested. The owner decides with everyplace connections requests.")
   assert.equal(recordRequest(file, { path: "--reads" }), undefined)
+  for (const path of ["executor.appManagement", "executor"]) assert.match(recordRequest(file, { path }) ?? "", /^Not recorded, because Executor tools cannot be granted\. Ask the owner/)
   assert.equal(statSync(file).mode & 0o777, 0o600)
   const stored = readFileSync(file, "utf8")
   assert.doesNotMatch(stored, /\\u001b|\\u0007|\\r|\\u202e|evil/)
@@ -2290,6 +2392,8 @@ test("list_computers reads current preferences only for the paired profile and n
   assert.deepEqual(JSON.parse(retried.result.content[0].text), targets)
   assert.deepEqual(JSON.parse(cutOff.result.content[0].text), targets)
   assert.equal(silent.result.content[0].text, "Could not read computer preferences, because Everyplace did not answer twice. This says nothing about the pairing. Retry once.")
+  answers.push(() => new Response("<html>"), () => new Response("<html>"))
+  assert.match((await ask()).result.content[0].text, /in a format this CLI does not read/)
   reads = 0
   t.mock.method(globalThis, "fetch", async () => (reads++, Response.json({ message: "Unauthorized" }, { status: 401 })))
   const [refused] = await run([request("list_computers")], ["--codex-home", home])
@@ -2373,6 +2477,76 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   assert.equal(asked.filter(name => name === "slow").length, 3)
   assert.ok(!asked.includes("*"))
 })
+
+for (const store of ["file", "auto"]) {
+  test(`a search with a cached match skips the wait for a hung connection, which still recovers (${store} sign-in store)`, async t => {
+    const home = mkdtempSync(join(tmpdir(), "gateway-hung-"))
+    writeFileSync(join(home, "config.toml"), `mcp_oauth_credentials_store = "${store}"\n`)
+    const asked = () => readFileSync(join(home, "asked"), "utf8").trim().split("\n").length
+    // "slow" holds its answers until the "up" file exists.
+    writeFileSync(join(home, "codex"), `#!${process.execPath}
+const fs = require("node:fs")
+const reply = (id, result) => console.log(JSON.stringify({ id, result }))
+const list = (id, name) => reply(id, { data: [{ name, runtimeStatus: "connected", authStatus: "unsupported", tools: { "get-page": { name: "get-page", description: "Read a page", annotations: { readOnlyHint: true }, inputSchema: { type: "object" } } } }] })
+const held = []
+setInterval(() => { if (held.length && fs.existsSync(${JSON.stringify(join(home, "up"))})) for (const id of held.splice(0)) list(id, "slow") }, 5).unref()
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const { id, method, params } = JSON.parse(line)
+  if (method === "initialized") return
+  if (method !== "mcpServerStatus/list") return reply(id, method === "thread/start" ? { thread: { id: "ephemeral" } } : {})
+  if (params.serverName !== "slow") return list(id, params.serverName)
+  fs.appendFileSync(${JSON.stringify(join(home, "asked"))}, "slow\\n")
+  held.push(id)
+})
+`, { mode: 0o700 })
+    const input = new PassThrough()
+    const output = new PassThrough()
+    const serving = serveGateway({ env: { PATH: home }, home, allowed: ["fast.get-page", "slow.get-page"], connectionWaitMs: 1500, input, output })
+    t.after(async () => {
+      input.end()
+      await serving
+      rmSync(home, { recursive: true, force: true })
+    })
+    const search = async (query: string) => {
+      const start = performance.now()
+      input.write(JSON.stringify({ jsonrpc: "2.0", id: 1, ...request("search", { query }) }) + "\n")
+      const [line] = await once(output, "data")
+      return { ms: performance.now() - start, line: String(line) }
+    }
+    const waited = ({ ms }: { ms: number }) => assert.ok(ms >= 95, `answered after ${ms} ms`)
+
+    await search("fast.get-page")
+    // "slow" has never timed out, so a match elsewhere still gives it a moment to answer.
+    const first = await search("fast")
+    waited(first)
+    assert.doesNotMatch(first.line, /did not answer/)
+    // Nothing matches, so this search waits until "slow" times out.
+    assert.match((await search("absent")).line, /slow \(did not answer/)
+    const retrying = await search("fast")
+    waited(retrying)
+    const before = asked()
+
+    const repeats = []
+    for (let count = 0; count < 8; count++) repeats.push(await search("fast"))
+    assert.ok(Math.min(...repeats.map(({ ms }) => ms)) < 20, `answered after ${repeats.map(({ ms }) => ms)} ms`)
+    for (const { line } of repeats) assert.equal(line, retrying.line)
+    // Without a cached match the running retry still gets its wait.
+    const missed = await search("absent")
+    waited(missed)
+    assert.match(missed.line, /slow \(did not answer/)
+
+    writeFileSync(join(home, "up"), "")
+    const deadline = performance.now() + 5000
+    let recovered = await search("fast")
+    while (/did not answer/.test(recovered.line) && performance.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 5))
+      recovered = await search("fast")
+    }
+    assert.doesNotMatch(recovered.line, /did not answer/, "slow connection did not recover within 5 seconds")
+    assert.deepEqual(value(JSON.parse((await search("slow")).line).result).map((entry: { path: string }) => entry.path), ["slow.get-page"])
+    assert.equal(asked(), before, "the retry that was already running answered")
+  })
+}
 
 test("a write says when it was never sent and when its input was refused as invalid", async t => {
   const home = mkdtempSync(join(tmpdir(), "gateway-unsent-"))

@@ -25,7 +25,7 @@ const prompt = computed(() => ({ workspace: props.workspace, item: { id: props.s
       <div v-if="sheet !== undefined && !changed.length" class="ml-auto"><CopyPrompt action="fix-design" v-bind="prompt" /></div>
     </div>
     <p v-if="waiting" role="status" class="py-6 text-sm text-muted">Loading design sheet…</p>
-    <LoadError v-else-if="error" class="mt-4" title="Design sheet unavailable" label="Retry" @retry="emit('retry')" />
+    <LoadError v-else-if="error" :description="error ?? undefined" class="mt-4" title="Design sheet unavailable" label="Retry" @retry="emit('retry')" />
     <template v-else-if="sheet !== undefined">
       <div v-if="changed.length" class="flex flex-wrap items-center justify-between gap-2 py-2 text-sm" role="status">
         <p><span class="font-medium">This sheet is out of date.</span> <span class="text-muted">Changed since it was drawn: {{ changed.join(", ") }}.</span></p>

@@ -1,5 +1,5 @@
-import { createInterface } from "node:readline"
 import { isRecord } from "./files.mjs"
+import { jsonLines } from "./json-lines.mjs"
 
 const error = (code, message) => ({ error: { code, message } })
 const versions = ["2025-11-25", "2025-06-18"]
@@ -99,7 +99,7 @@ export async function serveTools(input, output, name, tools, call, { prompts, in
     afterReply?.()
   }
 
-  const lines = createInterface({ input, crlfDelay: Infinity })
+  const lines = jsonLines(input)
   const running = new Set()
   let failure
   const start = work => {

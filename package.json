@@ -24,7 +24,7 @@
   },
   "dependencies": {
     "@agntn/sessions": "0.2.0",
-    "fleetlink": "0.0.1",
+    "fleetlink": "0.0.2",
     "@better-auth/api-key": "1.7.30",
     "@better-auth/oauth-provider": "1.7.30",
     "@better-auth/passkey": "1.7.30",
@@ -100,7 +100,6 @@
     "@everyplace/ai-automation": "workspace:*",
     "@everyplace/ai-context": "workspace:*",
     "everyplace-connect": "workspace:*",
-    "@everyplace/ai-handoff": "workspace:*",
     "@everyplace/ai-session-index": "workspace:*",
     "@everyplace/t3-threads": "workspace:*",
     "@everyplace/teleproxy": "workspace:*",

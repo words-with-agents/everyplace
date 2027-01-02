@@ -1,4 +1,4 @@
-import { quotaStale, remainingTime, type ProxyAccount } from "../../shared/teleproxy.ts"
+import { quotaStale, remainingTime, type ProxyAccount } from "../../shared/teleproxy-quota.ts"
 
 export const providers = {
   claude: ["Claude", "i-simple-icons-claude"], codex: ["Codex", "i-simple-icons-openai"],
@@ -10,6 +10,11 @@ export const accountStates = { ready: "Available", signin: "Sign in", paused: "P
 export const quotaColor = (provider: ProxyAccount["provider"]) => provider === "claude" ? "#dc8d51" : "#ac82c4"
 
 export interface Limit { left: number; renews: number | null }
+
+export function visibleLimit(account: ProxyAccount, limit: Limit | null, now: number) {
+  if (!limit || quotaStale(account, now) || (limit.renews !== null && limit.renews <= now)) return false
+  return account.state === "ready" || (account.state === "unavailable" && limit.left === 0)
+}
 
 export function weeklyQuota(a: ProxyAccount, now: number) {
   const stale = quotaStale(a, now)

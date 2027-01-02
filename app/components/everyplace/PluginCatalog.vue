@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { pluginSetup, publicCatalog, type CatalogUpdate } from "@everyplace/ai-plugins"
 import { chats } from "~~/shared/chat"
-import { logoStyle, logoSpriteVersion, type CatalogApp } from "~/utils/connection-catalog"
+import { decodeCatalogSnapshot, logoStyle, logoSpriteVersion, type CatalogSnapshot } from "~/utils/connection-catalog"
 
-const catalogSnapshotUrl = `/executor-catalog.json?v=${logoSpriteVersion}`
+const catalogSnapshotUrl = `/executor-catalog.v2.json?v=${logoSpriteVersion}`
 useHead({
   title: "Plugin catalog · Everyplace",
   link: [
@@ -12,13 +12,18 @@ useHead({
   ],
 })
 if (import.meta.server) prioritizeText(injectHead())
-const { data: snapshot, status } = useFetch<CatalogApp[]>(catalogSnapshotUrl, { server: false, deep: false })
-const { data: update } = useFetch<CatalogUpdate>("/plugin-catalog.json", { server: false, deep: false })
-const catalog = computed(() => publicCatalog(snapshot.value ?? [], update.value))
+const { data: rawSnapshot, status, refresh } = useFetch<CatalogSnapshot>(catalogSnapshotUrl, { server: false, deep: false })
+const snapshot = computed(() => decodeCatalogSnapshot(rawSnapshot.value))
+const { data: update, status: listingStatus, refresh: refreshListing } = useFetch<CatalogUpdate>("/plugin-catalog.json", { server: false, deep: false })
+function retryCatalog() {
+  if (status.value === "error") void refresh()
+  if (listingStatus.value === "error") void refreshListing()
+}
+const catalog = computed(() => publicCatalog(snapshot.value, update.value))
 const logos = computed(() => {
   const ids = new Set(catalog.value.map(plugin => plugin.id))
   const styles = new Map<string, ReturnType<typeof logoStyle>>()
-  for (const app of snapshot.value ?? []) {
+  for (const app of snapshot.value) {
     if (app.icon !== undefined && ids.has(app.id)) styles.set(app.id, logoStyle(app.icon))
   }
   return styles
@@ -81,8 +86,9 @@ function toggle(id: string) {
         <UiInput v-model="query" type="search" class="min-w-0 flex-1" placeholder="Search plugins" aria-label="Search plugins" />
         <UiButton :variant="savedOnly ? 'subtle' : 'ghost'" icon="i-lucide-bookmark" :label="'Saved · ' + saved.length" :aria-pressed="savedOnly" @click="savedOnly = !savedOnly" />
       </div>
+      <LazyEveryplaceLoadError v-if="status === 'error' || listingStatus === 'error'" title="Couldn’t load the full plugin catalog" @retry="retryCatalog" />
       <ul class="divide-y divide-default">
-        <li v-for="plugin in visible" :key="plugin.id" class="flex items-center gap-2">
+        <li v-for="plugin in visible" :key="plugin.id" v-memo="[plugin, logos, bookmarkSet.has(plugin.id)]" class="flex items-center gap-2">
           <button type="button" class="group flex min-w-0 flex-1 items-center gap-3 py-3 text-left" @click="setupIds = [plugin.id]">
             <span class="grid size-10 shrink-0 place-items-center rounded-lg bg-elevated" aria-hidden="true">
               <span v-if="logos.get(plugin.id)" class="app-logo" :style="logos.get(plugin.id)" />
@@ -108,7 +114,7 @@ function toggle(id: string) {
         :label="`Load more (${matching.length - limit} remaining)`"
         @click="limit += pageSize"
       />
-      <p v-if="status !== 'idle' && status !== 'pending' && !matching.length" class="py-6 text-center text-sm text-muted" role="status">
+      <p v-if="status === 'success' && listingStatus === 'success' && !matching.length" class="py-6 text-center text-sm text-muted" role="status">
         {{ savedOnly && !saved.length ? 'No plugins saved in this browser.' : 'No matching plugins.' }}
       </p>
     </main>

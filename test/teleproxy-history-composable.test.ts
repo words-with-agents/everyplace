@@ -7,8 +7,9 @@ import { test } from "node:test"
 import { compileScript, parse } from "vue/compiler-sfc"
 import { transformSync } from "esbuild"
 import * as vue from "vue"
-import { historyMethods } from "../cli/src/link-history.mjs"
+import { historyMethods, readers } from "../cli/src/link-history.mjs"
 import { openHistory, recordReport } from "../cli/src/teleproxy-history.mjs"
+import { quotaPast } from "../app/utils/quota-window.ts"
 import type { HistoryRow } from "../app/composables/useTeleproxyHistory.ts"
 
 const HOUR = 3_600_000
@@ -104,15 +105,21 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
+const { "teleproxy.series": _series, ...olderReaders } = readers
+
+/** A computer with an older CLI, without `teleproxy.series`, unless `registry` says otherwise. */
 function createSqliteLink(
   where: { data: string },
   machineId = "mc_primary",
   options: {
     delayMs?: number
+    registry?: Record<string, unknown>
+    /** False when `history.describe` does not say which readers there are. */
+    listsReaders?: boolean
     onRequest?: (id: string, method: string, params: Record<string, unknown>) => Promise<void> | void
   } = {},
 ) {
-  const methods = historyMethods({ where })
+  const methods = historyMethods({ where, registry: options.registry ?? olderReaders })
   const machines = vue.shallowRef<MockMachine[]>([makeMachine("link_1", "open")])
   const ready = vue.ref(true)
   const calls: Array<{ id: string, method: string, params: Record<string, unknown> }> = []
@@ -132,7 +139,8 @@ function createSqliteLink(
         if (options.onRequest) await options.onRequest(id, method, record)
         if (options.delayMs) await new Promise(resolve => setTimeout(resolve, options.delayMs))
         if (method === "history.describe") {
-          return { result: { machineId, workspaceId: "ws_1", readers: ["teleproxy.history", "teleproxy.events"] }, traceId: "t_desc" }
+          const listed = options.listsReaders === false ? undefined : methods["history.describe"].run().readers
+          return { result: { machineId, workspaceId: "ws_1", readers: listed }, traceId: "t_desc" }
         }
         if (method === "history.read") {
           return { result: methods["history.read"].run(record), traceId: "t_read" }
@@ -302,7 +310,7 @@ test("useTeleproxyHistory with events:false skips teleproxy.events and QuotaFore
   const load = (name: string) => {
     if (name === "vue") return vue
     if (name === "vite-hub/ui") return { LineChart: vue.defineComponent({ render: () => null }) }
-    if (name === "../../../shared/teleproxy") return { remainingTime: () => "" }
+    if (name === "../../../shared/teleproxy" || name === "../../../shared/teleproxy-quota") return { remainingTime: () => "" }
     if (name === "../../utils/quota-window") return { providers: {}, quotaColor: () => "", quotaForecast: () => ({ left: 0, perDay: 0, points: [], gaps: [], resets: [] }), quotaOutlook: () => ({ out: false, text: "" }), quotaPast: () => [], weeklyQuota: () => ({ a: {}, limit: null, message: "", models: [] }) }
     return {}
   }
@@ -653,4 +661,169 @@ test("stale generation cancels remaining slices on switch and slice failure stor
 
   assert.equal(recovered.error.value, null)
   assert.equal(recovered.rows.value.length, 2)
+})
+
+const readerCalls = (calls: Array<{ params: Record<string, unknown> }>, reader: string) => calls.filter(c => c.params.reader === reader)
+
+/** What QuotaForecast and TeleproxyHistory draw from the rows, in the order that picks each account's color. */
+function charted(rows: HistoryRow[], accounts: string[], now: number) {
+  return {
+    past: quotaPast(rows, accounts, now),
+    lines: [...Map.groupBy(rows.filter(r => (r.week ?? r.limit) !== null), r => r.account)].map(([id, list]) => [id, list.map(r => [r.at, r.week ?? r.limit])]),
+    starts: rows.reduce((from, row) => Math.min(from, row.at), Infinity),
+    empty: !rows.length,
+  }
+}
+
+function fillHistory(dir: string, accounts: string[], now: number, days: number, reading: (account: number, hour: number) => [week: number | null, limit: number | null] | null) {
+  const db = openHistory(dir)
+  const insert = db.prepare(`INSERT INTO snapshots VALUES (?, ?, 'codex', 'x', 'ready', 80, NULL, ?, NULL, ?, 'plus', 1, 'Weekly', NULL)`)
+  const last = Math.floor(now / HOUR)
+  db.exec("BEGIN")
+  for (let h = days * 24; h >= 0; h--) {
+    for (const [a, id] of accounts.entries()) {
+      const values = reading(a, h)
+      if (values) insert.run(id, (last - h) * HOUR, ...values)
+    }
+  }
+  db.exec("COMMIT")
+  db.close()
+}
+
+async function loadRows(t: { after: (fn: () => void) => void }, link: MockLink, days: 7 | 30, account?: string) {
+  clearTeleproxyHistoryCache()
+  setCurrentLink(link)
+  const scope = vue.effectScope()
+  t.after(() => scope.stop())
+  const history = scope.run(() => useTeleproxyHistory(vue.ref("mc_primary"), vue.ref(days), vue.ref(account), { events: false }))!
+  await flushMicrotasks()
+  await history.refresh()
+  assert.equal(history.error.value, null)
+  return history.rows.value
+}
+
+test("the series reader draws the same charts as the full rows, dense, with gaps and with empty readings", async (t) => {
+  const fixedNow = Date.UTC(2026, 11, 20, 12, 34, 56, 789)
+  const originalNow = Date.now
+  Date.now = () => fixedNow
+  t.after(() => { Date.now = originalNow })
+  const mixed = (a: number, h: number) => (a * 7919 + h * 104_729) % 100
+  const week = (a: number, h: number) => ((h * 7 + a * 13) % 1000) / 10
+  const shapes: Record<string, (a: number, h: number) => [number | null, number | null] | null> = {
+    "dense": (a, h) => [week(a, h), null],
+    "30% gaps": (a, h) => mixed(a, h) < 30 ? null : [week(a, h), null],
+    // Accounts with only a credit limit, and signed-out hours with neither value, also at the start.
+    "gaps and nulls": (a, h) => mixed(a, h) < 35 ? null : h > 600 || mixed(a, h) < 50 ? [null, null] : a % 3 === 0 ? [null, week(a, h)] : [week(a, h), a % 2 ? 20 : null],
+    "only empty readings": () => [null, null],
+  }
+  for (const count of [5, 10, 50]) {
+    const accounts = Array.from({ length: count }, (_, i) => ((i * 37) % 251).toString(16).padStart(32, "0"))
+    for (const [shape, reading] of Object.entries(shapes)) {
+      const dir = makeTempDir(t)
+      fillHistory(dir, accounts, fixedNow, 30, reading)
+      for (const days of [7, 30] as const) {
+        const older = createSqliteLink({ data: dir })
+        const newer = createSqliteLink({ data: dir }, "mc_primary", { registry: readers })
+        const expected = charted(await loadRows(t, older.link, days), accounts, fixedNow)
+        const actual = charted(await loadRows(t, newer.link, days), accounts, fixedNow)
+        const label = `${count} accounts, ${days} days, ${shape}`
+        assert.deepEqual(actual, expected, label)
+        assert.equal(expected.empty, false, label)
+        assert.equal(expected.past.length > 0, shape !== "only empty readings", label)
+        assert.equal(readerCalls(newer.calls, "teleproxy.history").length, 0, label)
+        assert.equal(readerCalls(older.calls, "teleproxy.series").length, 0, label)
+        assert.ok(readerCalls(newer.calls, "teleproxy.series").length <= readerCalls(older.calls, "teleproxy.history").length, label)
+      }
+    }
+  }
+})
+
+test("all accounts use the series reader when listed, and one account keeps the full rows", async (t) => {
+  const dir = makeTempDir(t)
+  const now = Date.now()
+  const accounts = Array.from({ length: 205 }, (_, i) => i.toString(16).padStart(32, "0"))
+  fillHistory(dir, accounts, now, 1, (a, h) => h < 3 ? [a % 100, null] : null)
+  const { link, calls } = createSqliteLink({ data: dir }, "mc_primary", { registry: readers })
+  const rows = await loadRows(t, link, 7)
+  assert.equal(rows.length, 3 * 205)
+  assert.deepEqual(rows.slice(0, 205).map(r => r.account), accounts)
+  // One load on mount and one refresh, each with a second page for the accounts past the row cap.
+  assert.deepEqual(readerCalls(calls, "teleproxy.series").map(c => c.params.afterAccount), [undefined, accounts[199], undefined, accounts[199]])
+
+  calls.length = 0
+  const [row] = await loadRows(t, link, 7, accounts[3])
+  assert.deepEqual([row?.session, row?.credits, row?.creditKind], [80, 1, "Weekly"])
+  assert.equal(readerCalls(calls, "teleproxy.series").length, 0)
+  assert.ok(readerCalls(calls, "teleproxy.history").length > 0)
+})
+
+test("an older computer that lists its readers is never asked for a series, and one that does not falls back", async (t) => {
+  const dir = makeTempDir(t)
+  const now = Date.now()
+  const accounts = ["a".repeat(32), "b".repeat(32)]
+  fillHistory(dir, accounts, now, 2, (a, h) => [h + a, null])
+  for (const listsReaders of [true, false]) {
+    const { link, calls } = createSqliteLink({ data: dir }, "mc_primary", { listsReaders })
+    const rows = await loadRows(t, link, 7)
+    assert.equal(rows.length, 2 * 49)
+    assert.equal(rows[0]?.session, 80)
+    // Two loads: the mount and the refresh.
+    assert.equal(readerCalls(calls, "teleproxy.series").length, listsReaders ? 0 : 2)
+    assert.equal(readerCalls(calls, "teleproxy.history").length, 2 * 7)
+  }
+})
+
+test("a series load stops at its next page after a switch or a disconnect, and an error neither falls back nor caches", async (t) => {
+  clearTeleproxyHistoryCache()
+  const dir = makeTempDir(t)
+  const accounts = Array.from({ length: 205 }, (_, i) => i.toString(16).padStart(32, "0"))
+  fillHistory(dir, accounts, Date.now(), 1, (_a, h) => h === 1 ? [50, null] : null)
+
+  for (const interrupt of ["switch", "disconnect"]) {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const { link, calls } = createSqliteLink({ data: dir }, "mc_primary", {
+      registry: readers,
+      async onRequest(_id, _method, params) {
+        if (params.reader === "teleproxy.series") await gate
+      },
+    })
+    setCurrentLink(link)
+    const account = vue.ref<string | undefined>()
+    const scope = vue.effectScope()
+    t.after(() => scope.stop())
+    const history = scope.run(() => useTeleproxyHistory(vue.ref("mc_primary"), vue.ref(7), account, { events: false }))!
+    await flushMicrotasks()
+    assert.equal(readerCalls(calls, "teleproxy.series").length, 1)
+    if (interrupt === "switch") account.value = accounts[7]
+    else link.machines.value = [makeMachine("link_1", "connecting")]
+    await flushMicrotasks()
+    release()
+    await flushMicrotasks()
+    assert.equal(readerCalls(calls, "teleproxy.series").length, 1, `${interrupt} asks for no second page`)
+    assert.deepEqual(history.rows.value.map(r => r.account), interrupt === "switch" ? [accounts[7]] : [])
+    assert.equal(history.error.value, null)
+  }
+
+  clearTeleproxyHistoryCache()
+  let pages = 0
+  const failing = createSqliteLink({ data: dir }, "mc_primary", {
+    registry: readers,
+    onRequest(_id, _method, params) {
+      if (params.reader === "teleproxy.series" && ++pages === 2) throw { code: "connection_closed", message: "Connection dropped mid-read", traceId: "tr_drop", host: false }
+    },
+  })
+  setCurrentLink(failing.link)
+  const scope = vue.effectScope()
+  t.after(() => scope.stop())
+  const history = scope.run(() => useTeleproxyHistory(vue.ref("mc_primary"), vue.ref(7), vue.ref(undefined), { events: false }))!
+  await waitFor(() => history.error.value !== null)
+  assert.deepEqual([history.error.value?.code, history.error.value?.traceId], ["connection_closed", "tr_drop"])
+  assert.deepEqual(history.rows.value, [])
+  assert.equal(readerCalls(failing.calls, "teleproxy.history").length, 0)
+
+  const again = scope.run(() => useTeleproxyHistory(vue.ref("mc_primary"), vue.ref(7), vue.ref(undefined), { events: false }))!
+  await waitFor(() => again.error.value !== null || again.rows.value.length === 205)
+  assert.equal(again.error.value, null)
+  assert.equal(pages, 4)
 })

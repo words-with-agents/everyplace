@@ -74,6 +74,8 @@ These hold for D1 and local SQLite alike. The profile's event history follows it
 | `teleproxy_reports`, `computer_jobs`, `connection_inventory` | one row per computer or profile |
 | `machines.cua`, local `cua-enabled` | one preference per computer until disabled or removed, one discovery marker per profile replaced on sync |
 | `machines.load`, local `load.json` | the latest reading and day peaks per computer, overwritten on sync; the hourly readings behind them stay on the computer for 24 hours |
+| local `unfinished-writes` | one line per temporary path the running sync or unpair creates under the store lock, removed when it ends; after a power cut, the next one removes those temporary files and removes it |
+| local `codex-provider-*.json` | one probe config and provider hash pair per catalog, with models only for probe snapshots, overwritten on refresh and removed when rules are disabled |
 | local `codex-bundled-cache.json` | one file per computer holding `codex debug models --bundled`, overwritten when the `codex` binary changes |
 | `machines.blob_tag` | one 12-char digest or dirty sentinel per computer, overwritten lazily on read |
 | `workspaces.logo_tag` | one 12-char digest or dirty sentinel per profile, set eagerly on logo write and overwritten lazily on read |
@@ -83,7 +85,7 @@ These hold for D1 and local SQLite alike. The profile's event history follows it
 | `teleproxy-history.sqlite` | hourly readings 90 days, daily summaries 2 years, reset and state events indefinitely, one baseline per retained account |
 | `claude-rotation.db` | cooldowns 7 days after they end, newest 10,000 session owners |
 | `usage/usage.db` | 2 years of events and daily rollups (`daily_summary`, `daily_tokens`, `daily_model_costs`) |
-| `workflows.db`, `*-shared.db` | 90 days of runs, limitations and daily rollups (`day_summaries`, `limitation_day_summaries`) |
+| `workflows.db`, `*-shared.db` | 90 days of runs, limitations and daily rollups (`day_summaries`, `limitation_day_summaries`). In `workflows.db`, `unrelated` keeps one resume cursor per transcript of 1 MiB or more: version 1 for a file that never entered a selected project, version 2 for one that did, which resumes at its open turn. It is overwritten as the file grows and removed with its `inputs` row, when a full read cannot be resumed, or by `--clear-workflows` |
 
 Tables that still expire activity by age (`computer_actions`, `computer_sessions`, usage counters, `workflow_days`, `limitation_days`, `direct_limitations`) are candidates for migration into the profile's event history. Don't add another table like them.
 

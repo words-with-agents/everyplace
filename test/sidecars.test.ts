@@ -579,7 +579,7 @@ test("the first sync reports a required import to Doctor and sidecars check", as
     const report = JSON.parse(String(init?.body))
     if (!report.doctorFiles) return Response.json({ items, revision: 1, doctorId: "doctor" })
     doctorSkills = report.doctorFiles.skills
-    return Response.json({})
+    return Response.json({ revision: 1 })
   })
   const logs: string[] = []
   const run = (...args: string[]) => main(args, { env, log: (line: string) => logs.push(line), diskCheck: async () => undefined })

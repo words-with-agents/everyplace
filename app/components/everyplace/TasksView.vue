@@ -32,7 +32,7 @@ function pollTasks() {
 }
 const poll = useIntervalFn(pollTasks, TASKS_POLL_MS, { immediate: false })
 watch(canPoll, (active) => {
-  if (active) poll.resume()
+  if (active && !import.meta.server) poll.resume()
   else poll.pause()
 }, { immediate: true })
 watch(visibility, (state, prev) => {
@@ -57,7 +57,7 @@ const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
 const words = (task: Task) => describeSchedule(task.schedule) + ("at" in task.schedule && task.schedule.timeZone !== timeZone ? ` (${task.schedule.timeZone})` : "")
 const took = (run: Run) => run.claimedAt && run.finishedAt ? formatDuration(run.finishedAt - run.claimedAt) : ""
 
-const open = ref(new Set<string>())
+const open = shallowRef(new Set<string>())
 function toggle(id: string) {
   const next = new Set(open.value)
   if (!next.delete(id)) next.add(id)
@@ -88,7 +88,7 @@ async function act(task: Task, url: string, method: "POST" | "PATCH" | "DELETE",
     await $fetch(url, { method, body })
     return true
   } catch (e) {
-    toast.add({ title: (e as { data?: { message?: string } }).data?.message ?? "That didn’t work. Try again.", color: "error" })
+    toast.add({ title: problemText(e), color: "error" })
     return false
   } finally {
     busy.value = ""
@@ -147,7 +147,7 @@ const actions = (task: Task) => [
       </div>
 
       <ul v-else class="flex flex-col">
-        <li v-for="task in tasks" :key="task.id" class="border-t border-default py-3 first:border-t-0">
+        <li v-for="task in tasks" :key="task.id" v-memo="[task, open.has(task.id), busy === task.id, names, now]" class="border-t border-default py-3 first:border-t-0">
           <div class="flex flex-col gap-2 sm:grid sm:grid-cols-[minmax(0,1fr)_11rem_7rem_auto] sm:items-center sm:gap-4">
             <div class="min-w-0">
               <button

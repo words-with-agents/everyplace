@@ -4,10 +4,11 @@ import { eq } from "drizzle-orm"
 import type { OrganizationAction, OrganizationList, OrganizationMembers, OrganizationRole } from "../shared/organizations.ts"
 import type { SkillAction } from "../shared/skill-releases.ts"
 import { invitation, member, organization, user } from "../server/databases/default/auth.ts"
-import { everyplaceWorkspaces } from "../server/databases/default/everyplace.ts"
+import { everyplaceWorkspaces, skillGrants } from "../server/databases/default/everyplace.ts"
+import { availableUpdates } from "../app/utils/skill-review.ts"
 import { getWorkspace, initializeWorkspaces, deleteItem } from "../server/utils/everyplace.ts"
 import { createOrganization, organizationDirectory, organizationRequest } from "../server/utils/organizations.ts"
-import { skillLibrary, skillTokenRequest } from "../server/utils/skill-library.ts"
+import { skillLibrary, skillTokenRequest, skillUpdates } from "../server/utils/skill-library.ts"
 import { publicReleases } from "../server/utils/skill-catalog.ts"
 import { organizationCliUser, readAgentRelease, skillToken } from "../server/utils/skill-access.ts"
 import { pairComputer, privateWorkspaces, seededDb, testAuth, testDb, testKeys } from "./helpers.ts"
@@ -272,4 +273,62 @@ test("organizations made before the plugin keep working after the migration", as
   await organizationRequest(db, guest, "guest", guestWorkspace!.id, { action: "accept", invitationId: invitations[0]!.id })
   const { members } = await organizationRequest(db, owner, "owner", ownerWorkspace!.id, { action: "members", slug }) as OrganizationMembers
   assert.deepEqual(members.map(row => [row.email, row.role]), [["guest@example.org", "admin"], ["owner@example.org", "owner"]])
+})
+
+test("the skills page summary gives the same invitations and update marks as the full list", async () => {
+  const { db, owner, guest, join, account } = await setup()
+  const unverified = await account("pending", false)
+  async function summary(person: typeof guest, emailVerified = true, workspace = person.workspace) {
+    const verified = { email: person.email.toUpperCase(), emailVerified }
+    const list = await (await skillLibrary(db, person.id, workspace, verified)).list()
+    const updates = await skillUpdates(db, person.id, workspace, verified)
+    assert.equal(updates.invitations, list.invitations.length)
+    assert.deepEqual(availableUpdates(updates.skills), availableUpdates(list.skills))
+    const marked = availableUpdates(list.skills)
+    assert.deepEqual(updates.skills, list.skills.filter(skill => marked.has(skill.itemId))
+      .map(({ itemId, version, following, latest }) => ({ itemId, version, following, latest })))
+    return { invitations: updates.invitations, updates: updates.skills.map(skill => list.skills.find(({ itemId }) => itemId === skill.itemId)!.name) }
+  }
+  const share = async (name: string, email: string) => {
+    const { itemId } = await owner.personal.run({ action: "publish", ...folder(name) })
+    await owner.personal.run({ action: "share", itemId, email, role: "read" })
+    return itemId
+  }
+  const accept = async (name: string) => {
+    const invitation = (await guest.personal.list()).invitations.find(row => row.name === name)!
+    return (await guest.personal.run({ action: "accept", invitationId: invitation.id, version: 1 })).itemId
+  }
+  const publish = (itemId: string, name: string) => owner.personal.run({ action: "publish", itemId, version: 1, ...folder(name), body: folder(name).body + " Twice." })
+  assert.deepEqual(await summary(guest), { invitations: 0, updates: [] })
+
+  const shared: Record<string, string> = {}
+  for (const name of ["behind", "current", "following", "waiting"]) shared[name] = await share(name, guest.email)
+  await share("unverified", unverified.email)
+  await guest.personal.run({ action: "publish", ...folder("own") })
+  assert.deepEqual(await summary(guest), { invitations: 4, updates: [] })
+  await accept("behind")
+  await accept("current")
+  const following = await accept("following")
+  await guest.personal.run({ action: "update", itemId: following, version: 1, following: true })
+  await publish(shared.behind!, "behind")
+  await publish(shared.following!, "following")
+  assert.deepEqual(await summary(guest), { invitations: 1, updates: ["behind"] })
+  // Updates belong to one profile, and invitations to the person.
+  assert.deepEqual(await summary(guest, true, guest.other), { invitations: 1, updates: [] })
+
+  // Removing an installed skill leaves its organization grant without an item, as a waiting invitation is.
+  const memberId = await join()
+  const { itemId: source } = await owner.publish("team")
+  const installed = await guest.run({ action: "install", slug, name: "team", version: 1 }) as { itemId: string }
+  await owner.skills({ action: "publish", itemId: source, version: 1, ...folder("team"), body: folder("team").body + " Twice." })
+  assert.deepEqual(await summary(guest), { invitations: 1, updates: ["behind", "team"] })
+  await deleteItem(db, guest.id, guest.workspace, installed.itemId)
+  assert.equal((await db.select().from(skillGrants).where(eq(skillGrants.memberId, memberId))).length, 1)
+  // An organization's profile has no person to invite from.
+  await db.insert(skillGrants).values({ id: "gr_org", itemId: (await owner.publish("stray")).itemId, email: guest.email, role: "read" })
+  assert.deepEqual(await summary(guest), { invitations: 1, updates: ["behind"] })
+
+  assert.deepEqual(await summary(unverified, false), { invitations: 0, updates: [] })
+  assert.deepEqual(await summary(unverified), { invitations: 1, updates: [] })
+  await assert.rejects(skillUpdates(db, guest.id, owner.workspace, { email: guest.email, emailVerified: true }), { status: 404 })
 })

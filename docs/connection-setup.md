@@ -10,13 +10,13 @@ Run these commands in your own terminal. They refuse to run inside a gateway (`S
 everyplace connections add google_calendar --client-id example-client-id --client-secret-file ./client-secret
 ```
 
-This writes the connection into the `config.toml` of the Codex home. It keeps the connection's saved address and adds the OAuth client settings Codex needs to refresh the sign-in. Without `--as <key>`, the key is the saved name. A key holds lowercase letters, digits, `-` and `_`. If the Codex home already registers the same address under another key, `add` adopts that key.
+This writes the connection into the `config.toml` of the Codex home. It keeps the connection's saved address and adds the OAuth client settings Codex needs to refresh the sign-in. Without `--as <key>`, the key is the saved name in lowercase, with `_` for spaces and dots, so a connection saved as `Google Calendar` gets the key `google_calendar`. `add` takes either form. A key holds lowercase letters, digits, `-` and `_`. If the Codex home already registers the same address under another key, `add` adopts that key.
 
 Google's hosted servers have no automatic client registration, so they need an OAuth client. Without one, `add` stops with `This service needs an OAuth client. Pass --client-id <id> --client-secret-file <file>, or --client-from <key>.`
 
 - `--client-secret-file <file>` reads the secret from a regular file you own with mode 0600. Without it, `add` asks for the secret with the input hidden. A secret in an argument such as `--client-secret` is refused. `add` leaves the file in place, so delete it once the connection is registered.
 - `--client-from <key>` reuses the OAuth client of a connection already registered in this Codex home. Use it alone. It works only between connections of the same service: the same origin, or two of Google's hosted servers at `https://<name>mcp.googleapis.com`. It suits Gmail and Calendar sharing one client. Anything else stops with `--client-from works only between connections of the same service.`
-- `--as <key>` picks the key when the saved name is not a valid key, or when the key is taken by another address.
+- `--as <key>` picks the key when the saved name gives none, or when the key is taken by another address. `check` and `search` print no step for such a connection, nor for two saved names with the same short form: pass the full name in quotes.
 
 Everyplace keeps the client ID and secret only in that `config.toml`, with the file and its folder private to you. Everyplace never syncs them. Each computer has its own OAuth client settings, so the secret never leaves the computer where you typed it. `add` refuses a Codex home inside a git checkout, where the secret could be committed, and a `config.toml` that is a symlink.
 

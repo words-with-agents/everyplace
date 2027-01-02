@@ -583,9 +583,40 @@ export function scanModelSummary(days: readonly { rows: string }[]): string[] {
   return Array.from(models).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
 }
 
-function stitchSnapshots(days: { machineId: string; day: string; rows: string }[]) {
+const ROW_START = '{"kind":"'
+const ROW_BREAK = "},{"
+
+/**
+ * One day's session and model rows, cut from the stored JSON without parsing it. A day with neither keeps
+ * its first row, so it still counts as reported. JSON of any other shape comes back whole.
+ */
+export function agentRows(s: string): string {
+  // Without escapes or inner arrays, a "},{" followed by a "kind" key can only separate two rows.
+  if (s === "[]" || !isCompactJsonArray(s) || s.indexOf("[", 1) !== -1) return s
+  const rowEnd = (from: number) => {
+    const cut = s.indexOf(ROW_BREAK, from)
+    if (cut === -1) return s.charCodeAt(s.length - 2) === 125 ? s.length - 1 : -1
+    return s.startsWith(ROW_START, cut + 2) ? cut + 1 : -1
+  }
+  const kept: string[] = []
+  for (const { index } of s.matchAll(/"kind":"(?:session|model)"/g)) {
+    const start = index - 1
+    if (s.charCodeAt(start) !== 123 || (start !== 1 && !s.startsWith("},", start - 2))) return s
+    const end = rowEnd(index)
+    if (end === -1) return s
+    kept.push(s.slice(start, end))
+  }
+  if (!kept.length) {
+    const end = s.startsWith(ROW_START, 1) ? rowEnd(1) : -1
+    if (end === -1) return s
+    kept.push(s.slice(1, end))
+  }
+  return `[${kept.join(",")}]`
+}
+
+function stitchSnapshots(days: { machineId: string; day: string; rows: string }[], format: "snapshots" | "agents") {
   days.sort(compareSnapshots)
-  return `{"snapshots":[${days.map(d => `{"machineId":${JSON.stringify(d.machineId)},"day":${JSON.stringify(d.day)},"rows":${d.rows}}`).join(",")}]}`
+  return `{"snapshots":[${days.map(d => `{"machineId":${JSON.stringify(d.machineId)},"day":${JSON.stringify(d.day)},"rows":${format === "agents" ? agentRows(d.rows) : d.rows}}`).join(",")}]}`
 }
 
 function flattenSnapshots(days: { machineId: string; day: string; rows: InferOutput<typeof UsageBody>["rows"] }[]) {
@@ -605,7 +636,7 @@ export async function workspaceUsage(db: Db, userId: string, workspaceId: string
 
 export interface WorkspaceUsageRequest {
   days?: 7 | 30 | 90
-  format?: "snapshots"
+  format?: "snapshots" | "agents"
   summary?: "skills" | "models" | "plugin"
   machineId?: string
   kind?: "skill" | "mcp"
@@ -681,10 +712,10 @@ export async function workspaceUsageResponse(
       const days = await pluginSummaryQuery(db, workspaceId, first, today, request.kind!, names)
       return { status: 200, etag, body: { days }, logRows: days.length }
     }
-    if (mode === "snapshots") {
+    if (mode === "snapshots" || mode === "agents") {
       const days = await rawSnapshots(db, workspaceId, first, today)
       const freshEtag = await formatUsageEtag(metaFromSnapshots(days), scopeKey)
-      return { status: 200, etag: freshEtag, rawJson: stitchSnapshots(days), logRows: days.length }
+      return { status: 200, etag: freshEtag, rawJson: stitchSnapshots(days, mode), logRows: days.length }
     }
     const days = await snapshots(db, workspaceId, first, today)
     const freshEtag = await formatUsageEtag(metaFromSnapshots(days), scopeKey)
@@ -772,13 +803,13 @@ export async function workspaceUsageResponse(
     const resultDays = scanPluginSummary(days, request.kind!, names)
     return { status: 200, etag: await formatUsageEtag(metaFromSnapshots(days), scopeKey), body: { days: resultDays }, logRows: resultDays.length }
   }
-  if (mode === "snapshots") {
+  if (mode === "snapshots" || mode === "agents") {
     const [owned, days] = await batchQueries(db, [
       () => ownWorkspaceQuery(db, userId, workspaceId),
       () => rawSnapshots(db, workspaceId, first, today),
     ] as const)
     if (!owned[0]) throw new HTTPError({ status: 404, message: "No profile with that id." })
-    return { status: 200, etag: await formatUsageEtag(metaFromSnapshots(days), scopeKey), rawJson: stitchSnapshots(days), logRows: days.length }
+    return { status: 200, etag: await formatUsageEtag(metaFromSnapshots(days), scopeKey), rawJson: stitchSnapshots(days, mode), logRows: days.length }
   }
   const [owned, days] = await batchQueries(db, [
     () => ownWorkspaceQuery(db, userId, workspaceId),

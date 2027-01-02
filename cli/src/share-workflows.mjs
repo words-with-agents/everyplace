@@ -83,8 +83,7 @@ export async function shareDays(kind, data, machineId, read, send, now = Date.no
     const { changes, updatedAt } = reserve(db, machine, hash, days, now, kind)
     db.exec("COMMIT")
 
-    const confirm = db.prepare(`UPDATE shared SET confirmed = ? WHERE machine = ? AND revision = ?
-      AND day IN (SELECT value FROM json_each(?))`)
+    const confirmations = []
     let authError
     let failure
     let next = 0
@@ -94,7 +93,7 @@ export async function shareDays(kind, data, machineId, read, send, now = Date.no
         try {
           const response = await send({ day, updatedAt, [kind.name]: { version: 1, rows }, ...(emptyDays.length && { emptyDays }) })
           if (response?.stored !== true) throw new Error(`The server did not store the snapshot for ${kind.name}.`)
-          confirm.run(digest, machine, updatedAt, JSON.stringify([day, ...emptyDays]))
+          confirmations.push({ digest, dates: JSON.stringify([day, ...emptyDays]) })
         } catch (error) {
           if (error?.status === 401) {
             authError ??= error
@@ -105,6 +104,19 @@ export async function shareDays(kind, data, machineId, read, send, now = Date.no
       }
     })
     await Promise.all(workers)
+    // Keep successful uploads even if another worker failed or stopped scheduling on a 401.
+    if (confirmations.length) {
+      try {
+        const confirm = db.prepare(`UPDATE shared SET confirmed = ? WHERE machine = ? AND revision = ?
+          AND day IN (SELECT value FROM json_each(?))`)
+        db.exec("BEGIN IMMEDIATE")
+        for (const { digest, dates } of confirmations) confirm.run(digest, machine, updatedAt, dates)
+        db.exec("COMMIT")
+      } catch (error) {
+        if (db.isTransaction) db.exec("ROLLBACK")
+        failure ??= error
+      }
+    }
     if (authError) throw authError
     if (failure) throw failure
     return snapshots

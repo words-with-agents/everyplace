@@ -2,10 +2,10 @@
 import LoadError from "./LoadError.vue"
 import { formatTimeAgo, useDocumentVisibility, useIntervalFn } from "@vueuse/core"
 import { computersUsingAlias } from "../../../shared/account-selection"
-import { limitingQuota, quotaStale, remainingTime, savedResets, type ProxyAccount } from "../../../shared/teleproxy"
+import { currentLimitingQuota, limitingQuota, quotaStale, remainingTime, savedResets, type ProxyAccount } from "../../../shared/teleproxy-quota"
 import { formatPercent } from "../../../shared/usage-view"
 import type { WorkspaceDetail } from "../../../shared/workspace"
-import { accountStates } from "../../utils/quota-window"
+import { accountStates, visibleLimit } from "../../utils/quota-window"
 import QuotaForecast from "./QuotaForecast.vue"
 
 const TeleproxyActivity = defineAsyncComponent(() => import("./TeleproxyActivity.vue"))
@@ -66,7 +66,7 @@ watch(visibility, (state, prev) => {
   }
 })
 watch(canPoll, (active) => {
-  if (active) poll.resume()
+  if (active && !import.meta.server) poll.resume()
   else poll.pause()
 }, { immediate: true })
 
@@ -85,7 +85,14 @@ const installers = [
   { label: "Windows x64", file: "Everyplace-win-x64.exe" },
 ]
 const menu = ref(false)
-const limitingById = computed(() => new Map(accounts.value.map(a => [a.id, limitingQuota(a)])))
+const reportedLimitById = computed(() => new Map(accounts.value.map(a => [a.id, limitingQuota(a)])))
+const limitingById = computed(() => {
+  const at = now.value
+  return new Map(accounts.value.map(a => {
+    const limit = reportedLimitById.value.get(a.id)
+    return [a.id, limit?.renews != null && limit.renews <= at ? currentLimitingQuota(a, at) : limit]
+  }))
+})
 const aliasMatchesById = computed(() => {
   const machines = props.workspace.machines
   return new Map(accounts.value.map(a => [a.id, computersUsingAlias(machines, a.provider, a.name)]))
@@ -94,8 +101,11 @@ const staleById = computed(() => {
   const at = now.value
   return new Map(accounts.value.map(a => [a.id, quotaStale(a, at)]))
 })
-const stateById = computed(() => {
+const blockedModelById = computed(() => {
   const at = now.value
+  return new Map(accounts.value.map(a => [a.id, a.models.find(m => m.left === 0 && (m.renews === null || m.renews > at))]))
+})
+const stateById = computed(() => {
   const staleMap = staleById.value
   const limitMap = limitingById.value
   const map = new Map<string, string>()
@@ -109,7 +119,7 @@ const stateById = computed(() => {
       continue
     }
     const limit = limitMap.get(a.id) ?? null
-    if (limit?.renews && limit.renews <= at) {
+    if (!limit && reportedLimitById.value.get(a.id) && !blockedModelById.value.get(a.id)) {
       map.set(a.id, "Updating")
       continue
     }
@@ -117,7 +127,7 @@ const stateById = computed(() => {
       map.set(a.id, limit === a.week ? "Weekly limit" : "5h limit")
       continue
     }
-    const blocked = a.models.find(m => m.left === 0)
+    const blocked = blockedModelById.value.get(a.id)
     map.set(a.id, blocked ? blocked.name + " limited" : accountStates.ready)
   }
   return map
@@ -133,8 +143,11 @@ const groups = computed(() => Object.entries(providers).map(([id, provider]) => 
   ...provider,
   rows: accounts.value.filter(a => a.provider === id).map(a => ({
     a,
-    quota: limitingById.value.get(a.id) ?? null,
-    blocked: a.models.some(m => m.left === 0),
+    // Read the clock during render so polls keep the same groups until the snapshot changes.
+    get quota() {
+      const limit = limitingById.value.get(a.id) ?? null
+      return visibleLimit(a, limit, now.value) ? limit : null
+    },
   })),
 })).filter(group => group.rows.length))
 const visible = computed(() => accounts.value.filter(a => (!filter.value || a.provider === filter.value)
@@ -143,7 +156,6 @@ const visibleRows = computed(() => visible.value.map(a => ({ a, resets: resetsBy
 const confirmation = ref<{ account: ProxyAccount; snapshot: string }>()
 const busy = ref(false)
 const toast = useToast()
-const stale = (a: ProxyAccount) => staleById.value.get(a.id) ?? quotaStale(a, now.value)
 const aliasMatches = (a: ProxyAccount) => aliasMatchesById.value.get(a.id) ?? EMPTY_STRINGS
 const resetWindowOpen = computed(() => Boolean(report.value && now.value - report.value.updatedAt < 240_000 && !reset.value && !error.value))
 const canReset = (a: ProxyAccount) => a.eligible && (resetsById.value.get(a.id)?.count ?? 0) > 0 && resetWindowOpen.value
@@ -197,20 +209,17 @@ async function applyReset() {
             </template>
           </summary>
           <div class="ml-3 border-l border-default pl-1">
-            <div v-for="{ a, quota, blocked } in g.rows" :key="a.id" class="flex items-center rounded-md hover:bg-accented" :class="detail?.id === a.id && 'bg-accented'">
+            <div v-for="{ a, quota } in g.rows" :key="a.id" class="flex items-center rounded-md hover:bg-accented" :class="detail?.id === a.id && 'bg-accented'">
               <button class="min-h-10 min-w-0 flex-1 truncate px-2 text-left text-sm" :title="a.name" :aria-current="detail?.id === a.id ? 'page' : undefined" @click="open(a.id)">
                 {{ a.name }}
                 <span v-if="aliasMatches(a).length" class="block truncate text-xs text-muted">Same alias selected on {{ aliasMatches(a).join(', ') }}</span>
-                <span v-if="blocked" class="block truncate text-xs text-warning">{{ state(a) }}</span>
+                <span v-if="blockedModelById.get(a.id)" class="block truncate text-xs text-warning">{{ state(a) }}</span>
               </button>
               <button v-if="quota" class="flex min-h-10 items-center gap-1.5 rounded-md px-2 text-right text-xs hover:bg-accented" :class="quota.left === 0 && 'font-medium text-warning'" :aria-label="`${a.name}, ${a.provider === 'antigravity' ? 'model group' : quota === a.week ? 'weekly' : '5-hour'} limit, ${quota.left}% left, view limits`" @click="peek = a.id">
-                <template v-if="!stale(a) && (!quota.renews || quota.renews > now)">
-                  <span class="w-9">{{ formatPercent(quota.left / 100) }}
-                    <span class="mt-0.5 block h-0.5 overflow-hidden rounded-full bg-accented"><span class="block h-full bg-success" :style="{ width: quota.left + '%' }" /></span>
-                  </span>
-                  <span class="w-16">{{ remainingTime(quota.renews, now) }}</span>
-                </template>
-                <span v-else class="text-muted">{{ state(a) }}</span>
+                <span class="w-9">{{ formatPercent(quota.left / 100) }}
+                  <span class="mt-0.5 block h-0.5 overflow-hidden rounded-full bg-accented"><span class="block h-full bg-success" :style="{ width: quota.left + '%' }" /></span>
+                </span>
+                <span class="w-16">{{ remainingTime(quota.renews, now) }}</span>
               </button>
               <span v-else class="pr-2 text-xs text-muted">{{ state(a) }}</span>
             </div>
@@ -256,7 +265,7 @@ async function applyReset() {
               <span>{{ providers[detail.provider].label }} · {{ state(detail) }}</span>
               <UiBadge v-if="aliasMatches(detail).length" class="max-w-full whitespace-normal">Same alias selected on {{ aliasMatches(detail).join(', ') }}</UiBadge>
             </p>
-            <TeleproxyLimits v-if="limitingById.get(detail.id) || detail.models.length" :account="detail" :now="now" />
+            <TeleproxyLimits v-if="reportedLimitById.get(detail.id) || detail.models.length" :account="detail" :now="now" />
             <div v-if="detailResets" class="space-y-1">
               <p class="flex items-center gap-3">
                 <span>
@@ -304,7 +313,7 @@ async function applyReset() {
                 </button>
                 <div v-for="key in (['session', 'week'] as const)" :key="key" class="text-xs">
                   <span class="mb-1 block text-muted @2xl:hidden">{{ key === 'week' ? 'Weekly' : '5h' }} left</span>
-                  <button v-if="a[key]" class="w-11/12 max-w-28 text-left" @click="peek = a.id">
+                  <button v-if="a[key] && visibleLimit(a, a[key], now)" class="w-11/12 max-w-28 text-left" @click="peek = a.id">
                     {{ formatPercent(a[key].left / 100) }} <span class="text-muted">· {{ remainingTime(a[key].renews, now) }}</span>
                     <span class="mt-1 block h-1 overflow-hidden rounded-full bg-accented"><span class="block h-full bg-success" :style="{ width: a[key].left + '%' }" /></span>
                   </button>

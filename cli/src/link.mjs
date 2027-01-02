@@ -53,6 +53,10 @@ const DEFAULT_PORT = 18477
 const EXIT_GRACE_MS = 500
 const TAILSCALE_DOWN = new Set(["tailscale_not_installed", "tailscale_logged_out", "tailscale_stopped"])
 const ALREADY_RUNNING = "everyplace link serve is already running."
+// It answers in milliseconds, but sync --watch may be the one serving, and a gh or t3 command it runs can hold it for 30 s.
+const CONTROL_ANSWER_MS = 40_000
+const NO_ANSWER = `everyplace link serve did not answer in ${CONTROL_ANSWER_MS / 1000} seconds. Restart it, or sync --watch if that serves this computer.`
+const UNREADABLE = "everyplace link serve sent an answer that could not be read. Restart it, or sync --watch if that serves this computer."
 const LOCAL_ORIGIN = /^http:\/\/localhost:\d+$/
 
 /** True for an origin a page may reach the machine from: http on a localhost port, or one exact https origin. */
@@ -71,23 +75,36 @@ const spanEvent = logger => span => logger.info({
   span: { traceId: span.traceId, spanId: span.spanId, parentId: span.parentId, hop: span.hop, name: span.name, durationMs: span.endMs - span.startMs, code: span.code },
 })
 
+/** Asks the running `link serve`. One that is stuck still holds the socket, so its answer has a limit. */
 function callControl(socketPath, method, path, body) {
   return new Promise((resolve, reject) => {
-    const req = request({ socketPath, method, path, headers: { "content-type": "application/json" } }, (res) => {
+    const signal = AbortSignal.timeout(CONTROL_ANSWER_MS)
+    const fail = error => reject(signal.aborted ? new Error(NO_ANSWER) : error)
+    const req = request({ socketPath, method, path, signal, headers: { "content-type": "application/json" } }, (res) => {
       let text = ""
+      res.setEncoding("utf8")
       res.on("data", chunk => { text += chunk })
+      res.on("error", fail)
       res.on("end", () => {
-        const answer = JSON.parse(text)
+        let answer
+        try {
+          answer = JSON.parse(text)
+        } catch {}
+        if (!answer || typeof answer !== "object" || Array.isArray(answer)) return reject(new Error(UNREADABLE))
         if (res.statusCode === 200) resolve(answer)
         else reject(new Error(answer.error))
       })
     })
-    req.on("error", reject)
+    req.on("error", fail)
     req.end(body === undefined ? undefined : JSON.stringify(body))
   })
 }
 
-const answers = socketPath => callControl(socketPath, "GET", "/list").then(() => true, () => false)
+/** Whether a `link serve` runs. Only a socket nobody listens on means no: a stuck or unreadable one still owns the port and the tunnel, so it throws. */
+const answers = socketPath => callControl(socketPath, "GET", "/list").then(() => true, (error) => {
+  if (error.code === "ECONNREFUSED" || error.code === "ENOENT") return false
+  throw error
+})
 
 /** Rejects as the endpoint's own listen would while another process holds `port`, before a start reads, joins or writes anything for it. */
 const portFree = port => new Promise((resolve, reject) => {
@@ -153,6 +170,7 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
   }
   const server = createServer((req, res) => {
     let text = ""
+    req.setEncoding("utf8")
     req.on("data", chunk => { text += chunk })
     req.on("end", async () => {
       try {
@@ -338,36 +356,45 @@ export async function link(argv, { where, env, siteOrigin, log, share }) {
 
 /**
  * Wait for a successful sync before hosting, then follow the shared policy.
- * A host that already runs elsewhere is skipped quietly; any other failure logs one line per message and never throws.
+ * A host that already runs elsewhere is skipped quietly; any other failed start logs one line per message and never throws.
+ * sync --watch does not wait for a tick, so one that comes while another works joins it, and `close` waits for it.
  */
 export function linkHost({ where, env, siteOrigin, log, start = startLink }) {
   const quiet = { info() {}, warn() {} }
+  const allowed = () => !closed && where.sessionPolicyKnown && linkEnabled(where)
   let running
-  let starting
+  let working
+  let closed = false
   let lastError
+  const stop = async () => {
+    const stopping = running
+    running = undefined
+    await stopping?.close()
+  }
+  async function follow() {
+    if (!allowed()) {
+      lastError = undefined
+      return stop()
+    }
+    if (running) return
+    try {
+      running = await start({ where, env, siteOrigin, logger: quiet })
+      lastError = undefined
+    } catch (error) {
+      if (error.message === ALREADY_RUNNING || error.message === lastError) return
+      lastError = error.message
+      log(`Session link is off for now: ${error.message}`)
+    }
+    // Sharing can be switched off, or the watcher can stop, while it starts.
+    if (!allowed()) await stop()
+  }
   return {
-    async tick() {
-      if (!where.sessionPolicyKnown || !linkEnabled(where)) {
-        const stopping = running
-        running = undefined
-        lastError = undefined
-        await stopping?.close()
-        return
-      }
-      if (running || starting) return
-      starting = start({ where, env, siteOrigin, logger: quiet })
-      try {
-        running = await starting
-        lastError = undefined
-      } catch (error) {
-        if (error.message === ALREADY_RUNNING || error.message === lastError) return
-        lastError = error.message
-        log(`Session link is off for now: ${error.message}`)
-      } finally {
-        starting = undefined
-      }
+    tick: () => working ??= follow().finally(() => { working = undefined }),
+    async close() {
+      closed = true
+      await working?.catch(() => {})
+      await stop()
     },
-    close: () => running?.close(),
   }
 }
 

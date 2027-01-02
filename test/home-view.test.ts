@@ -23,7 +23,7 @@ function mountHome(live: string[], onGo?: (view: string) => void, accounts?: unk
   const modules: Record<string, unknown> = {
     vue,
     "@vueuse/core": { formatTimeAgo: () => "", useDocumentVisibility: () => vue.ref("visible"), useIntervalFn: () => ({ pause() {}, resume() {} }) },
-    "../../../shared/doctor": doctor, "../../../shared/teleproxy": teleproxy,
+    "../../../shared/doctor": doctor, "../../../shared/teleproxy": teleproxy, "../../../shared/teleproxy-quota": teleproxy,
     "../../utils/computer": computer, "../../utils/computer-sessions": computerSessions, "../../utils/quota-window": quotaWindow,
   }
   const scope = vue.ref("")

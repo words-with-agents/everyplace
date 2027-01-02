@@ -41,7 +41,7 @@ const taskByPerson = "A task starts agent sessions on a computer, so a person cr
 
 let catalogPromise: Promise<ReturnType<typeof connectionCatalog>> | undefined
 function cachedCatalog() {
-  return catalogPromise ??= import("../../public/executor-catalog.json", { with: { type: "json" } })
+  return catalogPromise ??= import("../../public/executor-catalog.v2.json", { with: { type: "json" } })
     .then(({ default: snapshot }) => connectionCatalog(snapshot))
 }
 

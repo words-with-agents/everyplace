@@ -21,8 +21,8 @@ async function changeScope(skillsOnly: boolean) {
     await $fetch(`/api/workspaces/${props.workspace.id}/machines/${props.machine.id}`, { method: "PATCH", body: { skillsOnly } })
     await props.refresh()
     toast.add({ title: "Sync settings saved", description: "Changes take effect on the next sync." })
-  } catch {
-    toast.add({ title: "Couldn't change sync settings", color: "error" })
+  } catch (error) {
+    toast.add({ title: "Couldn't change sync settings", description: problemText(error), color: "error" })
   } finally {
     busy.value = false
   }
@@ -34,8 +34,8 @@ async function remove() {
     toast.add({ title: `Removed ${props.machine.name}`, description: "It stops receiving updates from this profile." })
     removing.value = false
     await props.refresh()
-  } catch {
-    toast.add({ title: "Couldn't remove the computer", description: "Try again in a moment.", color: "error" })
+  } catch (error) {
+    toast.add({ title: "Couldn't remove the computer", description: problemText(error), color: "error" })
   } finally {
     busy.value = false
   }

@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from "node:util"
 import { isRecord } from "./files.mjs"
 import { configStamp, configuredMcpServers, CONNECTION_WAIT_MS, createCodexMcpSession, fileStamp, isExecutorUrl, REQUEST_TIMEOUT_MS } from "./connections.mjs"
 import { codexHome, codexServers } from "./connection-commands.mjs"
-import { liveFault, missingStep, setupCommand } from "./connection-state.mjs"
+import { liveFault, missingStep, registrationKeys, setupCommand } from "./connection-state.mjs"
 import { recordRequest, requestsFile } from "./access-requests.mjs"
 import { checkWriteGrant, gatewayGrants, isToolPath } from "./gateway-grants.mjs"
 import { preparedSearch } from "./gateway-search.mjs"
@@ -15,6 +15,7 @@ import { serveTools } from "./mcp-stdio.mjs"
 import { containsSecret } from "./redaction.mjs"
 import { quotaRefusal, rejection, rejectionMessage, safeReason } from "./rejection.mjs"
 import { computerUseInstructions } from "./computer-use.mjs"
+import { toolFailure as answerFailure } from "./usage/failure.mjs"
 import { rankEntries, skillsTool } from "./gateway-data.mjs"
 
 const path = { type: "string", description: "An exact server.tool path returned by search." }
@@ -340,7 +341,18 @@ function connectorFaults(servers, aliases) {
 
 const screenedTools = new WeakMap()
 
-function catalog(servers, paths, writes) {
+// Why a granted write on a loaded server is not served, in words its owner can act on. Undefined when it is served.
+function writeRefusal(server, name, tool, grant) {
+  if (server.httpUrl !== grant.endpoint) return "the server's address is not the one the grant names"
+  if (server.pluginId != null) return "the server comes from a plugin"
+  if (!["oAuth", "bearerToken"].includes(server.authStatus)) return "Codex cannot confirm the server's sign-in, which must be OAuth or a fixed Authorization header"
+  if (tool?.name !== name) return "the server does not list this tool"
+  if (tool.annotations?.readOnlyHint !== false) return "the tool does not declare readOnlyHint: false"
+  if (tool.annotations.destructiveHint !== false && !grant.destructive) return 'the tool may be destructive and the grant lacks "destructive": true'
+}
+
+// `refused` collects the writes writeRefusal stops, by path.
+function catalog(servers, paths, writes, refused) {
   const available = new Map()
   if (!paths.length) return available
   const byName = serversByName(servers)
@@ -360,12 +372,14 @@ function catalog(servers, paths, writes) {
       }
     }
     const tool = server.tools?.[name]
-    if (tool?.name !== name) continue
     const grant = writes?.get(path)
     if (grant) {
-      if (server.httpUrl !== grant.endpoint || server.pluginId != null || !["oAuth", "bearerToken"].includes(server.authStatus)
-          || tool.annotations?.readOnlyHint !== false || (tool.annotations.destructiveHint !== false && !grant.destructive)) continue
-    } else if (tool.annotations?.readOnlyHint !== true || tool.annotations.destructiveHint) continue
+      const why = writeRefusal(server, name, tool, grant)
+      if (why) {
+        refused?.set(path, why)
+        continue
+      }
+    } else if (tool?.name !== name || tool.annotations?.readOnlyHint !== true || tool.annotations.destructiveHint) continue
     let serverCache = screenedTools.get(server)
     if (!serverCache) {
       serverCache = new Map()
@@ -385,7 +399,10 @@ function catalog(servers, paths, writes) {
       }
       serverCache.set(name, screened)
     }
-    if (!screened) continue
+    if (!screened) {
+      if (grant) refused?.set(path, "the tool metadata failed the gateway's safety checks")
+      continue
+    }
     available.set(path, { server, name, ...screened, grant })
   }
   return available
@@ -436,6 +453,19 @@ function emptySearch(entries, writes) {
   }
   const held = Array.from(servers, ([alias, tally]) => `${alias} (${[...counted(tally.reads, "read"), ...counted(tally.writes, "write")].join(", ")})`)
   return `No tool here has every word of the query. This gateway offers only: ${held.join(", ")}. Search with fewer words to list them. Any other server or tool, such as a change with no write grant, is not available through this gateway.`
+}
+
+// One entry per server and cause, so a server with many refused writes stays one phrase.
+function refusedWrites(refused) {
+  const groups = new Map()
+  for (const [path, why] of refused) {
+    const key = `${path.slice(0, path.indexOf("."))}\n${why}`
+    groups.set(key, [...groups.get(key) ?? [], path])
+  }
+  return Array.from(groups, ([key, paths]) => {
+    const [alias, why] = key.split("\n")
+    return `${paths.length === 1 ? paths[0] : `${paths.length} writes of ${alias}`} (${why})`
+  }).join(", ")
 }
 
 const waitTarget = aliases => aliases.size === 1 ? { waitFor: [...aliases][0] } : { waitForSet: aliases }
@@ -569,9 +599,11 @@ function savedConnections(store) {
   try {
     rows = JSON.parse(readFileSync(join(store, "connections.json"), "utf8"))
   } catch {
-    return []
+    return { names: [], rows: [] }
   }
-  return Array.isArray(rows) ? rows.filter(row => typeof row?.name === "string" && URL.canParse(row.url) && !isExecutorUrl(new URL(row.url))) : []
+  const usable = Array.isArray(rows) ? rows.filter(row => typeof row?.name === "string" && URL.canParse(row.url)) : []
+  // `connections add` matches a name against every saved row, so the names keep Executor's.
+  return { names: usable.map(row => row.name), rows: usable.filter(row => !isExecutorUrl(new URL(row.url))) }
 }
 
 const usage = "Run gateway --codex-home <absolute Codex home> --allow <server.tool> or --prompt <server.tool> for direct tools only."
@@ -757,7 +789,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
       }, name)
     }),
   } : undefined
-  const index = (entries, stamp, { live = [], faults = new Map(), exact, publicSearch } = {}) => {
+  const index = (entries, stamp, { live = [], faults = new Map(), refused, exact, publicSearch } = {}) => {
     const liveByName = new Map()
     for (const row of live) {
       const bucket = liveByName.get(row.name)
@@ -765,7 +797,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
       else liveByName.set(row.name, [row])
     }
     return {
-      entries, stamp, live, liveByName, faults, publicSearch, setup: undefined,
+      entries, stamp, live, liveByName, faults, refused, publicSearch, setup: undefined,
       // Exact lookups and transient failures can supply an exact hit, never a word search.
       partial: Boolean(exact || [...faults.values()].some(fault => fault !== FAULTS.disabled && fault !== FAULTS["sign-in"])),
       // A keyring sign-in has no file stamp.
@@ -782,11 +814,11 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
   const connectionsFile = ownHome ? join(store, "connections.json") : ""
   const configFile = join(home, "config.toml")
   function cachedSavedConnections() {
-    if (!ownHome) return { stamp: "", rows: [] }
+    if (!ownHome) return { stamp: "", names: [], rows: [] }
     const stamp = fileStamp(connectionsFile)
     if (savedCache && savedCache.stamp === stamp) return savedCache
-    const rows = savedConnections(store).map(row => ({ ...row, address: URL.parse(row.url)?.href }))
-    savedCache = { stamp, rows }
+    const { names, rows } = savedConnections(store)
+    savedCache = { stamp, names, rows: rows.map(row => ({ ...row, address: URL.parse(row.url)?.href })) }
     return savedCache
   }
   function cachedCodexServers() {
@@ -852,10 +884,12 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
     const listedByName = new Map()
     for (const row of listed) if (!listedByName.has(row.name)) listedByName.set(row.name, row)
     const steps = new Map()
+    let liveAddresses
+    const addKey = registrationKeys(saved.names, new Set(Object.keys(cfg.servers)))
     for (const row of saved.rows) {
       const bucket = cfg.byUrl.get(row.address)
       const keys = bucket?.keys ?? []
-      const enabled = bucket?.enabled ?? []
+      const enabled = bucket?.enabled.filter(key => !lists || grantedAliases.has(key)) ?? []
       if (keys.length && !enabled.length) continue
       let missing
       if (keys.length) {
@@ -877,9 +911,14 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
         }
         missing = allMissing && firstStep
       } else {
+        // Codex can also load a server that config.toml doesn't name, and a gateway limited to one team's
+        // Netlify lists serves no other connection.
+        if (lists) continue
+        liveAddresses ??= new Set(live.map(server => URL.parse(server.httpUrl)?.href))
+        if (liveAddresses.has(row.address)) continue
         missing = "registration"
       }
-      const path = enabled[0] ?? row.name
+      const path = enabled[0] ?? addKey(row.name)
       const command = missing && setupCommand(missing, path)
       if (command) steps.set(path, { path, description: SETUP_DESCRIPTIONS[missing], setup: { missing, command } })
     }
@@ -887,7 +926,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
     if (targetIndex) targetIndex.setup = { savedStamp: saved.stamp, configStamp: stamp, listingRef, entries }
     return entries
   }
-  function search(entries, query, steps, faults = new Map(), setup = [], cached = false) {
+  function search(entries, query, steps, faults = new Map(), setup = [], cached = false, refused) {
     const ranked = rankEntries(entries, query ?? "")
     const schemas = query?.trim() ? SCHEMAS : ranked.length <= SCHEMAS ? ranked.length : 0
     const matches = shorten(ranked, schemas).map(({ path: label, ...entry }) => ({
@@ -909,6 +948,8 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
       const names = Array.from(faults, ([alias, { why }]) => `${alias} (${why})`).join(", ")
       note(`Not loaded, so their tools are missing from this list although they may exist: ${names}. Retry once. If it repeats, sign in to or check that server in the selected Codex home.`)
     }
+    if (refused?.size)
+      note(`Granted but not served, so missing from this list: ${refusedWrites(refused)}. The owner fixes the grant with everyplace connections grant or the server in the selected Codex home.`)
     if (cached && matches.length) note("Cached tool list. Schemas may have changed since discovery.")
     return reply
   }
@@ -975,7 +1016,9 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
         } catch (error) {
           return failure(error?.unanswered
             ? "Could not read computer preferences, because Everyplace did not answer twice. This says nothing about the pairing. Retry once."
-            : "Could not read computer preferences. Check the pairing and connection before choosing a computer.")
+            : [401, 403].includes(error?.status)
+              ? "Could not read computer preferences. Check the pairing and connection before choosing a computer."
+              : answerFailure("Reading computer preferences", error))
         }
       }
       const writing = name === "write"
@@ -996,14 +1039,14 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
         if (allowedSet.has(query)) exact = query
         if (searchIndex?.expires > Date.now() && (searchIndex.stamp === stamp || !readableConfig())) {
           const currentIndex = searchIndex
-          const { entries, live, partial, faults } = currentIndex
+          const { entries, live, partial, faults, refused } = currentIndex
           if (exact) {
             currentIndex.byPath ??= new Map(entries.map(entry => [entry.label, entry]))
             const hit = currentIndex.byPath.get(exact)
             if (hit) return search([hit], exact, steps)
           } else if (!partial) {
             const setup = await setupEntries(live, stamp, currentIndex)
-            return changed() ? retrySearch() : search(entries, args.query, steps, faults, setup, true)
+            return changed() ? retrySearch() : search(entries, args.query, steps, faults, setup, true, refused)
           }
         }
       } else if (writing) {
@@ -1041,10 +1084,10 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
       let reading
       let dispatching = false
       try {
-        const availableTools = servers => {
-          const available = catalog(servers, remote, writes)
+        const availableTools = (servers, refused) => {
+          const available = catalog(servers, remote, writes, refused)
           const owned = paths.filter(path => localPaths.has(path))
-          for (const [path, target] of catalog(localServers, owned, writes)) available.set(path, target)
+          for (const [path, target] of catalog(localServers, owned, writes, refused)) available.set(path, target)
           if (lists) {
             for (const [path, target] of available) {
               const { httpOrigin, httpUrl, authStatus, pluginId } = target.server
@@ -1058,15 +1101,16 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
         if (query && !exact && !prepared && (aliases.size > 1 || remote.length < paths.length))
           wait.hasMatch = servers => rankEntries(searchEntries(availableTools(servers)), query, 1).length > 0
         const handle = async (servers, invoke, publicSearch, invalidateStatus) => {
-          const available = availableTools(servers)
+          const refused = new Map()
+          const available = availableTools(servers, refused)
           if (!calls) {
             const entries = searchEntries(available)
             const faults = connectorFaults(servers, aliases)
-            const nextIndex = index(entries, stamp, { live: servers, faults, exact, publicSearch })
+            const nextIndex = index(entries, stamp, { live: servers, faults, refused, exact, publicSearch })
             const setup = exact ? [] : await setupEntries(servers, stamp, nextIndex)
             if (changed()) return retrySearch()
             searchIndex = nextIndex
-            if (exact) return search(entries, exact, steps, faults)
+            if (exact) return search(entries, exact, steps, faults, undefined, false, refused)
             if (prepared && publicSearch) {
               try {
                 if (!saveSearch(available, publicSearch, entries)) prepared = undefined
@@ -1074,7 +1118,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
                 process.stderr.write("Could not refresh the local gateway search index. Run gateway prepare again.\n")
               }
             }
-            return search(entries, args.query, steps, faults, setup)
+            return search(entries, args.query, steps, faults, setup, false, refused)
           }
           if (writing) steps.push(planned(available.get(args.path)))
           if (!calls.every(call => available.has(call.path))) {
@@ -1084,7 +1128,9 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
             invalidateSearch()
             const faults = connectorFaults(servers, aliases)
             const named = Array.from(faults, ([alias, { why, next }]) => `Connector ${alias} ${why}. ${next}`)
-            return failure(named.length ? `${named.join(" ")} No calls were made.` : "Tool unavailable. Search this gateway for allowed tools.")
+            if (named.length) return failure(`${named.join(" ")} No calls were made.`)
+            if (refused.size) return failure(`Granted but not served: ${refusedWrites(refused)}. The owner fixes the grant with everyplace connections grant or the server in the selected Codex home. No calls were made.`)
+            return failure("Tool unavailable. Search this gateway for allowed tools.")
           }
           if (calls.some(call => call.expectedEndpoint !== undefined && call.expectedEndpoint !== available.get(call.path).server.httpUrl))
             return endpointMismatch

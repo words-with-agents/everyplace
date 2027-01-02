@@ -15,10 +15,8 @@ export const runSettings = ({ provider, model, project }: { provider: string; mo
  * Of several computers it names the one closest to ready. `open` is a run that leaves its agent or project to the computer.
  */
 export function runBlocker(machines: Pick<Machine, "id" | "name" | "skillsOnly" | "setup">[], machineId: string, open: boolean, provider = "", needsT3 = false): { text: string; command?: string } | undefined {
-  const candidates = machines.filter(machine => !machine.skillsOnly && (!machineId || machine.id === machineId))
   if (!machines.length) return { text: "Pair a computer first to run tasks and webhooks." }
-  if (!candidates.length) return machineId ? undefined : { text: "Your computers only sync skills, so nothing can run on them. Pair another computer first." }
-  const blockers = candidates.map(({ name, setup }) => {
+  const check = ({ name, setup }: Pick<Machine, "name" | "setup">) => {
     const runs = setup?.runs
     // An older CLI doesn't say, and can only run what names everything.
     if (!runs) return open ? { rank: 3, text: `${name} needs the latest Everyplace CLI with runs turned on. Update it there, then run`, command: "everyplace webhooks enable" } : undefined
@@ -32,7 +30,13 @@ export function runBlocker(machines: Pick<Machine, "id" | "name" | "skillsOnly" 
     const agents = Object.values(runs.agents)
     if (!agents.length) return { rank: 1, text: `${name} has no agent to run this. Install Claude Code or Codex there and sign in to it.` }
     if (!agents.includes(true)) return { rank: 0, text: `The agent on ${name} is signed out. Sign in to Claude Code or Codex there first.` }
-  })
-  if (blockers.includes(undefined)) return
-  return blockers.toSorted((a, b) => a!.rank - b!.rank)[0]
+  }
+  let closest: ReturnType<typeof check>
+  for (const machine of machines) {
+    if (machine.skillsOnly || (machineId && machine.id !== machineId)) continue
+    const blocker = check(machine)
+    if (!blocker) return
+    if (!closest || blocker.rank < closest.rank) closest = blocker
+  }
+  return closest ?? (machineId ? undefined : { text: "Your computers only sync skills, so nothing can run on them. Pair another computer first." })
 }

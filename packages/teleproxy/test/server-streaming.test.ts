@@ -503,6 +503,104 @@ test("translated() handles early client disconnect, upstream error, split UTF-8/
   assert.equal(respLastType, "response.completed")
 })
 
+test("translated upstream errors read only the first 65,536 characters", async t => {
+  const limit = 65_536
+  let pieces: Array<Uint8Array | Error> = []
+  let read = 0
+  let cancelled = false
+  const http: typeof fetch = async () => {
+    let next = 0
+    read = 0
+    cancelled = false
+    return new Response(new ReadableStream<Uint8Array>({
+      pull(controller) {
+        const piece = pieces[next++]
+        if (!piece) return controller.close()
+        if (piece instanceof Error) return controller.error(piece)
+        read += piece.byteLength
+        controller.enqueue(piece)
+      },
+      cancel() { cancelled = true },
+    }, { highWaterMark: 0 }), { status: 503, headers: { "retry-after": "7" } })
+  }
+  const port = await listen(t, createTeleproxy({
+    host: "127.0.0.1", port: 0, clientToken, maxTokens: 4096, timeoutMs: 10_000,
+    route: "messages-via-responses", upstream: new URL("http://127.0.0.1:1"), upstreamKey, upstreamAuth: "bearer",
+  }, () => {}, undefined, undefined, http))
+  const message = async (body: string | Uint8Array, size = 16_384, failure?: Error) => {
+    const bytes = Buffer.from(body as string)
+    pieces = Array.from({ length: Math.ceil(bytes.length / size) }, (_, i) => bytes.subarray(i * size, (i + 1) * size))
+    if (failure) pieces.push(failure)
+    const reply = await fetch(`http://127.0.0.1:${port}/v1/messages`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${clientToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ model: "gpt-5", max_tokens: 100, messages: [{ role: "user", content: "hi" }] }),
+    })
+    assert.equal(reply.status, 503)
+    assert.equal(reply.headers.get("retry-after"), "7")
+    const { error } = await reply.json() as { error: { type: string, message: string } }
+    assert.equal(error.type, "api_error")
+    return error.message
+  }
+  const fallback = "upstream returned HTTP 503"
+  const json = (text: string) => JSON.stringify({ error: { message: text } })
+
+  assert.equal(await message(""), fallback)
+  assert.equal(await message("not json"), fallback)
+  // One byte at a time splits every character, surrogate pair and the byte order mark.
+  assert.equal(await message(json("Café 🌸 日本語"), 1), "Café 🌸 日本語")
+  assert.equal(await message("\ufeff" + json("marked"), 1), "marked")
+  assert.equal(await message(json("💡".repeat(400)), 7), "💡".repeat(250))
+  // Malformed bytes become replacement characters, and a character cut off by the end of the body spoils the JSON.
+  const malformed = Buffer.concat([Buffer.from('{"error":{"message":"a'), Buffer.from([0xff, 0xe2, 0x82]), Buffer.from('b"}}')])
+  assert.equal(await message(malformed, 1), "a\ufffd\ufffdb")
+  assert.equal(await message(Buffer.concat([Buffer.from(json("cut")), Buffer.from([0xf0, 0x9f])]), 1), fallback)
+
+  // The limit counts characters, not bytes: JSON ending on it is read whole, and one more character cuts it.
+  for (const filler of ["x", "é", "日"]) {
+    const exact = json(filler.repeat(limit - json("").length))
+    assert.equal(exact.length, limit)
+    assert.equal(await message(exact), filler.repeat(500))
+    assert.equal(await message(json(filler.repeat(limit - json("").length + 1))), fallback)
+  }
+  // A surrogate pair across the limit is cut in half, as slicing the whole text does.
+  const padded = json("kept").padEnd(limit - 1)
+  assert.equal(await message(padded + "🌸"), fallback)
+  assert.equal(await message(padded + " 🌸"), "kept")
+
+  const oversized = json("kept").padEnd(8 * 1024 * 1024)
+  assert.equal(await message(oversized), "kept")
+  assert.equal(read, limit)
+  assert.equal(cancelled, true)
+
+  // A connection that drops before the limit loses the message. After it, the rest is never read, so the message stays.
+  assert.equal(await message(json("lost"), 16_384, new Error("socket hang up")), fallback)
+  assert.equal(await message(json("kept").padEnd(limit - 1), 16_384, new Error("socket hang up")), fallback)
+  assert.equal(await message(json("kept").padEnd(limit), 16_384, new Error("socket hang up")), "kept")
+})
+
+test("a translated upstream error that never ends closes its socket at the limit", async t => {
+  let closed!: () => void
+  const closing = new Promise<void>(resolve => { closed = resolve })
+  const upstream = createServer((req, res) => {
+    req.resume()
+    res.on("close", closed)
+    res.writeHead(503).write(JSON.stringify({ error: { message: "kept" } }).padEnd(100_000))
+  })
+  const upstreamPort = await listen(t, upstream)
+  const port = await listen(t, createTeleproxy({
+    host: "127.0.0.1", port: 0, clientToken, maxTokens: 4096, timeoutMs: 10_000,
+    route: "messages-via-responses", upstream: new URL(`http://127.0.0.1:${upstreamPort}`), upstreamKey, upstreamAuth: "bearer",
+  }, () => {}))
+  const reply = await fetch(`http://127.0.0.1:${port}/v1/messages`, {
+    method: "POST", signal: AbortSignal.timeout(5000),
+    headers: { authorization: `Bearer ${clientToken}`, "content-type": "application/json" },
+    body: JSON.stringify({ model: "gpt-5", max_tokens: 100, messages: [{ role: "user", content: "hi" }] }),
+  })
+  assert.equal((await reply.json() as { error: { message: string } }).error.message, "kept")
+  await closing
+})
+
 test("chatReply() Node stream fast path releases busy slot on early disconnect/upstream error, handles split UTF-8, and preserves Web ReadableStream fallback", async t => {
   const dir = mkdtempSync(join(tmpdir(), "teleproxy-chat-node-"))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
@@ -674,4 +772,101 @@ test("chatReply() Node stream fast path releases busy slot on early disconnect/u
   assert.equal(webChatRes.status, 200)
   assert.match(await webChatRes.text(), /data: \[DONE\]\n\n$/)
   assert.equal(webPool.accounts[0].busy, 0)
+})
+
+function chatSource(chunks: Buffer[], end: "eof" | "hang" = "eof") {
+  let i = 0
+  return new Readable({
+    read() {
+      if (i < chunks.length) this.push(chunks[i++])
+      else if (end === "eof") this.push(null)
+    },
+  })
+}
+
+const bufferedChat = (src: Readable) =>
+  chatReply(createNodeStreamResponse(src, { status: 200, headers: { "content-type": "text/event-stream" } }), false, false)
+
+function splitEvery(bytes: Buffer, size: number): Buffer[] {
+  const chunks: Buffer[] = []
+  for (let i = 0; i < bytes.length; i += size) chunks.push(Buffer.from(bytes.subarray(i, i + size)))
+  return chunks
+}
+
+const chatCompleted = (text: string) => `data: ${JSON.stringify({
+  type: "response.completed",
+  response: {
+    id: "resp_1", created_at: 1, model: "gpt-5", status: "completed",
+    output: [{ type: "message", content: [{ type: "output_text", text }] }],
+    usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+  },
+})}`
+
+test("buffered chatReply keeps every byte of an unfinished event at any split", async () => {
+  const text = "café 🚀 日本語"
+  for (const eol of ["\n", "\r\n", "\r"]) {
+    const gap = eol + eol
+    const sse = Buffer.from([
+      `data: {"type":"response.output_text.delta","delta":"${text}"}`,
+      ": ping",
+      `data: {"type":"response.output_text.delta","delta":"${text.repeat(20)}"}`,
+      chatCompleted(text),
+    ].join(gap) + gap)
+    for (const size of [1, 2, 3, 5, 7, 64, 1000, sse.length]) {
+      const chunks = splitEvery(sse, size)
+      const originals = chunks.map(chunk => Buffer.from(chunk))
+      const reply = await (await bufferedChat(chatSource(chunks))).json()
+      assert.equal(reply.choices[0].message.content, text, `${JSON.stringify(eol)} in ${size}-byte chunks`)
+      assert.deepEqual(chunks, originals, "source chunks are never written to")
+    }
+  }
+})
+
+test("buffered chatReply decodes what it kept, so damage to an unfinished event is still reported", async () => {
+  const filler = Buffer.from(`data: {"type":"response.output_text.delta","delta":"${"é".repeat(500)}`)
+  const chunks = splitEvery(filler, 7)
+  // The end marker arrives while the event is open, so the kept bytes go through the decoder.
+  const joined = Buffer.concat([filler, Buffer.from(`"}\n\n${chatCompleted("ok")}\n\n`)])
+  assert.equal((await (await bufferedChat(chatSource(splitEvery(joined, 7)))).json()).choices[0].message.content, "ok")
+
+  await assert.rejects(bufferedChat(chatSource(chunks)), /ended in the middle of an event/)
+  await assert.rejects(bufferedChat(chatSource([...chunks, Buffer.from([0xff]), Buffer.from("x")])), /not valid/)
+
+  const complete = splitEvery(Buffer.concat([filler, Buffer.from('"}\n\n')]), 7)
+  await assert.rejects(bufferedChat(chatSource(complete)), /before its final event/)
+
+  const dropped = chatSource(chunks, "hang")
+  const pending = bufferedChat(dropped)
+  setImmediate(() => dropped.destroy())
+  await assert.rejects(pending, /Premature close/)
+
+  const failed = chatSource(chunks, "hang")
+  const failing = bufferedChat(failed)
+  setImmediate(() => failed.destroy(new Error("upstream boom")))
+  await assert.rejects(failing, /upstream boom/)
+})
+
+test("buffered chatReply copies a large fragmented event a bounded number of times", async t => {
+  let copied = 0
+  const concat = Buffer.concat
+  const copy = Buffer.prototype.copy
+  t.mock.method(Buffer, "concat", (...args: Parameters<typeof concat>) => {
+    const joined = concat(...args)
+    copied += joined.length
+    return joined
+  })
+  t.mock.method(Buffer.prototype, "copy", function (this: Buffer, ...args: Parameters<typeof copy>) {
+    const bytes = copy.apply(this, args)
+    copied += bytes
+    return bytes
+  })
+  for (const [bytes, size] of [[1024 * 1024, 1024], [4 * 1024 * 1024, 4096]]) {
+    const large = `data: {"type":"response.output_text.delta","delta":"${"x".repeat(bytes)}"}\n\n`
+    // The second event starts from nothing: storage from the first one is gone.
+    const chunks = [...splitEvery(Buffer.from(large), size), ...splitEvery(Buffer.from(large + chatCompleted("done") + "\n\n"), size)]
+    copied = 0
+    const reply = await (await bufferedChat(chatSource(chunks))).json()
+    assert.equal(reply.choices[0].message.content, "done")
+    assert.ok(copied < 2 * 4 * bytes, `copied ${copied} bytes for two events of ${bytes}`)
+  }
 })
