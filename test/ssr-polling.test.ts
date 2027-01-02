@@ -17,6 +17,7 @@ const link = (status: object) => {
 }
 const open = link({ state: "open" })
 const nuxt = {
+  useNuxtApp: () => ({ isHydrating: false }), useState: (_: string, init: () => Date) => vue.ref(init()),
   useLazyFetch: fetched, useFetch: fetched,
   useClock: () => vue.shallowRef(new Date()),
   useToast: () => ({ add() {} }),

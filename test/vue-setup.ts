@@ -19,7 +19,7 @@ export async function load<T>(path: string, globals: Record<string, unknown>, se
   const entry = `${root}app/${path}`
   const { outputFiles } = await build({
     entryPoints: [entry], bundle: true, write: false, format: "cjs", platform: "node", logLevel: "error",
-    external: ["vue", "@vueuse/core"],
+    external: ["vue", "@vueuse/core"], loader: { ".css": "empty" },
     alias: { "~~": root, "~": `${root}app` },
     define: { "import.meta.server": String(server), "import.meta.client": String(!server) },
     plugins: [{

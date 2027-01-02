@@ -241,6 +241,11 @@ const {
 
 const workspace = computed(() => !organization.value && detail.value?.id === workspaceId.value ? detail.value : null)
 
+// The server renders "Loading…" for a deferred body, so a fast answer waits until that markup is hydrated.
+const nuxtApp = useNuxtApp()
+const hydrated = import.meta.client && nuxtApp.isHydrating
+  ? new Promise<void>(resolve => nuxtApp.hooks.hookOnce("app:suspense:resolve", () => resolve()))
+  : undefined
 const inFlightHydrations = new Map<string, Promise<Item | null>>()
 
 function applyHydratedItem(id: string, version: number, files?: Record<string, string>, body?: string) {
@@ -277,7 +282,9 @@ async function hydrateItem(id: string): Promise<Item | null> {
   const key = `${snapshotWorkspaceId}:${existing.id}:${existing.version}`
   let pending = inFlightHydrations.get(key)
   if (!pending) {
-    pending = $fetch<Item>(`/api/workspaces/${snapshotWorkspaceId}/items/${existing.id}`)
+    const request = $fetch<Item>(`/api/workspaces/${snapshotWorkspaceId}/items/${existing.id}`)
+    pending = Promise.allSettled([request, hydrated])
+      .then(() => request)
       .then(fetched => {
         if (detail.value?.id !== snapshotWorkspaceId) return null
         if (fetched.version !== existing.version) {

@@ -190,8 +190,8 @@ test("SkillsView, PluginTargets and useModelChoices consume narrow usage summari
     const globals = {
       useAgentTargets: () => ({}),
       useEveryplaceSession: () => ({ data: vue.ref({ user: { views: ["usage"] } }) }),
-      useLazyFetch: (url: string, options: Record<string, any>) => {
-        fetchCalls.push({ url, options })
+      useLazyFetch: (url: () => string, options: Record<string, any>) => {
+        fetchCalls.push({ url: url(), options })
         return { data, error: vue.ref(null), status: vue.ref("success") }
       },
     }
