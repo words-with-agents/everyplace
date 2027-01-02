@@ -13,7 +13,7 @@ import { superviseOnce } from "../cli/src/recovery.mjs"
 // @ts-expect-error plain JavaScript package
 import { createT3 } from "./fixtures/recovery-t3.mjs"
 // @ts-expect-error plain JavaScript package
-import { open } from "../cli/src/usage/store.mjs"
+import { dailyCacheReady, open } from "../cli/src/usage/store.mjs"
 
 const DAY = 86_400_000
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`
@@ -200,7 +200,7 @@ test("usage.db expiry maintenance prunes expired days from daily_summary and dai
   // Rebuild daily cache (while store_maintenance is still fresh so expiry does NOT run yet).
   open(data).close()
   const before = new DatabaseSync(file, { readOnly: true })
-  assert.equal((before.prepare("SELECT value FROM meta WHERE key = 'daily_cache_ok'").get() as any)?.value, "1")
+  assert.equal(dailyCacheReady(before), true)
   assert.equal((before.prepare("SELECT count(*) AS n FROM daily_summary WHERE day = ?").get(expiredDay) as any).n, 2)
   assert.equal((before.prepare("SELECT count(*) AS n FROM daily_tokens WHERE day = ?").get(expiredDay) as any).n, 1)
   before.close()
@@ -210,7 +210,7 @@ test("usage.db expiry maintenance prunes expired days from daily_summary and dai
   open(data).close()
   const after = new DatabaseSync(file, { readOnly: true })
   try {
-    assert.equal((after.prepare("SELECT value FROM meta WHERE key = 'daily_cache_ok'").get() as any)?.value, "1")
+    assert.equal(dailyCacheReady(after), true)
     const summaryRows = after.prepare("SELECT day, kind, name FROM daily_summary ORDER BY day, kind, name").all().map((row: any) => ({ ...row }))
     assert.deepEqual(summaryRows, [
       { day: expiredDay, kind: "session", name: "claude" },

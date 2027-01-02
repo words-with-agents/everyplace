@@ -76,7 +76,7 @@ try {
     return `${name}@${version}\n${license}\n${bundled}`
   })
   notices.push(readFileSync("packages/ai-context/NOTICE", "utf8"))
-  notices.push(readFileSync("packages/ai-harnesses/NOTICE", "utf8"))
+  notices.push(readFileSync("shared/NOTICE", "utf8"))
   writeFileSync(join(stage, "src/THIRD-PARTY-LICENSES.txt"), notices.join("\n"))
 
   writeFileSync(join(stage, "src/built.json"), execFileSync("git", ["log", "-1", "--format=%ct000"], { encoding: "utf8" }))

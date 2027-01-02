@@ -2,7 +2,9 @@
 
 Connect a client built for one model API to another. For example, a proxy can take an OpenAI Responses request, send it to Anthropic Messages and translate the reply back to Responses.
 
-`ai-protocols` translates requests, replies, streaming events and tool calls between **Anthropic Messages**, **OpenAI Responses**, **Gemini GenerateContent** and **Pi**. The TypeScript package has no runtime dependencies. Your app chooses the model, sends the HTTP requests and runs the tools.
+`ai-protocols` translates requests, replies, streaming events and tool calls between **Anthropic Messages** and **OpenAI Responses**. The TypeScript package has no runtime dependencies. Your app chooses the model, sends the HTTP requests and runs the tools.
+
+This copy holds the two formats Everyplace uses. It no longer translates Gemini GenerateContent or Pi. The last version that did is [`5398ef9`](https://github.com/words-with-agents/everyplace/tree/5398ef90/packages/ai-protocols).
 
 ## Try it without an API key
 
@@ -54,53 +56,12 @@ Inside Everyplace, add `"ai-protocols": "workspace:*"` to your package dependenc
 | --- | --- | --- | --- |
 | `messages` | Anthropic Messages | Message or error | Named SSE events |
 | `responses` | OpenAI Responses | Response | Named SSE events |
-| `gemini` | Google GenerateContent | GenerateContentResponse or error | JSON data from `streamGenerateContent?alt=sse` |
-| `pi` | Pi context and optional request settings | AssistantMessage | Async iterable of AssistantMessageEvent |
 
-All four formats can be sources and destinations. The 12 cross-format routes use Messages blocks internally, so each route supports the features both adapters can express. The four same-format routes return the input object or iterable by reference.
-
-### Gemini and Pi
-
-Pi here means the in-memory API of [`@earendil-works/pi-ai`](https://www.npmjs.com/package/@earendil-works/pi-ai) 1.10. A Pi request accepts a `Context` with optional `model`, `maxTokens` and `temperature` alongside it. When calling Pi, pass the model and stream settings separately from the context. `ai-protocols/pi` exports the TypeScript shapes. Pi events go directly to `translateStream`.
-
-```ts
-import { translateRequest, translateStream } from "ai-protocols/translate"
-import { readGeminiStream } from "ai-protocols/gemini"
-import type { PiRequest } from "ai-protocols/pi"
-
-const key = process.env.GEMINI_API_KEY
-if (!key) throw new Error("Set GEMINI_API_KEY")
-const signal = AbortSignal.timeout(60_000)
-const request: PiRequest = {
-  model: "gemini-2.5-flash",
-  messages: [{ role: "user", content: "What is a solar eclipse?", timestamp: Date.now() }],
-}
-const { model, ...body } = translateRequest("pi", "gemini", request)
-const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`
-const res = await fetch(url, {
-  method: "POST",
-  headers: { "content-type": "application/json", "x-goog-api-key": key },
-  body: JSON.stringify(body),
-  signal,
-})
-if (!res.ok || !res.body) throw new Error(`Gemini returned HTTP ${res.status}`)
-const chunks = readGeminiStream(res.body, { signal })
-for await (const event of translateStream("gemini", "pi", chunks, { model })) {
-  if (event.type === "text_delta") process.stdout.write(event.delta)
-  if (event.type === "error") throw new Error(event.error.errorMessage)
-}
-```
-
-The Gemini adapter accepts a model from the URL via `options.model` and strips the `models/` prefix from a body model. For outgoing REST requests put the model in the URL as above. `writeGeminiStream` serializes decoded chunks. The reader accepts trailing usage after the finish reason. Gemini function calls need complete JSON arguments, so the translator buffers argument deltas until the tool block ends.
-
-Pi assistant messages include the source API and provider. Use `{ pi: { api, provider } }` to override the defaults. Pi's `partial` object changes as events arrive. Clone it to retain a snapshot. The adapter reports token counts and fills unknown costs with zero. It folds system updates into the leading prompt and tool list in transcript order.
+Either format can be the source or the destination. When both are the same, you get the input object or iterable back by reference.
 
 ### Limits
 
-- Gemini translation handles a single candidate, text output, inline images in prompts and function tools. Requests for multiple candidates, nonempty `safetySettings`, cached content, hosted tools and non-text output throw. Explicitly hiding enabled thoughts also throws. A blocked prompt maps to a refusal.
-- For Gemini calls without IDs, results match by name in call order. The Pi adapter preserves a tool call’s original `thoughtSignature` when replaying it to Gemini. Gemini may reject function calls missing the original thought signature. The library never creates signatures.
-- Pi translation rejects deferred replies, forced tool choice, URL images and documents. Pi may mark invalid tool arguments with `argumentsError`. Check this field before executing a call. Translation back to Messages rejects these calls.
-- Supply the destination model when the source omits it and Messages or Responses needs it. Only a Messages destination requires a token limit. A cross-format conversion can drop provider-specific settings. Use `onDropped` to audit the fields your application relies on.
+A conversion can drop provider-specific settings. Use `onDropped` to audit the fields your application relies on.
 
 ## Translate
 
@@ -201,7 +162,7 @@ const body = translateRequest("messages", "responses", request) // ResponsesRequ
 
 ## Development
 
-From the repository root, run `pnpm --filter ai-protocols lint`, `pnpm --filter ai-protocols typecheck` and `pnpm --filter ai-protocols test`. Run `pnpm --filter ai-protocols test:package` to install the archive offline in an empty project, check its public types and replay the [two-turn tool calls](test/integration.test.ts) and [four-format test matrix](test/matrix.test.ts).
+From the repository root, run `pnpm --filter ai-protocols lint`, `pnpm --filter ai-protocols typecheck` and `pnpm --filter ai-protocols test`. Run `pnpm --filter ai-protocols test:package` to install the archive offline in an empty project, check its public types and replay the [two-turn tool calls](test/integration.test.ts) and [test matrix](test/matrix.test.ts).
 
 ## Credits
 
