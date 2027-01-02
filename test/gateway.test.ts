@@ -2397,10 +2397,14 @@ test("a computer with no connections of its own reads online services", async t 
   assert.deepEqual(JSON.parse((await ask("read_service", { service: "sv_1", tool: "find_notes" }, () => Response.json(link), link.url)).content[0].text), link)
 
   const draft = "https://example.test/services?service=sv_1&draft=find_notes"
-  const review = (url: string) => ask("read_service", { service: "sv_1", tool: "find_notes" }, () => Response.json({ ...link, url }), url)
+  const review = (url: string, input?: object) => ask("read_service", { service: "sv_1", tool: "find_notes", input }, () => Response.json({ ...link, url }), url)
   const valid = draft + "#%7B%7D"
   assert.equal(JSON.parse((await review(valid)).content[0].text).url, valid)
-  for (const url of ["https://example.test/services", link.url.replace("sv_1", "sv_2"), link.url.replace("find_notes", "other"), draft, draft + "#%", draft + "#[]"]) {
+  const input = { note: { title: "Milk" } }
+  const filled = draft + "#" + encodeURIComponent(JSON.stringify(input))
+  assert.equal(JSON.parse((await review(filled, input)).content[0].text).url, filled)
+  assert.match((await review(filled, { note: { title: "Tea" } })).content[0].text, /outcome is unknown/)
+  for (const url of [filled, link.url.replace("example.test", "other.test"), "https://example.test/services", link.url.replace("sv_1", "sv_2"), link.url.replace("find_notes", "other"), draft, draft + "#%", draft + "#[]"]) {
     assert.match((await review(url)).content[0].text, /outcome is unknown/)
   }
 

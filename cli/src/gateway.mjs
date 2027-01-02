@@ -594,9 +594,9 @@ function serviceIdentifier(value) {
   return typeof value === "string" && value.trim().length > 0
 }
 
-function serviceReviewLink(value, service, tool) {
+function serviceReviewLink(value, origin, { service, tool, input = {} }) {
   const url = typeof value === "string" && URL.parse(value)
-  if (!url || !/^https?:$/.test(url.protocol) || url.pathname !== "/services") return false
+  if (!url || url.origin !== origin || !/^https?:$/.test(url.protocol) || url.pathname !== "/services") return false
   const query = url.searchParams
   if (!serviceIdentifier(service) || !serviceIdentifier(tool) || query.get("service") !== service || query.get("approval")) return false
   const draft = query.get("draft")
@@ -604,14 +604,15 @@ function serviceReviewLink(value, service, tool) {
   if (draft !== tool) return false
   // Match takeDraft in the web app. Only the fragment carries the input.
   try {
-    return isRecord(JSON.parse(decodeURIComponent(url.hash.slice(1))))
+    return isRecord(input) && isDeepStrictEqual(JSON.parse(decodeURIComponent(url.hash.slice(1))), input)
   } catch {
     return false
   }
 }
 
 // What an online service answered goes through the same checks as what a local connection answers.
-function serviceReply(name, { service, tool }, answer) {
+function serviceReply(name, args, answer, origin) {
+  const { tool } = args
   if (!isRecord(answer)) throw new UnreadableAnswer()
   if (name === "read_service" && ["done", "failed"].includes(answer.status)) {
     if (!isRecord(answer.result)) throw new UnreadableAnswer()
@@ -625,7 +626,7 @@ function serviceReply(name, { service, tool }, answer) {
   }
   if (name === "read_service") {
     if (answer.status !== "needs_person" || typeof answer.message !== "string" || !answer.message.trim()
-      || !serviceReviewLink(answer.url, service, tool)) throw new UnreadableAnswer()
+      || !serviceReviewLink(answer.url, origin, args)) throw new UnreadableAnswer()
   }
   else if (!Array.isArray(answer.services) || !answer.services.every(entry =>
     isRecord(entry) && serviceIdentifier(entry.id) && Array.isArray(entry.tools)
@@ -1104,7 +1105,7 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
       }
       if (services && serviceTools.some(tool => tool.name === name)) {
         try {
-          return serviceReply(name, args, await services(name, args))
+          return serviceReply(name, args, await services.invoke(name, args), services.origin)
         } catch (error) {
           return serviceFailure(name, error)
         }

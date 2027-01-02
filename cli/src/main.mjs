@@ -1067,7 +1067,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       const on = feature => config && enabled.includes(feature) && !checks.isSkillsOnly()
         && readFileSync(join(where.data, `${feature}-enabled`), "utf8") === files.pairingKey(config)
       if (on("services")) {
-        services = async (tool, args) => {
+        const invoke = async (tool, args) => {
           checks.checkPairing(config, true)
           // One use can list the tools of a service first, so it gets as long as a local connection. It is not repeated.
           return post(config.server, "/api/device/services", { tool, input: args }, config.token, "error", AbortSignal.timeout(45_000)).finally(() => {
@@ -1080,6 +1080,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
             }
           })
         }
+        services = { invoke, origin: new URL(config.server).origin }
       }
       if (on("cua")) {
         cua = async () => {
