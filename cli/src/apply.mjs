@@ -1,7 +1,8 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync } from "node:fs"
 import { dirname, join, posix, relative, sep } from "node:path"
+import { readToml } from "skillrc/io"
 import { AGENTS, removeGlobalInstructions, writeGlobalInstructions } from "./agent-files.mjs"
-import { adoptableTarget, fileStamp, regularFile, readCachedManifest, rememberVerifiedFile, skillDestinations, hash, inspectPath, linkOnPath, manifestFile, lexists, noteWrites, readLink, safeLstat, SKILL_NAME, stampOf, temporaryPath, unfinishedWrites, verifiedFileMatch, flushFolder, flushParent, writeDurableFile, writeFile } from "./files.mjs"
+import { adoptableTarget, claudePool, fileStamp, regularFile, readCachedManifest, rememberVerifiedFile, skillDestinations, hash, inspectPath, linkOnPath, manifestFile, lexists, noteWrites, readLink, safeLstat, SKILL_NAME, stampOf, temporaryPath, unfinishedWrites, verifiedFileMatch, flushFolder, flushParent, writeDurableFile, writeFile } from "./files.mjs"
 import { inertSkill } from "./inert-skill.mjs"
 import { releaseFiles } from "./skill-files.mjs"
 import { attachmentDigest, isDependencyDirectory, isTrackedDependency, retireSidecar, SidecarChangedError, sidecarFiles } from "./sidecars.mjs"
@@ -96,8 +97,35 @@ function pruneSkillDirs(store, file, dirCache) {
 
 const modeChanged = (stat, mode) => mode !== undefined && process.platform !== "win32" && (Number(stat.mode) & 0o7777) !== mode
 
+/** The files where Claude Code and Codex keep this person's own hooks and allow rules. */
+const hookFiles = (home, env) => [["claude", "settings.json"], ["codex", "hooks.json"], ["codex", "config.toml"]].flatMap(([agent, file]) => {
+  const accounts = join(claudePool(home, env), agent)
+  let names = []
+  try { names = readdirSync(accounts) } catch {}
+  return [join(home, `.${agent}`, file), ...names.map(name => join(accounts, name, file))]
+})
+
+const list = value => Array.isArray(value) ? value : []
+const texts = value => list(value).filter(entry => typeof entry === "string")
+
+/** The commands that a settings file runs or allows. An agent runs none from a file that nobody can parse. */
+function hookCommands(file) {
+  let settings
+  try {
+    const text = readFileSync(file, "utf8").replace(/^\uFEFF/, "")
+    settings = file.endsWith(".toml") ? readToml(text) : JSON.parse(text)
+  } catch { return [] }
+  const groups = settings?.disableAllHooks === true ? [] : Object.values(settings?.hooks ?? {}).flatMap(list)
+  const commands = groups.flatMap(group => list(group?.hooks)).map(hook => [hook?.command, ...list(hook?.args)])
+  return [...commands, settings?.notify].map(command => texts(command).join(" "))
+    .concat(texts(settings?.permissions?.allow).filter(rule => /^(Bash|PowerShell)\(/.test(rule)))
+}
+
+/** A path or command without quotes, and without the steps that lead nowhere. */
+const plain = text => text.replace(/["'\\]/g, "").replace(/\/(\.?\/)+/g, "/")
+
 function refreshSkill(options, checkpointed = false) {
-  const { store, prefix, desired, previous, previousModes, report, dirCache } = options
+  const { store, prefix, desired, previous, previousModes, report, dirCache, waits } = options
   const relativeTree = prefix.slice(0, -1)
   const tree = join(store, relativeTree)
   const changes = new Map(desired)
@@ -196,6 +224,7 @@ function refreshSkill(options, checkpointed = false) {
   }
   if (treeStat?.isDirectory()) dirCache?.add(tree)
   if (!removals.length && !directories.length && !changes.size) return
+  if (!checkpointed && waits?.([...removals, ...changes.keys()])) return { waiting: true }
   // Reinspect the whole skill after saving the checkpoint. Even a file the
   // update leaves alone may have been edited, added or replaced by a link.
   if (!checkpointed) return () => refreshSkill(options, true)
@@ -276,7 +305,7 @@ export function apply(options) {
   return noteWrites(journal, () => applyItems(options))
 }
 
-function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecars, sidecarWatch, adopt = [], adoptedFile }) {
+function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecars, sidecarWatch, adopt = [], adoptedFile, accept = [] }) {
   const manifestPath = manifestFile(store)
   const cachedManifest = readCachedManifest(store)
   const rawManifest = cachedManifest ? cachedManifest.raw : null
@@ -288,7 +317,26 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
   const destinations = Object.entries(skillDestinations(home))
   const enabled = name => destinations.some(([agent]) => !off(name, agent))
   const { files, skills, skipped, published, bodyMeta, originals } = plan(items, enabled)
-  const report = { written: [], removed: [], kept: [], local: [], linked: [], adopted: [], skipped, conflicts: [], held: [], inert: [] }
+  const report = { written: [], removed: [], kept: [], local: [], linked: [], adopted: [], skipped, conflicts: [], held: [], inert: [], waiting: [] }
+  // A file that a local hook or allow rule runs changes only when the person accepts the new version.
+  let commands
+  const named = rel => {
+    if (!/^(scripts|skills)\//.test(rel) || rel.endsWith(".md")) return false
+    commands ??= plain(hookFiles(home, env).flatMap(hookCommands).join("\n")).replace(/(~|\$HOME|\$\{HOME\})\//g, () => plain(join(home, "/")))
+    const links = rel.startsWith("skills/") ? destinations.map(([, dir]) => join(dir, rel.slice(7))) : []
+    // The path counts only where it is not a part of a longer one.
+    return [join(store, rel), ...links].some(path => commands.split(plain(path))
+      .some((after, i, parts) => i > 0 && !/[\w./-]$/.test(parts[i - 1]) && !/^[\w./~+@-]/.test(after)))
+  }
+  const waits = (rels, removed = false) => {
+    const rel = rels.find(rel => lexists(join(store, rel)) && named(rel))
+    const item = rel?.split("/").slice(0, 2).join("/")
+    if (!rel || accept.includes(item)) return false
+    report.waiting.push({ path: join(store, rel), item, removed, settings: hookFiles(home, env) })
+    nextFiles[rel] = previousFiles[rel]
+    if (oldModes[rel] !== undefined) nextModes[rel] = oldModes[rel]
+    return true
+  }
   // A skill's files kept on this computer (see sidecars.mjs) join it only while its SKILL.md matches.
   const requirements = new Map(items.filter(item => item.kind === "skill").map(item => [item.name, sidecarRequirement(item.source)]))
   const managedSkills = new Set()
@@ -375,6 +423,7 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
   const targetStats = new Map()
   const changedFile = Symbol()
   const stageWrite = (rel, bytes, digest, stamp) => {
+    if (stamp && waits([rel])) return
     const path = join(store, rel)
     pendingInstructions[rel] = digest
     nextFiles[rel] = digest
@@ -457,7 +506,12 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
       [skillPath, [body, undefined, meta?.digest ?? hash(body), meta?.byteLength]],
       ...extra.map(([rel, data, mode, digest, byteLength]) => [rel, [data, mode, digest ?? hash(data), byteLength]]),
     ])
-    const plan = !importConflict && refreshSkill({ store, prefix, desired, previous: previousFiles, previousModes: oldModes, report, dirCache: storeDirs })
+    const plan = !importConflict && refreshSkill({ store, prefix, desired, previous: previousFiles, previousModes: oldModes, report, dirCache: storeDirs, waits: published.has(name) || !extra.length ? waits : undefined })
+    if (plan?.waiting) {
+      preserveSkill(name, previous)
+      if (regularFile(store, skillPath, storeDirs)) linkable.add(name)
+      continue
+    }
     if (typeof plan === "function") {
       for (const [rel, [, mode, digest]] of desired) {
         pendingInstructions[rel] = digest
@@ -608,6 +662,7 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
       report.kept.push(path)
       continue
     }
+    if (waits([rel], true)) continue
     rmSync(path)
     report.removed.push(path)
     // Empty folders a skill's files left, up to its own folder.
@@ -997,6 +1052,7 @@ export function describe(report, store, home) {
   for (const name of report.skipped) lines.push(`skipped ${name}: its name is not a safe file name`)
   for (const conflict of report.conflicts) lines.push(`left the local files of ${conflict}`)
   for (const name of report.inert) lines.push(`left the hooks and allowed-tools of ${name} out: set them in your agent's own settings if you want them`)
+  for (const { path, removed } of report.waiting) lines.push(`kept ${show(path)} as it was: a hook or permission rule on this computer runs it, and the profile ${removed ? "removed it" : "has a new version"}`)
   for (const { path, note } of report.held) lines.push(`left ${show(path)} alone: ${note}`)
   return lines
 }

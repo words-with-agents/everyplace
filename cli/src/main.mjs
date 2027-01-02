@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process"
-import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statfsSync, writeFileSync, renameSync, unlinkSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statfsSync, writeFileSync, renameSync, unlinkSync } from "node:fs"
 import { availableParallelism, freemem, homedir, hostname, totalmem } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
 import { createInterface } from "node:readline/promises"
@@ -354,6 +354,7 @@ function collectConflictPaths({ where, config, applyReport, settings, pairingKey
       watched.add(path)
       watched.add(dirname(path))
     }
+    for (const file of applyReport.waiting.flatMap(({ path, settings }) => [path, ...settings])) watched.add(file).add(existsSync(file) ? realpathSync(file) : file)
     if (applyReport.conflicts.length) {
       if (where.sidecars) watched.add(where.sidecars)
       watched.add(join(where.data, "private", "skill-recovery", pairingKey(config)))
@@ -382,7 +383,7 @@ function checkSyncPairing(file, config) {
 }
 
 /** One poll. Returns the profile revision now on disk. */
-export async function syncOnce({ config, where, since, applied, log, requireSkillsOnly = false, jobs = false, tailscale = false, shareAgentFiles = false, reportAgentFiles = true, adopt = [], env = process.env, watchCache, hooks, diskCheck: checkDisk = diskCheck }) {
+export async function syncOnce({ config, where, since, applied, log, requireSkillsOnly = false, jobs = false, tailscale = false, shareAgentFiles = false, reportAgentFiles = true, adopt = [], env = process.env, watchCache, hooks, terminal, diskCheck: checkDisk = diskCheck }) {
   const { config: file, store, home } = where
   checkSyncPairing(file, config)
   const [
@@ -554,8 +555,28 @@ export async function syncOnce({ config, where, since, applied, log, requireSkil
     checkSyncPairing(file, config)
     const { applySyncRevision } = await import("./sync-revision.mjs")
     const { noteWrites, unfinishedWrites } = await import("./files.mjs")
-    result = await applySyncRevision(where.data, config, res.revision,
-      () => noteWrites(unfinishedWrites(where.data), () => applySyncResponse({ config, where, res, log, adopt, prefetched, pairingKey, manifestFile, sidecarWatch: watchCache ? { paths: [] } : undefined })))
+    const applyAnswer = accept => applySyncRevision(where.data, config, res.revision,
+      () => noteWrites(unfinishedWrites(where.data), () => applySyncResponse({ config, where, res, log, adopt, accept, prefetched, pairingKey, manifestFile, sidecarWatch: watchCache ? { paths: [] } : undefined })))
+    result = await applyAnswer()
+    const waiting = new Map(result?.waiting?.map(({ item, removed }) => [item, removed]))
+    if (waiting.size && !terminal) log("To take what the profile has, run everyplace sync in a terminal and answer yes.")
+    else if (waiting.size) {
+      // The store is unlocked while the person reads. A yes takes the answer fetched above, and a closed input is a no.
+      const accept = []
+      for (const [item, removed] of waiting) {
+        const [section, name] = item.split("/")
+        const page = new URL(`/${section}?` + new URLSearchParams({ workspace: config.workspaceId }), config.server)
+        terminal.output.write(removed ? `Remove ${name} here too? [y/N] ` : `Read the new version of ${name} at ${page}. Take it? [y/N] `)
+        const answer = await readStdinLine(terminal.input)
+        if (answer === undefined) {
+          terminal.output.write("\n")
+          break
+        }
+        if (/^y(es)?$/i.test(answer)) accept.push(item)
+      }
+      if (accept.length) result = await applyAnswer(accept)
+      if (!result) log("The profile changed while you were reading, so nothing was taken. Run everyplace sync again.")
+    }
   } finally {
     if (prefetchedPromise) await prefetchedPromise
   }
@@ -619,7 +640,7 @@ async function followMemory(where, config, on, log) {
   where.lastMemoryProblems = problems
 }
 
-async function applySyncResponse({ config, where, res, log, adopt, prefetched, pairingKey, manifestFile, sidecarWatch }) {
+async function applySyncResponse({ config, where, res, log, adopt, accept, prefetched, pairingKey, manifestFile, sidecarWatch }) {
   const { config: file, store, home } = where
   checkSyncPairing(file, config)
   let conflict
@@ -636,9 +657,9 @@ async function applySyncResponse({ config, where, res, log, adopt, prefetched, p
       checkSyncPairing(file, config)
     }
     if (res.skillsOnly) log("Syncing skills only.")
-    applyReport = apply({ items: res.items, skillsOnly: res.skillsOnly, store, home, env: where.agentEnv, project: where.project, sidecars: where.sidecars, sidecarWatch, adopt, adoptedFile: where.adopted })
+    applyReport = apply({ items: res.items, skillsOnly: res.skillsOnly, store, home, env: where.agentEnv, project: where.project, sidecars: where.sidecars, sidecarWatch, adopt, adoptedFile: where.adopted, accept })
     for (const line of describe(applyReport, store, home)) log(line)
-    conflict = applyReport.kept.length > 0 || applyReport.skipped.length > 0 || applyReport.conflicts.length > 0
+    conflict = applyReport.kept.length > 0 || applyReport.skipped.length > 0 || applyReport.conflicts.length > 0 || applyReport.waiting.length > 0
   }
   const models = res.modelRules && await import("./models.mjs")
   checkSyncPairing(file, config)
@@ -660,7 +681,7 @@ async function applySyncResponse({ config, where, res, log, adopt, prefetched, p
   const conflictPaths = conflict && sidecarWatch && !sidecarWatch.unsafe
     ? collectConflictPaths({ where, config, applyReport, settings, pairingKey, manifestFile, sidecarWatch, settingsConflictPaths: settingsMod?.settingsConflictPaths })
     : undefined
-  return { revision: conflict ? -1 : res.revision, conflict, conflictPaths, settings, historyDays: report.historyDays, modelReport, digest, applyMutated, settingsMutated }
+  return { revision: conflict ? -1 : res.revision, waiting: applyReport?.waiting, conflict, conflictPaths, settings, historyDays: report.historyDays, modelReport, digest, applyMutated, settingsMutated }
 }
 
 export async function uploadUsage(where, config, usageDays, cache, now = Date.now()) {
@@ -1399,7 +1420,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
         nextRecovery = Date.now() + 30 * 60_000
       }
       try {
-        applied = since = await syncOnce({ config, where, requireSkillsOnly, since, applied, log, env, jobs: values.jobs, tailscale: values.tailscale, shareAgentFiles: values["share-agent-files"], adopt, watchCache, hooks: values.watch ? takeHooks : undefined, diskCheck: checkDisk })
+        applied = since = await syncOnce({ config, where, requireSkillsOnly, since, applied, log, env, jobs: values.jobs, tailscale: values.tailscale, shareAgentFiles: values["share-agent-files"], adopt, watchCache, hooks: values.watch ? takeHooks : undefined, terminal: !values.watch && input.isTTY && output.isTTY ? { input, output } : undefined, diskCheck: checkDisk })
         // Later polls follow changes the owner makes in Computers.
         requireSkillsOnly = false
         if (!restoringBundles && existsSync(join(where.data, "private/bundle-requests"))) {
