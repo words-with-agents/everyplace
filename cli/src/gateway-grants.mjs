@@ -11,7 +11,13 @@ const PATH = /^(?!executor\.)[a-z0-9_-]+\.[a-z0-9_-]+$/i
 export const grantsFile = data => join(data, "gateway", "grants.json")
 /** A path the gateway accepts as a grant. One path it refuses would stop it from serving the whole file. */
 export const isToolPath = path => typeof path === "string" && PATH.test(path) && !containsSecret(path)
-export const emptyGrants = () => ({ version: GRANTS_VERSION, reads: [], prompts: [], writes: {} })
+const isAddress = address => {
+  const url = typeof address === "string" && URL.parse(address)
+  return url?.protocol === "https:" && !url.username && !url.password && !url.hash
+}
+/** A server whose read-only tools can all be granted, whatever it lists at the time, while it stays at `address`. */
+export const isFollowable = (server, address) => isToolPath(`${server}.all`) && isAddress(address) && !containsSecret(address)
+export const emptyGrants = () => ({ version: GRANTS_VERSION, reads: [], prompts: [], writes: {}, follow: {} })
 
 /**
  * Throws unless `grant` is an HTTPS endpoint with the fields the input must match, or "any" for every input.
@@ -19,8 +25,7 @@ export const emptyGrants = () => ({ version: GRANTS_VERSION, reads: [], prompts:
  */
 export function checkWriteGrant(grant) {
   const { endpoint, match, destructive, ...unknown } = isRecord(grant) ? grant : {}
-  const url = typeof endpoint === "string" && URL.parse(endpoint)
-  if (url?.protocol !== "https:" || url.username || url.password || url.hash
+  if (!isAddress(endpoint)
       || (match !== "any" && !(isRecord(match) && Object.keys(match).length))
       || ![undefined, true].includes(destructive) || Object.keys(unknown).length)
     throw new Error('Each write grant needs an HTTPS endpoint and a match that is a non-empty object or "any". Its only other field is "destructive": true.')
@@ -50,6 +55,18 @@ export function gatewayGrants(file) {
   }
 }
 
+let warned = false
+// A bad entry costs only itself, so the named grants beside it keep working.
+function parseFollow(follow) {
+  const entries = isRecord(follow) ? Object.entries(follow) : []
+  const valid = entries.filter(([server, address]) => isFollowable(server, address))
+  if (!warned && (!isRecord(follow) || valid.length < entries.length)) {
+    warned = true
+    process.stderr.write("Ignored a malformed part of follow in the gateway grants. Grant that server again with everyplace connections grant <key> '*'.\n")
+  }
+  return Object.fromEntries(valid)
+}
+
 function parseGrants(text) {
   let grants
   try {
@@ -59,14 +76,15 @@ function parseGrants(text) {
   }
   if (!isRecord(grants) || grants.version !== GRANTS_VERSION)
     throw new Error("The gateway grants use a version this release does not know. Install the current Everyplace CLI.")
-  const { reads = [], prompts = [], writes = {} } = grants
+  // Releases up to 0.3.9 skip `follow` and keep it when they save. In `reads`, `<server>.*` would make them refuse the file.
+  const { reads = [], prompts = [], writes = {}, follow = {} } = grants
   if (![reads, prompts].every(list => Array.isArray(list) && list.every(isToolPath)) || !isRecord(writes))
     throw new Error("The gateway grants are malformed.")
   for (const [path, grant] of Object.entries(writes)) {
     if (!isToolPath(path)) throw new Error("The gateway grants are malformed.")
     checkWriteGrant(grant)
   }
-  return { ...grants, reads, prompts, writes }
+  return { ...grants, reads, prompts, writes, follow: parseFollow(follow) }
 }
 
 /** Reads the grants, applies `change` and saves them under one lock, so two commands never drop each other's change. */
@@ -92,12 +110,14 @@ export function checkSeparate(grants) {
 
 function saveGrants(file, grants) {
   const sorted = list => [...new Set(list)].sort()
-  writeFile(file, JSON.stringify({ ...grants, reads: sorted(grants.reads), prompts: sorted(grants.prompts) }, null, 2) + "\n")
+  const follow = Object.keys(grants.follow).length ? grants.follow : undefined
+  writeFile(file, JSON.stringify({ ...grants, reads: sorted(grants.reads), prompts: sorted(grants.prompts), follow }, null, 2) + "\n")
 }
 
 /** Every granted path, for listing: [kind, path, match?, destructive?]. */
 export function grantRows(grants) {
   return [
+    ...Object.keys(grants.follow).map(server => ["read", `${server}.*`]),
     ...grants.reads.map(path => ["read", path]),
     ...grants.prompts.map(path => ["prompt", path]),
     ...Object.entries(grants.writes).map(([path, { match, destructive }]) => ["write", path, match, destructive]),
