@@ -8,7 +8,7 @@ import { parse as parseToml } from "smol-toml"
 import { listedRequests, requestsFile } from "./access-requests.mjs"
 import { locations } from "./agent-files.mjs"
 import { SERVER } from "./connection-state.mjs"
-import { checkSeparate, checkWriteGrant, editGrants, gatewayGrants as readGrants, grantRows, grantsFile, isFollowable, isToolPath } from "./gateway-grants.mjs"
+import { checkSeparate, checkWriteGrant, declaredKind, editGrants, gatewayGrants as readGrants, grantRows, grantsFile, isFollowable, isToolPath } from "./gateway-grants.mjs"
 
 const USAGE = "Run everyplace connections add <name> [--as <key>] [--client-id <id> [--client-secret-file <file>] | --client-from <key>], login <key> [--access metadata|read] [--write <tool>]... [--scopes <a,b>], grant|revoke <key> (<tool>... | --reads | '*'), grant <key>.<tool> --write --match ('<json>' | any) [--destructive], revoke <key>.<tool> --write, grants [import -- <gateway flags>], or requests [--clear]."
 
@@ -35,18 +35,41 @@ export function serversIn(text) {
   }
 }
 
-/** The read-only tools a signed-in server lists, by the same rule the gateway serves reads. */
-async function readTools(key, env) {
+/** The tools a signed-in server lists, by name, or undefined when it is not connected or signed in. */
+async function listedTools(key, env) {
   const { withCodexMcp } = await import("./connections.mjs")
   const live = await withCodexMcp(env, process.cwd(), servers => servers.find(server => server.name === key), { waitFor: key })
-  if (live?.runtimeStatus !== "connected" || live.authStatus === "notLoggedIn")
-    throw new Error(`Cannot list the tools of ${key}. Sign in with everyplace connections login ${key}.`)
-  const reads = Object.values(live.tools ?? {})
-    .filter(tool => tool.annotations?.readOnlyHint === true && !tool.annotations.destructiveHint)
+  if (live?.runtimeStatus === "connected" && live.authStatus !== "notLoggedIn") return live.tools ?? {}
+}
+
+/** The tools a signed-in server declares as reads. One that declares nothing has to be granted by name. */
+async function readTools(key, env) {
+  const tools = await listedTools(key, env)
+  if (!tools) throw new Error(`Cannot list the tools of ${key}. Sign in with everyplace connections login ${key}.`)
+  const reads = Object.values(tools)
+    .filter(tool => declaredKind(tool) === "read")
     .map(tool => `${key}.${tool.name}`)
     .filter(isToolPath)
   if (!reads.length) throw new Error(`${key} lists no read-only tools.`)
   return reads
+}
+
+/** Refuses named tools the server declares as writes, and returns those it declares nothing about, or undefined when it cannot be asked. */
+async function undeclaredReads(key, names, env) {
+  let tools
+  try {
+    tools = await listedTools(key, env)
+  } catch {
+    // A grant by name does not need the server, and the gateway checks the tool again before it serves it.
+  }
+  if (!tools) return
+  const listed = names.filter(name => tools[name]?.name === name)
+  const write = listed.find(name => declaredKind(tools[name]) === "write")
+  if (write) throw new Error(`The server says ${key}.${write} can change data, so it cannot be granted as a read. Nothing was granted.`)
+  return {
+    undeclared: listed.filter(name => !declaredKind(tools[name])).map(name => `${key}.${name}`),
+    missing: names.filter(name => tools[name]?.name !== name),
+  }
 }
 
 async function changeGrants(command, args, { file, env, log }) {
@@ -85,13 +108,16 @@ async function changeGrants(command, args, { file, env, log }) {
   const all = tools.includes("*")
   const paths = tools.filter(tool => tool !== "*").map(tool => `${target}.${tool}`)
   if (!paths.every(isToolPath) || !isToolPath(`${target}.all`)) throw new Error(USAGE)
+  let checked = { undeclared: [], missing: [] }
   if (command === "grant") {
     const servers = all ? codexServers(codexHome(env)) : {}
     const address = Object.hasOwn(servers, target) ? servers[target].url : undefined
     if (all && !isFollowable(target, address)) throw new Error(`${target} needs an HTTPS address in this Codex home before '*' can follow it. Run everyplace connections add first, or name its tools.`)
+    if (paths.length) checked = await undeclaredReads(target, tools.filter(tool => tool !== "*"), env)
     const reads = values.reads ? await readTools(target, env) : paths
     await editGrants(file, grants => {
       grants.reads.push(...reads)
+      grants.undeclared.push(...checked?.undeclared ?? [])
       if (all) grants.follow[target] = address
       checkSeparate(grants)
     })
@@ -112,6 +138,9 @@ async function changeGrants(command, args, { file, env, log }) {
     })
   }
   log(`${command === "grant" ? "Granted" : "Revoked"} ${values.reads ? `the reads of ${target}` : tools.map(tool => `${target}.${tool}`).join(", ")}.`)
+  for (const path of checked?.undeclared ?? []) log(`The server does not say whether ${path} only reads.`)
+  for (const name of checked?.missing ?? []) log(`The server did not list ${target}.${name}. If the gateway does not serve it, grant it again when listed.`)
+  if (!checked) log(`The server could not say whether that only reads. If the gateway does not serve it, connect ${target} and grant it again.`)
   return 0
 }
 

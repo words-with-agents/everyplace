@@ -244,6 +244,15 @@ const script = (code: string, endpoints?: object) => request("execute", { code, 
 const page = (name: string) => `(await call("my-docs.get-page", { page: "${name}" })).structuredContent.page`
 
 describe("gateway", { concurrency: 6 }, () => {
+test("prepared searches isolate approvals for reads without hints", t => {
+  const { env, home } = publicProfile(t)
+  const open = (prepare: boolean, approvals: string[]) => preparedSearch(env.EVERYPLACE_HOME, home, [read.path], ["my-docs"], prepare, approvals)
+  const entries = [{ label: read.path, keywords: "Read a document", inputSchema: { type: "object" } }]
+  open(true, [read.path]).save(entries)
+  assert.equal(open(false, []), undefined)
+  assert.deepEqual(open(false, [read.path]).entries, entries)
+})
+
 test("write grants pin the endpoint and input and never run as reads or prompts", async t => {
   const { home, env, run, calls, setEndpoint } = fixture(t)
   Object.assign(env, { DOCS_AUTH: "oAuth" })
@@ -447,7 +456,7 @@ test("a destructive tool opens only with a destructive grant, and match any take
   // A grant the gateway holds but does not serve is named with its cause, in search and on the write itself.
   const fix = "The owner fixes the grant with everyplace connections grant or the server in the selected Codex home."
   const unmarked = 'the tool may be destructive and the grant lacks "destructive": true'
-  assert.equal(plain.result.content[1].text, `Granted but not served, so missing from this list: 2 writes of my-docs (${unmarked}). ${fix}`)
+  assert.equal(plain.result.content[1].text, `Granted but not served, so missing from this list: 2 tools of my-docs (${unmarked}). ${fix}`)
   assert.equal(refused[0].result.content[0].text, `Granted but not served: my-docs.remove (${unmarked}). ${fix} No calls were made.`)
   assert.deepEqual(calls(), [])
   // Codex reports "unknown" for a server that signs in through a headers helper, and no write of it is served.
@@ -1846,7 +1855,7 @@ test("a gateway reads grants from a private file, applies changes before the nex
   await refused(/regular file you own with mode 0600/)
   save("{ not json")
   await refused(/not JSON/)
-  save(JSON.stringify({ version: 2, reads: [read.path] }))
+  save(JSON.stringify({ version: 3, reads: [read.path] }))
   await refused(/version this release does not know/)
   writeFileSync(join(home, "elsewhere.json"), grants([read.path]), { mode: 0o600 })
   rmSync(file)
@@ -1919,6 +1928,13 @@ test("a grant that follows a server serves the read tools it gains and drops one
     assert.equal((await ask("write", { path, input: { page: tool } })).result.isError, true, tool)
     assert.match((await ask("search", { query: path })).result.content[1].text, /^Tool unavailable/, tool)
   }
+  // Only its own grant by name serves a tool without hints, and only while the file lists that approval.
+  save({ version: 2, follow, undeclared: ["my-docs.new-plain"] })
+  assert.match(await text(one("my-docs.new-plain", { page: "x" })), /^Tool unavailable/)
+  save({ version: 2, follow, reads: ["my-docs.new-plain", "my-docs.new-unmarked", "my-docs.new-write"], undeclared: ["my-docs.new-plain", "my-docs.new-write"] })
+  assert.deepEqual(await listed(), ["my-docs.find-page", ...first, "my-docs.new-plain", "my-docs.secret"].sort())
+  assert.match(await text(one("my-docs.new-unmarked", { page: "x" })), /^Granted but not served: my-docs\.new-unmarked/)
+  save({ follow })
   assert.match(await text({ code: `return await call(["my-docs", "find-page"].join("."), {}) // "my-docs.get-page"` }), /not an allowed read written as a quoted string/)
   assert.match(await text(one("other-docs.get-page", {})), /No allowed read path/)
   // A followed server answers for every name after its dot, and a script may hold such a text for another reason.

@@ -51,7 +51,11 @@ everyplace connections grant google_calendar list_events
 everyplace connections revoke google_calendar --reads
 ```
 
-`--reads` grants exactly the tools the server lists with `readOnlyHint: true` and no `destructiveHint`. It needs a signed-in connection. Name tools to grant fewer. `revoke` takes the grants back, by name or all with `--reads`. Both save a fixed list, so a read tool the server adds later needs another grant.
+`--reads` grants exactly the tools the server lists with `readOnlyHint: true` and no `destructiveHint`. It needs a signed-in connection. Name tools to grant fewer.
+
+Some connections send neither hint for a tool. `--reads` skips such a tool, but you can grant it by name: you vouch that it only reads, and the command says that the server does not. The grants file keeps these approvals under `undeclared`. While any remain, the file uses version 2 so older CLIs cannot accidentally restore a revoked approval. Update the CLI and gateway together. If you granted one with an older release, or while its connection was down, run the same `grant` again. A tool the server declares as a write, with `readOnlyHint: false` or `destructiveHint: true`, is never served as a read.
+
+`revoke` takes the grants back, by name or all with `--reads`. Both save a fixed list, so a read tool the server adds later needs another grant.
 
 To follow a server instead, grant `*`, in quotes so the shell leaves it alone:
 

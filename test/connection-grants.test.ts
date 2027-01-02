@@ -127,6 +127,108 @@ test("grant '*' follows a server's reads until '*' or --reads is revoked", { tim
   assert.deepEqual(box.grants(), { version: 1, reads: [], prompts: [], writes: {} })
 })
 
+test("named grants check plugin tools outside the home config and warn for missing names", async t => {
+  const box = sandbox(t)
+  box.status({ plugin: {
+    pluginId: "example", runtimeStatus: "connected", authStatus: "unsupported", environmentId: "local",
+    tools: { plain: { name: "plain", inputSchema: { type: "object" } } },
+  } })
+  const result = await box.cli(["connections", "grant", "plugin", "plain", "missing"])
+  assert.equal(result.code, 0, result.stderr)
+  assert.deepEqual(box.grants().undeclared, ["plugin.plain"])
+  assert.match(result.stdout, /did not list plugin\.missing.*grant it again/)
+})
+
+test("a tool the server declares nothing about is served as a read only while its own grant by name stands", { timeout: 120_000 }, async t => {
+  const box = sandbox(t)
+  box.register("google_calendar", CALENDAR_URL)
+  box.signIn("google_calendar")
+  const declared = {
+    plain: undefined, empty: {}, titled: { title: "Search" }, listed: { readOnlyHint: true },
+    writes: { readOnlyHint: false }, destroys: { destructiveHint: true }, both: { readOnlyHint: true, destructiveHint: true }, unclear: { destructiveHint: false },
+  }
+  const list = (tools: object) => box.status({ google_calendar: { tools: Object.fromEntries(Object.entries(tools).map(([name, annotations]) =>
+    [name, { name, description: `Tool ${name}`, inputSchema: { type: "object" }, annotations }])) } })
+  list(declared)
+  const grant = (...tools: string[]) => box.cli(["connections", "grant", "google_calendar", ...tools])
+
+  assert.equal((await grant("--reads")).code, 0)
+  assert.deepEqual(box.grants().reads, ["google_calendar.listed"], "--reads takes only what the server marks as a read")
+  assert.equal("undeclared" in box.grants(), false)
+  for (const tool of ["writes", "destroys", "both", "unclear"]) {
+    const refused = await grant("plain", tool)
+    assert.notEqual(refused.code, 0, tool)
+    assert.doesNotMatch(refused.stdout, /Granted/)
+    assert.match(refused.stderr, new RegExp(`The server says google_calendar\\.${tool} can change data, so it cannot be granted as a read\\. Nothing was granted\\.`))
+  }
+  assert.deepEqual(box.grants().reads, ["google_calendar.listed"])
+  const granted = await grant("listed", "plain", "empty", "titled")
+  assert.equal(granted.code, 0, granted.stderr)
+  assert.deepEqual(granted.stdout.trim().split("\n"), [
+    "Granted google_calendar.listed, google_calendar.plain, google_calendar.empty, google_calendar.titled.",
+    ...["plain", "empty", "titled"].map(tool => `The server does not say whether google_calendar.${tool} only reads.`),
+  ])
+
+  assert.equal(box.grants().version, 2, "older writers must refuse files with approvals")
+  assert.deepEqual(box.grants().undeclared, ["empty", "plain", "titled"].map(tool => `google_calendar.${tool}`))
+
+  const served = async (flags = ["--grants-from", box.grantsFile]) => {
+    const gateway = box.gateway(flags)
+    const entries = await gateway.search()
+    await gateway.close()
+    return entries.map((entry: { path: string }) => entry.path.split(".")[1]).sort()
+  }
+  const gateway = box.gateway(["--grants-from", box.grantsFile])
+  const read = await gateway.script('return await call("google_calendar.plain", {})')
+  assert.ok(read.result && !read.result.isError, JSON.stringify(read))
+  assert.equal(box.toolCalls().length, 1)
+  await gateway.close()
+  assert.deepEqual(await served(), ["empty", "listed", "plain", "titled"])
+  assert.deepEqual(await served(Object.keys(declared).flatMap(tool => ["--allow", `google_calendar.${tool}`])), ["listed"], "a flag names a tool without asking the server about it")
+  // The owner vouched for a tool that said nothing. One that later declares a write is not that tool.
+  list({ ...declared, plain: { readOnlyHint: false }, empty: { readOnlyHint: true, destructiveHint: true } })
+  assert.deepEqual(await served(), ["listed", "titled"])
+
+  // Nobody vouched for a tool that came with --reads and then lost its hints, until it is granted by name.
+  list({ ...declared, listed: undefined })
+  assert.deepEqual(await served(), ["empty", "plain", "titled"])
+  const waiting = box.gateway(["--grants-from", box.grantsFile])
+  const unserved = await waiting.script('return await call("google_calendar.listed", {})')
+  assert.match(unserved.result.content[0].text, /Granted but not served: .*google_calendar\.listed.*does not say whether/)
+  await waiting.close()
+  assert.equal((await grant("listed")).code, 0)
+  assert.deepEqual(await served(), ["empty", "listed", "plain", "titled"])
+
+  // Revoking takes the approval too, so a later --reads does not bring it back. Nor does one an older CLI left behind.
+  const revoke = (...tools: string[]) => box.cli(["connections", "revoke", "google_calendar", ...tools])
+  assert.equal((await revoke("listed")).code, 0)
+  assert.equal(box.grants().undeclared.includes("google_calendar.listed"), false)
+  writeFileSync(box.grantsFile, JSON.stringify({ ...box.grants(), undeclared: ["google_calendar.listed", "google_calendar.plain"] }))
+  list(declared)
+  assert.equal((await grant("--reads")).code, 0)
+  assert.deepEqual(box.grants().undeclared, ["google_calendar.plain"])
+  list({ ...declared, listed: undefined })
+  assert.deepEqual(await served(), ["plain"])
+  assert.equal((await revoke("--reads")).code, 0)
+  assert.deepEqual(box.grants().reads, [])
+  assert.equal("undeclared" in box.grants(), false)
+
+  assert.equal(box.grants().version, 1)
+  // A legacy writer preserved the unknown approval through revoke and then added the read again.
+  writeFileSync(box.grantsFile, JSON.stringify({ ...box.grants(), reads: ["google_calendar.plain"], undeclared: ["google_calendar.plain"] }))
+  const legacy = box.gateway(["--grants-from", box.grantsFile])
+  const denied = await legacy.script('return await call("google_calendar.plain", {})')
+  assert.match(denied.result.content[0].text, /Granted but not served:/)
+  await legacy.close()
+
+  // A server that cannot be asked leaves nothing approved, and the command says what to do.
+  box.status({ google_calendar: { runtimeStatus: "failed" } })
+  const blind = await grant("plain")
+  assert.deepEqual(blind.stdout.trim().split("\n").slice(0, 2), ["Granted google_calendar.plain.",
+    "The server could not say whether that only reads. If the gateway does not serve it, connect google_calendar and grant it again."])
+  assert.equal("undeclared" in box.grants(), false)
+})
+
 test("grants import keeps the match of a write the file already holds", { timeout: 30_000 }, async t => {
   const box = sandbox(t)
   box.register("google_calendar", CALENDAR_URL)

@@ -14,7 +14,7 @@ function privateEntry(path) {
   return stat
 }
 
-function revision(data, home, paths, aliases) {
+function revision(data, home, paths, aliases, approvals) {
   const { identity } = signInStamp(home)
   const { mcp_servers: servers } = parseToml(fs.readFileSync(join(home, "config.toml"), "utf8"), { integersAsBigInt: "asNeeded" })
   const scripts = []
@@ -26,19 +26,20 @@ function revision(data, home, paths, aliases) {
         || !script || !isAbsolute(script) || !fs.lstatSync(script).isFile()) return
     scripts.push(fileStamp(script))
   }
-  return hash(JSON.stringify([data, home, paths, identity, fileStamp(join(data, "config.json")), scripts]))
+  return hash(JSON.stringify([data, home, paths, approvals, identity, fileStamp(join(data, "config.json")), scripts]))
 }
 
-export function preparedSearch(data, home, paths, aliases, prepare) {
+export function preparedSearch(data, home, paths, aliases, prepare, undeclared = []) {
+  const approvals = [...undeclared].sort()
   const dir = join(data, "gateway-search")
-  const file = join(dir, hash(JSON.stringify([home, paths])) + ".json")
+  const file = join(dir, hash(JSON.stringify([home, paths, approvals])) + ".json")
   try {
     if (prepare) fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
     if (!privateEntry(dir).isDirectory()) return
     if (prepare) fs.rmSync(file, { force: true })
     const stat = prepare ? null : privateEntry(file)
     if (stat && (!stat.isFile() || stat.size > maxBytes)) return
-    const key = revision(data, home, paths, aliases)
+    const key = revision(data, home, paths, aliases, approvals)
     if (!key) return
 
     let lastText
@@ -50,7 +51,7 @@ export function preparedSearch(data, home, paths, aliases, prepare) {
       const since = Date.now() - savedAt
       if (!prepare && text !== undefined && text === lastText && since >= 0 && since < maxAge) return
       if (!privateEntry(dir).isDirectory()) throw new Error("Expected a private search directory.")
-      if (key !== revision(data, home, paths, aliases)) throw new Error("Gateway Codex home changed during discovery.")
+      if (key !== revision(data, home, paths, aliases, approvals)) throw new Error("Gateway Codex home changed during discovery.")
       if (!entries) {
         lastText = undefined
         savedAt = -Infinity
