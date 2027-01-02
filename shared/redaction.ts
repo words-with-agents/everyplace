@@ -7,9 +7,10 @@ const SECRET_CASE_SENSITIVE = /-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk|rk|pk)
 // A JWT is matched in two steps: the header takes its whole run of characters, so a run is read once however many times it holds "eyJ".
 const JWT_HEADER = /\beyJ[A-Za-z0-9_-]{10,}/g
 const JWT_REST = /\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/y
-const SECRET_CASE_INSENSITIVE = /\bep_(?:[a-f0-9-]{72}|[A-Za-z]{64})\b|\bacc_[a-z0-9_-]{8,}|\bbearer\s+[A-Za-z0-9._~+/-]{20,}|[?&](?:token|key|secret|access_token|api_key|connection)=[^&\s"'${]{6,}/i
+const SECRET_CASE_INSENSITIVE = /\bep_(?:[a-f0-9-]{72}|[A-Za-z]{64})\b|\bacc_[a-z0-9_-]{8,}|\bbearer\s+[A-Za-z0-9._~+/-]{20,}/i
+const QUERY_VALUE = /[?&](?:token|key|secret|access_token|api_key|connection)=(?=([^&\s"'${]{6,128}))/gi
 // Keep the short-value check for user-token and other credential headers, but skip pagination and design fields.
-const ASSIGNMENT = /\b(?:api[_-]?key|secret|(?<!\b(?:page|design|next|continuation|sync)-)token|password|passwd)\b["']?\s*[:=]\s*["']?(?=([^\s"'$<{]{8,128}))/gi
+const ASSIGNMENT = /\b(?:api[_-]?key|secret|(?<!(?:\b|\\[nrtbf])(?:page|design|next|continuation|sync)-)token|password|passwd)\b["']?\s*[:=]\s*["']?(?=([^\s"'$<{]{8,128}))/gi
 // A key that may name a credential, then up to 128 unbroken characters of its value.
 // Every length is bounded so that the window `scan` cuts around a trigger holds all that a match needs.
 const NAMED_VALUE = /(?<![\w-])([\w-]*(?:token|secret|password|passwd|passphrase|key))["']?\s*[:=]\s*["']?(?=([^\s"'\\,;&)}\]<>`]{16,128}))/gi
@@ -57,11 +58,19 @@ function looksRandom(value: string) {
   return /[a-z]/.test(value) && /[A-Z]/.test(value) && words.join("").length / words.length < 3
 }
 
+// Ignore the serialized line or quote after a mask, without shortening an actual credential containing a backslash.
+function maskedValue(value: string) {
+  return MASKED.test(value.split(/\\+(?:[nrtbf]|u00[01][\da-f]|$)/i, 1)[0] ?? "")
+}
+
 function hasAssignment(text: string) {
-  for (const [, value = ""] of text.matchAll(ASSIGNMENT)) {
-    // A serialized closing quote leaves backslashes on the end of the captured value.
-    const plain = value.replace(/\\+$/, "")
-    if (!MASKED.test(plain) && !/^(?:REPLACE_WITH_|YOUR_|(?:process|import\.meta)\.env\.)/.test(plain)) return true
+  for (const [, value = ""] of text.matchAll(QUERY_VALUE)) {
+    if (!maskedValue(value)) return true
+  }
+  for (const match of text.matchAll(ASSIGNMENT)) {
+    const value = match[1] ?? ""
+    if (/[?&]/.test(text.charAt(match.index - 1)) && /^(?:token|secret|api_key)=$/i.test(match[0])) continue
+    if (!maskedValue(value) && !/^(?:REPLACE_WITH_|YOUR_|(?:process|import\.meta)\.env\.)/.test(value)) return true
   }
   return false
 }
