@@ -18,6 +18,7 @@ import { hash } from "../cli/src/files.mjs"
 // @ts-expect-error plain JavaScript package
 import { pairingOrigin } from "../cli/src/origin.mjs"
 import { PassThrough } from "node:stream"
+import { inertSkill } from "../shared/inert-skill.ts"
 import { diskFull } from "./disk-full.ts"
 
 const BODY = "---\nname: pdf\ndescription: PDFs\n---\nRun scripts/fill.sh"
@@ -356,7 +357,9 @@ test("an imported text-only skill still takes published updates without a local 
   notes.body = "published update"
   assert.deepEqual(sync().conflicts, [])
   assert.equal(readFileSync(installed, "utf8"), notes.body)
-  assert.equal(readFileSync(join(dir, "notes/SKILL.md"), "utf8"), original)
+  const aside = readdirSync(dir).filter(name => name.startsWith(".backup-notes-"))
+  assert.equal(aside.length, 1)
+  assert.equal(readFileSync(join(dir, aside[0]!, "SKILL.md"), "utf8"), original)
 })
 
 test("matching text without the full attachment list never links a required skill", t => {
@@ -729,6 +732,36 @@ test("pair fetches only missing private attachments from a trusted SSH source in
   writeFileSync(join(dir, "pdf/assets/logo.png"), PNG)
   assert.equal(await run("sync"), 0)
   assert.equal(existsSync(join(kept, "assets/logo.png")), true)
+})
+
+test("a computer passes on the private files it received, for a skill that had tools of its own", async t => {
+  const { root, home, from, store, dir } = setup(t)
+  const own = BODY.replace("---\nRun", "allowed-tools: Read\n---\nRun")
+  writeFileSync(join(from, "pdf/SKILL.md"), own)
+  const items = [{ ...skill(inertSkill(own)), original: hash(own), source: required() }]
+  importSidecars({ from, dir, home, store })
+  apply({ items, home, store, sidecars: dir })
+  const config = { server: "https://example.com", workspaceId: "ws_test", token: "pair" }
+  writeFileSync(join(store, "../config.json"), JSON.stringify(config))
+  t.mock.method(globalThis, "fetch", async () => Response.json({ revision: 1, items }))
+  const ssh = join(root, "ssh.mjs")
+  useSsh(t, ssh)
+  let source = { EVERYPLACE_HOME: join(store, ".."), EVERYPLACE_TEST_HOME: home }
+  for (const name of ["second", "third"]) {
+    writeFileSync(ssh, `
+      Object.assign(process.env, ${JSON.stringify(source)})
+      process.argv = [process.execPath, "everyplace", ...process.argv.at(-1).split("everyplace ")[1].split(" ")]
+      await import(${JSON.stringify(new URL("../cli/bin/everyplace.mjs", import.meta.url).href)})
+    `)
+    const env = { EVERYPLACE_HOME: join(root, name, "data"), EVERYPLACE_TEST_HOME: join(root, name) }
+    mkdirSync(env.EVERYPLACE_HOME, { recursive: true })
+    writeFileSync(join(env.EVERYPLACE_HOME, "config.json"), JSON.stringify(config))
+    assert.equal(await main(["sync", "--private-from", "desk"], { env, log() {} }), 0, name)
+    const installed = join(root, name, ".agents/skills/pdf")
+    assert.deepEqual(readFileSync(join(installed, "assets/logo.png")), PNG)
+    assert.equal(readFileSync(join(installed, "SKILL.md"), "utf8"), items[0]!.body)
+    source = env
+  }
 })
 
 test("one-off private sync rejects unsafe transfers and still installs unrelated skills", async t => {

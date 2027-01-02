@@ -60,7 +60,7 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace workflows --clear-limitations [--share-limitations]   clear private reports and optionally retract shared counts
   everyplace actions [--kind <kind>] [--subject <id>] [--after <ms>] [--before <cursor>] [--limit N] [--json]  list what Everyplace did automatically on this computer
   everyplace mcp [--share-usage] [--workflows] [--decisions] [--actions] [--report-limitations] [--fleet-limitations]   serve local usage over stdio (read only by default)
-  everyplace github --login <login> --repo <owner/name>... [--file <path>]... serve read-only GitHub tools for these repos over MCP stdio, using gh
+  everyplace github --login <login> --repo <owner/name|owner/*>... [--file <path>]... serve read-only GitHub tools for these repos over MCP stdio, using gh
   everyplace gateway --codex-home <dir> --netlify-team <alias>:<slug>  list Netlify teams and projects for one team
   everyplace gateway launcher                                  install one gateway launcher in the data folder for every profile
   everyplace gateway prepare --codex-home <dir> --allow <server.tool>...  prepare a private search index for public docs and local Node servers
@@ -235,6 +235,7 @@ const readJson = res => res.json().catch(error => { throw error instanceof Synta
 function validSyncItem(item, holdsItems) {
   if (item?.kind === "skill" && item.source != null && typeof item.source !== "string") return false
   if (item?.disabledAgents !== undefined && (!Array.isArray(item.disabledAgents) || !item.disabledAgents.every(agent => typeof agent === "string"))) return false
+  if (item?.original !== undefined && typeof item.original !== "string") return false
   if (item?.held !== undefined) return holdsItems && item.held === true && typeof item.id === "string" && item.id.length > 0
   return ["skill", "connection", "script", "instruction"].includes(item?.kind)
     && typeof item.name === "string" && item.name.length > 0 && typeof item.body === "string"

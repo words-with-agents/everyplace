@@ -93,6 +93,11 @@ export function importSidecars({ from, dir, home, store, refresh = false, adopt 
   return report
 }
 
+/** Moves a kept copy aside once the profile has replaced the skill it came with. Import it again to use it. */
+export function retireSidecar(dir, name) {
+  renameSync(join(dir, name), join(dir, `.backup-${name}-${randomUUID()}`))
+}
+
 /** Copies one folder into `dir/name` through a staging folder, so a failure leaves nothing behind. */
 function copySkill(source, dir, name, links) {
   stageSkill(dir, name, stage => {
@@ -187,15 +192,24 @@ export function sidecarFiles(dir, name, body, requirement, dirCache, options = {
     dirs.add(skillDir)
     const index = join(skillDir, INDEX)
     const kept = readIndex(index)
-    return matchingFiles(dir, name, body, kept, requirement, dirs, options)
+    const match = matchingFiles(dir, name, body, kept, requirement, dirs, options)
+    if (!match.conflict || requirement !== undefined || kept.paths.length) return match
+    // With no other file to keep, a changed SKILL.md is only an update.
+    return { files: [], ...(kept.skill !== (options.original ?? options.bodyHash) && { replaced: kept.skill }) }
   } catch {
     return { files: [], watchPath: null, conflict: `${name} as they were: unreadable local files, reimport with --refresh-sidecars` }
   }
 }
 
-function matchingFiles(dir, name, body, kept, requirement, dirCache, { lazy = false, bodyHash: knownBodyHash, needBytes = true } = {}) {
+function matchingFiles(dir, name, body, kept, requirement, dirCache, { lazy = false, bodyHash: knownBodyHash, original: sent, needBytes = true } = {}) {
   const { paths, entries, digest, hasTrackedDep, unsafeRel } = kept
-  if (requirement === undefined && !paths.length) return { files: [] }
+  // The server sent this text without some fields. The copy imported here may still hold them.
+  const own = Boolean(sent) && sent === kept.skill
+  let text
+  if (own) {
+    body = undefined
+    knownBodyHash = sent
+  }
   const hasBody = body !== undefined
   const bodyLen = hasBody ? (Buffer.isBuffer(body) ? body.length : Buffer.byteLength(body)) : undefined
   const bodyHash = knownBodyHash ?? hash(body)
@@ -206,13 +220,14 @@ function matchingFiles(dir, name, body, kept, requirement, dirCache, { lazy = fa
   if (origLinked || !origStat?.isFile() || (bodyLen !== undefined && Number(origStat.size) !== bodyLen))
     return { files: [], conflict: `${name} as they were: the kept copy of SKILL.md changed on this computer` }
   const { stamp: origStamp, settled: origSettled } = stampOf(origStat)
-  if (!verifiedFileMatch(original, origStamp, bodyHash)) {
+  if (own || !verifiedFileMatch(original, origStamp, bodyHash)) {
     const onDisk = readFileSync(original)
     const matches = hasBody
       ? onDisk.equals(Buffer.isBuffer(body) ? body : Buffer.from(body))
       : hash(onDisk) === bodyHash
     if (!matches)
       return { files: [], conflict: `${name} as they were: the kept copy of SKILL.md changed on this computer` }
+    if (own) text = onDisk.toString()
     rememberVerifiedFile(original, origStamp, origSettled, bodyHash)
   }
   if (requirement && (!paths.length || digest !== requirement))
@@ -255,7 +270,7 @@ function matchingFiles(dir, name, body, kept, requirement, dirCache, { lazy = fa
     rememberVerifiedFile(filePath, stamp, settled, expected)
     files.push([`skills/${name}/${rel}`, needBytes ? data : null, normalizedMode, expected, data.length])
   }
-  return { files, bodyHash }
+  return { files, text }
 }
 
 export function describeImport(report, dir) {
