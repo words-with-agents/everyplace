@@ -5,8 +5,8 @@ import { test } from "node:test"
 import { drizzle } from "drizzle-orm/node-sqlite"
 import { H3 } from "h3"
 import { user, verification } from "../server/databases/default/auth.ts"
-import { createWorkspace, restrictToSkills } from "../server/utils/everyplace.ts"
-import { pairComputer, testD1 } from "./helpers.ts"
+import { createWorkspace, restrictToSkillsFromToken } from "../server/utils/everyplace.ts"
+import { byId, pairComputer, testD1 } from "./helpers.ts"
 import { goOnline } from "./online-services.ts"
 
 const origin = "https://everyplace.test"
@@ -116,6 +116,6 @@ test("the switch, the account and the pairing are checked on every use, and sync
   everyplace.members = sealed("")
 
   assert.equal(await search("lo_unknown"), 401)
-  await restrictToSkills(db, laptop.machineId)
+  await restrictToSkillsFromToken(db, byId(laptop.machineId))
   assert.deepEqual([await search(), await offered()], [403, undefined])
 })
