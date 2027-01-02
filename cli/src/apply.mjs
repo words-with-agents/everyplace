@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync } from "node:fs"
+import { existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync } from "node:fs"
 import { dirname, join, posix, relative, sep } from "node:path"
 import { AGENTS, removeGlobalInstructions, writeGlobalInstructions } from "./agent-files.mjs"
 import { adoptableTarget, fileStamp, regularFile, readCachedManifest, rememberVerifiedFile, skillDestinations, hash, inspectPath, manifestFile, lexists, noteWrites, readLink, safeLstat, SKILL_NAME, stampOf, temporaryPath, unfinishedWrites, verifiedFileMatch, flushFolder, flushParent, writeDurableFile, writeFile } from "./files.mjs"
@@ -640,7 +640,9 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
         dirState.names?.push(skillName)
         return
       }
-      const linkStat = safeLstat(link)
+      let linkStat = safeLstat(link)
+      const recorded = manifest.links[link]
+      if (!linkStat && recorded && recoverLinkRemoval(link, recorded, linkRemovalPaths(store, link, recorded)) === false) linkStat = safeLstat(link)
       if (linkStat) {
         const current = linkStat.isSymbolicLink() ? readlinkSync(link) : undefined
         const old = !projectLink && adoptedFile ? adoptableTarget(link, current, target, manifest.links[link], adopt) : undefined
@@ -714,7 +716,7 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
       writeFile(adoptedFile, JSON.stringify(adopted, null, 2) + "\n")
     }
     const removedBefore = report.removed.length
-    removeLinks(manifest.links, nextLinks, report.removed)
+    removeLinks(store, manifest.links, nextLinks, report.removed)
     for (let i = removedBefore; i < report.removed.length; i++) {
       const parent = dirname(report.removed[i])
       linkDirCache.delete(parent)
@@ -893,20 +895,74 @@ export function detach(store) {
   const manifest = readOrNull(manifestFile(store))
   if (!manifest) return
   const { links, global, globalPending } = JSON.parse(manifest)
-  removeLinks(links, {}, [])
+  removeLinks(store, links, {}, [])
   linkDirCache.clear()
   noteWrites(unfinishedWrites(dirname(store)), () => removeGlobalInstructions(global, globalPending))
 }
 
-function removeLinks(links, nextLinks, removed) {
+function removeLinks(store, links, nextLinks, removed) {
   for (const [link, target] of Object.entries(links)) {
     if (nextLinks[link]) continue
-    if (readLink(link) === target) {
-      rmSync(link)
+    if (removeRecordedLink(store, link, target)) {
       if (target.endsWith(join("project", "AGENTS.md")) || target.endsWith(join("project", "CLAUDE.md"))) flushParent(link)
       removed.push(link)
     }
   }
+}
+
+function removeRecordedLink(store, link, target) {
+  // Verify the entry we moved. Someone can replace the link between reading and removing it.
+  // The same staging path lets the next attempt finish an interrupted removal.
+  const paths = linkRemovalPaths(store, link, target)
+  const recovered = recoverLinkRemoval(link, target, paths)
+  if (recovered === false) return false
+  // Sync may have recreated the managed link since the earlier move.
+  if (readLink(link) !== target) return recovered === true
+  for (const staged of paths) {
+    try {
+      renameSync(link, staged)
+    } catch (error) {
+      if (error.code === "EXDEV" && staged === paths[0]) continue
+      if (error.code === "ENOENT" || error.code === "ENOTDIR") return recovered === true
+      throw error
+    }
+    return finishLinkRemoval(link, target, staged, lstatSync(staged, { bigint: true })) || recovered === true
+  }
+}
+
+function linkRemovalPaths(store, link, target) {
+  const name = `.everyplace-removing-${hash(link + "\0" + target)}`
+  // Keep the staged entry outside the agent's skills. A separate mount needs a local rename.
+  return [join(store, name), join(dirname(link), name)]
+}
+
+function recoverLinkRemoval(link, target, paths) {
+  for (const staged of paths) {
+    const entry = safeLstat(staged, true)
+    if (entry) return finishLinkRemoval(link, target, staged, entry)
+  }
+}
+
+function finishLinkRemoval(link, target, staged, entry) {
+  if (entry.isSymbolicLink() && readlinkSync(staged) === target) {
+    unlinkSync(staged)
+    return true
+  }
+  try {
+    const current = safeLstat(link, true)
+    if (entry.isDirectory()) {
+      if (current) throw new Error("The original path is occupied.")
+      renameSync(staged, link)
+    } else {
+      // linkSync preserves the entry and fails if someone has already filled the original path.
+      if (current?.ino !== entry.ino || current.dev !== entry.dev) linkSync(staged, link)
+      flushParent(link)
+      unlinkSync(staged)
+    }
+  } catch (error) {
+    throw new Error(`Could not restore ${link}. The local item was kept at ${staged}.`, { cause: error })
+  }
+  return false
 }
 
 export function describe(report, store, home) {

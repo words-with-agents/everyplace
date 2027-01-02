@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 import { describe, test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
-import { apply } from "../cli/src/apply.mjs"
+import { apply, detach } from "../cli/src/apply.mjs"
 // @ts-expect-error plain JavaScript package
 import { main, paths, syncOnce } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
@@ -32,6 +32,22 @@ const temp = (t: TestContext) => {
 }
 
 const execFileAsync = promisify(execFile)
+
+function replaceAfterReadingLink(replace: (path: string) => void, work: () => void) {
+  const { readlinkSync } = fs
+  fs.readlinkSync = new Proxy(readlinkSync, {
+    apply(read, receiver, args) {
+      const target = Reflect.apply(read, receiver, args)
+      replace(String(args[0]))
+      return target
+    },
+  })
+  syncBuiltinESMExports()
+  try { work() } finally {
+    fs.readlinkSync = readlinkSync
+    syncBuiltinESMExports()
+  }
+}
 
 describe("cli", { concurrency: 6 }, () => {
 test("the command hides only the node:sqlite experimental warning that Node.js 22 prints", async (t) => {
@@ -96,6 +112,88 @@ test("keeps a file edited on this computer and removes only untouched ones", (t)
   writeFileSync(join(store, "skills", "a", "SKILL.md"), "a1")
   apply({ items: [item("skill", "a", "a3")], store, home })
   assert.equal(readFileSync(join(store, "skills", "a", "SKILL.md"), "utf8"), "a3")
+})
+
+test("unpair preserves local links that replace synced skills during cleanup", (t) => {
+  const { home, store } = temp(t)
+  mkdirSync(join(home, ".gemini"))
+  apply({ items: [item("skill", "release", "from Everyplace")], store, home })
+  const links = [
+    join(home, ".claude", "skills", "release"),
+    join(home, ".agents", "skills", "release"),
+    join(home, ".gemini", "config", "skills", "release"),
+  ]
+  const local = join(home, "own-skill")
+  mkdirSync(local)
+  writeFileSync(join(local, "SKILL.md"), "from this computer")
+  const replaced = new Set<string>()
+  const { renameSync } = fs
+  fs.renameSync = (from, to) => {
+    if (from === links[2] && dirname(String(to)) === store) throw Object.assign(new Error("separate mount"), { code: "EXDEV" })
+    renameSync(from, to)
+  }
+  try {
+    replaceAfterReadingLink(path => {
+      if (links.includes(path) && !replaced.has(path)) {
+        replaced.add(path)
+        fs.unlinkSync(path)
+        symlinkSync(local, path, "dir")
+      }
+    }, () => detach(store))
+  } finally {
+    fs.renameSync = renameSync
+    syncBuiltinESMExports()
+  }
+  assert.equal(replaced.size, links.length)
+  for (const link of links) {
+    assert.equal(fs.readlinkSync(link), local)
+    assert.equal(readFileSync(join(link, "SKILL.md"), "utf8"), "from this computer")
+    assert.deepEqual(readdirSync(dirname(link)), ["release"])
+  }
+})
+
+test("sync preserves a local directory that replaces a retired skill link", (t) => {
+  const { home, store } = temp(t)
+  apply({ items: [item("skill", "deploy", "from Everyplace")], store, home })
+  const link = join(home, ".claude", "skills", "deploy")
+  replaceAfterReadingLink(path => {
+    if (path === link) {
+      fs.unlinkSync(link)
+      mkdirSync(link)
+      writeFileSync(join(link, "SKILL.md"), "from this computer")
+    }
+  }, () => apply({ items: [], store, home }))
+  assert.equal(readFileSync(join(link, "SKILL.md"), "utf8"), "from this computer")
+  assert.deepEqual(readdirSync(dirname(link)), ["deploy"])
+  assert.equal(existsSync(join(home, ".agents", "skills", "deploy")), false)
+})
+
+test("unpair finishes removing a skill link after an interruption", (t) => {
+  const { home, store } = temp(t)
+  const items = [item("skill", "release", "from Everyplace")]
+  apply({ items, store, home })
+  const dir = join(home, ".claude", "skills")
+  const link = join(dir, "release")
+  const { unlinkSync } = fs
+  fs.unlinkSync = path => {
+    if (String(path) === link || String(path).startsWith(join(store, ".everyplace-removing-"))) throw new Error("interrupted cleanup")
+    unlinkSync(path)
+  }
+  syncBuiltinESMExports()
+  try {
+    assert.throws(() => detach(store), /interrupted cleanup/)
+  } finally {
+    fs.unlinkSync = unlinkSync
+    syncBuiltinESMExports()
+  }
+  assert.equal(existsSync(link), false)
+  assert.deepEqual(readdirSync(dir), [])
+  assert.equal(readdirSync(store).filter(name => name.startsWith(".everyplace-removing-")).length, 1)
+  apply({ items, store, home })
+  assert.equal(fs.readlinkSync(link), join(store, "skills", "release"))
+  assert.deepEqual(readdirSync(dir), ["release"])
+  detach(store)
+  assert.deepEqual(readdirSync(dir), [])
 })
 
 test("scripts are plain files, unsafe names are skipped, connections are listed", (t) => {
