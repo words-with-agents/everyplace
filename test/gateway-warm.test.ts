@@ -13,7 +13,7 @@ import { serveGateway } from "../cli/src/gateway.mjs"
 // @ts-expect-error plain JavaScript package
 import { closeWarm, prewarmWorker, runScript } from "../cli/src/gateway-code.mjs"
 // @ts-expect-error plain JavaScript package
-import { publicDocs } from "../cli/src/connections.mjs"
+import { publicDocs, signInStamp } from "../cli/src/connections.mjs"
 
 const execFileAsync = promisify(execFile)
 
@@ -712,4 +712,72 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   await activeWave
   assert.equal(prewarmedWhileActive, false, "prewarmWorker must not exceed MAX_WARM while 4 workers are active")
   assert.equal(spawns, 4)
+})
+
+test("renewing a token can reorder saved sign-ins and scopes", t => {
+  const home = mkdtempSync(join(tmpdir(), "gateway-stamp-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  function stamp(rows: object) {
+    writeFileSync(join(home, ".credentials.json"), JSON.stringify(rows))
+    return signInStamp(home)
+  }
+  const docs = { client_id: "docs", scopes: ["read", "write"], access_token: "old" }
+  const mail = { client_id: "mail" }
+  const original = stamp({ docs, mail })
+  assert.deepEqual(stamp({ mail, docs: { ...docs, scopes: ["write", "read"], access_token: "new" } }), original)
+  const rotated = stamp({ docs: { ...docs, refresh_token: "rotated" }, mail })
+  assert.equal(rotated.identity, original.identity)
+  assert.notEqual(rotated.grants, original.grants)
+  assert.notEqual(stamp({ docs: { ...docs, account_id: "other" }, mail }).identity, original.identity)
+  assert.notEqual(stamp({ docs }).identity, original.identity)
+  assert.notEqual(stamp({ docs: { ...docs, scopes: ["read"] }, mail }).identity, original.identity)
+  assert.notEqual(stamp({ docs: { ...docs, client_id: "other" }, mail }).identity, original.identity)
+})
+
+test("a token renewed during a search keeps its results, and a replaced sign-in asks to search again", async t => {
+  const home = mkdtempSync(join(tmpdir(), "gateway-warm-renewal-"))
+  writeFileSync(join(home, "config.toml"), 'mcp_oauth_credentials_store = "file"\n')
+  const signIn = { server_name: "docs", server_url: "https://docs.example/mcp", client_id: "first", access_token: "old", expires_at: 1 }
+  writeFileSync(join(home, ".credentials.json"), JSON.stringify({ docs: signIn }))
+  writeFileSync(join(home, "codex"), `#!${process.execPath}
+const fs = require("node:fs")
+const read = { name: "read", annotations: { readOnlyHint: true }, inputSchema: { type: "object" } }
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const { id, method } = JSON.parse(line)
+  if (method === "initialized") return
+  const send = result => console.log(JSON.stringify({ id, result }))
+  if (method === "thread/start") return send({ thread: { id: "warm" } })
+  if (method !== "mcpServerStatus/list") return send({})
+  fs.appendFileSync("checks", "1")
+  const saved = JSON.parse(fs.readFileSync(".credentials.json", "utf8"))
+  Object.assign(saved.docs, { access_token: "renewed-" + Date.now(), expires_at: Date.now() })
+  if (fs.existsSync("replace")) saved.docs.client_id = "second"
+  fs.writeFileSync(".credentials.json", JSON.stringify(saved))
+  send({ data: [{ name: "docs", httpUrl: "https://docs.example/mcp", tools: { read }, runtimeStatus: "connected", authStatus: "oAuth" }] })
+})
+`, { mode: 0o700 })
+  async function open(run: (search: () => Promise<any>) => Promise<void>) {
+    const input = new PassThrough()
+    const output = new PassThrough()
+    const done = serveGateway({ env: { PATH: home, CODEX_HOME: home }, home, input, output, allowed: ["docs.read"] })
+    let id = 0
+    await run(async () => {
+      const reply = once(output, "data")
+      input.write(JSON.stringify({ jsonrpc: "2.0", id: ++id, method: "tools/call", params: { name: "search", arguments: {} } }) + "\n")
+      return JSON.parse((await reply)[0].toString()).result
+    })
+    input.end()
+    await done
+  }
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  await open(async search => {
+    for (let i = 0; i < 2; i++) assert.match((await search()).content[0].text, /"docs\.read"/)
+    assert.equal(readFileSync(join(home, "checks"), "utf8").length, 1, "the second search reads the cache")
+  })
+  writeFileSync(join(home, "replace"), "")
+  await open(async search => {
+    const result = await search()
+    assert.ok(result.isError)
+    assert.match(result.content[0].text, /changed during search/)
+  })
 })
