@@ -235,6 +235,7 @@ const readJson = res => res.json().catch(error => { throw error instanceof Synta
 function validSyncItem(item, holdsItems) {
   if (item?.kind === "skill" && item.source != null && typeof item.source !== "string") return false
   if (item?.disabledAgents !== undefined && (!Array.isArray(item.disabledAgents) || !item.disabledAgents.every(agent => typeof agent === "string"))) return false
+  if (item?.original !== undefined && typeof item.original !== "string") return false
   if (item?.held !== undefined) return holdsItems && item.held === true && typeof item.id === "string" && item.id.length > 0
   return ["skill", "connection", "script", "instruction"].includes(item?.kind)
     && typeof item.name === "string" && item.name.length > 0 && typeof item.body === "string"
