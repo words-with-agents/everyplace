@@ -287,9 +287,9 @@ for (const [what, file, props, modules, act, shown] of refusals)
 
 test("a settings switch moves at once and ends on what the profile says", async () => {
   let saved = true
-  let read = () => {}
+  let read = async () => {}
   let answer = Promise.withResolvers<void>()
-  const page = await setup("WorkspaceSettings.vue", { ...refusedGlobals([]), $fetch: () => answer.promise, useImageUpload: () => ({ busy: vue.ref(false), error: vue.ref("") }) }, {}, { workspace: profile, agentMemory: true, shareSessions: true, refresh: async () => read() })
+  const page = await setup("WorkspaceSettings.vue", { ...refusedGlobals([]), $fetch: () => answer.promise, useImageUpload: () => ({ busy: vue.ref(false), error: vue.ref("") }) }, {}, { workspace: profile, agentMemory: true, shareSessions: true, refresh: () => read() })
   const shown = () => page.shown!("agent-memory" as never, saved as never)
   const turnOff = () => page.change!("agent-memory" as never, "agent memory" as never, false as never)
 
@@ -302,9 +302,16 @@ test("a settings switch moves at once and ends on what the profile says", async 
 
   // The change was saved, but its answer was lost.
   answer = Promise.withResolvers<void>()
-  read = () => { saved = false }
+  const reading = Promise.withResolvers<void>()
+  const started = Promise.withResolvers<void>()
+  read = () => { started.resolve(); return reading.promise }
   const lost = turnOff()
   answer.reject(failure(500, refusal))
+  await started.promise
+  await new Promise(setImmediate)
+  assert.equal(shown(), false)
+  saved = false
+  reading.resolve()
   await lost
   assert.equal(shown(), false)
 })

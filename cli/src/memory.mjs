@@ -3,7 +3,7 @@ import { dirname, join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { standardPlaces } from "fleethosts/places"
 import { editConfigFile, lockFile, readConfigFile, readText, readToml, replaceIfUnchanged } from "skillrc/io"
-import { writeDurableFile } from "./files.mjs"
+import { isRecord, writeDurableFile } from "./files.mjs"
 import { resolvedTargets } from "./settings.mjs"
 
 const places = standardPlaces("everyplace")
@@ -42,13 +42,19 @@ export function syncMemory({ data, home, agentEnv }, on) {
   let previous
   try {
     previous = JSON.parse(readText(receipt) ?? "{}")
+    if (!isRecord(previous)) throw new Error("not a list of files")
   } catch (error) {
     return [`${receipt}: ${error.message}`]
   }
-  const save = () => Object.keys(previous).length ? writeDurableFile(receipt, JSON.stringify(previous)) : rmSync(receipt, { force: true })
+  const save = next => {
+    if (Object.keys(next).length) writeDurableFile(receipt, JSON.stringify(next))
+    else rmSync(receipt, { force: true })
+    previous = next
+  }
+  const without = files => Object.fromEntries(Object.entries(previous).filter(([file]) => !files.includes(file)))
   const attempt = (file, edit) => {
     try {
-      const { error, skipped } = edit()
+      const { error, skipped } = edit() ?? {}
       if (!error && !skipped) return true
       problems.push(error ?? skipped)
     } catch (error) {
@@ -57,29 +63,24 @@ export function syncMemory({ data, home, agentEnv }, on) {
   }
 
   if (on) {
-    for (const [file, value] of Object.entries(previous)) {
+    const restored = Object.entries(previous).filter(([file, value]) =>
       // existsSync would also report a file it may not reach as gone.
-      const restored = attempt(file, () => !statSync(file, { throwIfNoEntry: false }) ? {} : file.endsWith(".toml")
+      attempt(file, () => !statSync(file, { throwIfNoEntry: false }) ? {} : file.endsWith(".toml")
         ? editCodex(file, false, value)
-        : editConfigFile(places, file, root => root?.autoMemoryEnabled === false ? [{ path: claudeKey, value: value ?? undefined }] : []))
-      if (restored) delete previous[file]
-    }
-    save()
+        : editConfigFile(places, file, root => root?.autoMemoryEnabled === false ? [{ path: claudeKey, value: value ?? undefined }] : [])))
+    attempt(receipt, () => save(without(restored.map(([file]) => file))))
     return problems
   }
 
   const remember = (file, value) => {
-    if (Object.hasOwn(previous, file)) return
-    previous[file] = value
-    save()
+    if (!Object.hasOwn(previous, file)) save({ ...previous, [file]: value })
   }
   // Reads first, so a file that is already off is not locked on every poll.
   const turnOff = (file, isOff, edit) => {
     const known = Object.hasOwn(previous, file)
     if (attempt(file, () => isOff() ? {} : edit()) || known || !Object.hasOwn(previous, file)) return
     // The file kept its value, so there is nothing to give back.
-    delete previous[file]
-    save()
+    attempt(receipt, () => save(without([file])))
   }
   const { accounts, codex, claude } = resolvedTargets(home, agentEnv)
   // Codex keeps no memories unless its config asks for them.

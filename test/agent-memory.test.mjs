@@ -5,6 +5,7 @@ import { dirname, join } from "node:path"
 import { test } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 import { main, paths } from "../cli/src/main.mjs"
+import { syncMemory } from "../cli/src/memory.mjs"
 import { withStoreLock } from "../cli/src/sync-revision.mjs"
 
 function computer(t, files) {
@@ -174,11 +175,31 @@ test("an unreadable launcher pool does not prevent primary Claude edits", async 
 test("a damaged receipt does not stop the sync, and unpair names it", async t => {
   const pc = computer(t, mixed)
   await pc.sync(off)
-  writeFileSync(pc.receipt, "")
-  assert.equal(await pc.sync(off), 0)
-  assert.equal(await pc.sync({}), 0)
+  for (const text of ["", "null", "[]"]) {
+    writeFileSync(pc.receipt, text)
+    assert.equal(await pc.sync(off), 0)
+    assert.equal(await pc.sync({}), 0)
+    assert.equal(readFileSync(pc.receipt, "utf8"), text)
+  }
   assert.match(pc.lines.join("\n"), /Couldn't change agent memory[\s\S]*agent-memory\.json/)
   await assert.rejects(pc.run("unpair"), /agent-memory\.json/)
+})
+
+test("a receipt that cannot be written is a problem to report, and no file changes without it", { skip: process.getuid?.() === 0 }, async t => {
+  const pc = computer(t, { ".codex/config.toml": mixed[".codex/config.toml"] })
+  await pc.sync(off)
+  pc.write(".claude/settings.json", mixed[".claude/settings.json"])
+  chmodSync(pc.where.data, 0o555)
+  try {
+    assert.match(syncMemory(pc.where, false).join("\n"), /EACCES/)
+    assert.equal(readFileSync(join(pc.home, ".claude/settings.json"), "utf8"), mixed[".claude/settings.json"])
+    assert.match(syncMemory(pc.where, true).join("\n"), /agent-memory\.json: EACCES/)
+  } finally {
+    chmodSync(pc.where.data, 0o755)
+  }
+  assert.deepEqual(syncMemory(pc.where, true), [])
+  assert.deepEqual(pc.read(), { ".codex/config.toml": mixed[".codex/config.toml"] })
+  assert.equal(existsSync(pc.receipt), false)
 })
 
 test("a file out of reach keeps its place in the receipt", { skip: process.getuid?.() === 0 }, async t => {
