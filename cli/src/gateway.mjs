@@ -1076,7 +1076,9 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
   if (cua) offered.push(tool("list_computers", "Find computers for computer use",
     "List computers enabled for computer use (CUA) in this profile. Respect a named target. Otherwise try online preferred computers before available ones. Follow the computer's instructions using existing skills or tools. Online means recent sync only. Verify access and permissions separately.",
     { type: "object", properties: {}, additionalProperties: false }))
-  if (services) offered.push(...serviceTools)
+  // A grants file can gain a connection without a restart.
+  const connected = allowed.length > 0 || grantsFrom !== undefined
+  if (services) offered.push(...serviceTools(connected))
   if (manifest !== undefined) offered.push(skills(skillFiles))
   if (writable) {
     offered.push({
@@ -1135,7 +1137,7 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
               : answerFailure("Reading computer preferences", error))
         }
       }
-      if (services && serviceTools.some(tool => tool.name === name)) {
+      if (services && ["search_services", "read_service"].includes(name)) {
         try {
           return serviceReply(name, args, await services.invoke(name, args), services.origin)
         } catch (error) {
@@ -1368,7 +1370,7 @@ export async function serveGateway({ env, cua, services, workflows, operations, 
       }
     }), {
       prompts, operations: operations?.operations,
-      instructions: [cua && computerUseInstructions, services && servicesInstructions, operations?.instructions].filter(Boolean).join(" ") || undefined,
+      instructions: [cua && computerUseInstructions, services && servicesInstructions(connected), operations?.instructions].filter(Boolean).join(" ") || undefined,
       refuse: (name, args) => name === "describe" || name === "call" || (name === "execute" && isRecord(args) && Object.hasOwn(args, "calls"))
         ? refuse(name) : undefined,
     })
